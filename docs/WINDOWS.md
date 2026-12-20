@@ -9,7 +9,7 @@ Ray tracing is Mac-only for now: `rt_probe` reports unsupported off macOS, so Wi
 3. WebView2 runtime (already on Windows 11; the installer also downloads it if missing).
 
 ## Build
-Unzip `grid-town-src.zip`, open PowerShell in the folder, then:
+`git clone https://github.com/Abrar118/grid-town.git` (private repo: sign in when prompted), open PowerShell in the folder, then:
 `powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1`
 Output: `src-tauri\target\release\bundle\nsis\Grid Town_0.1.0_x64-setup.exe` (first build is slow: Rust compile).
 The installer is unsigned, so SmartScreen shows "Windows protected your PC": More info -> Run anyway.
