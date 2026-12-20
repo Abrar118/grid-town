@@ -3,6 +3,7 @@ name = "grid-town"
 version = "0.1.0"
 description = "Grid Town, a cozy hex-island city-builder"
 edition = "2021"
+license = "Apache-2.0"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

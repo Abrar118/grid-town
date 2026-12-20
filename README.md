@@ -2,6 +2,18 @@
 
 A cozy puzzle city-builder on a low-poly hex island. Play one card a turn, let buildings grow into each other, and hit each season's target to keep the town alive.
 
+![Grid Town gameplay](docs/media/gameplay.jpg)
+
+<p>
+  <img src="docs/media/town.jpg" width="49%" alt="A lit cottage at night">
+  <img src="docs/media/story.jpg" width="49%" alt="Story dialogue with the Archivist">
+</p>
+<p>
+  <img src="docs/media/map.jpg" width="49%" alt="The Archipelago Chart (Arcade map)">
+</p>
+
+**Video:** [30-second showcase with voiceover](docs/media/grid-town-showcase.mp4)
+
 Rules and design: [`docs/design.md`](docs/design.md).
 
 ## Play
@@ -60,3 +72,7 @@ grid-town/
 ```
 
 `core/` never touches the screen. The renderer and UI only read the game state, and every move goes through `core/`.
+
+## License
+
+Licensed under the [Apache License 2.0](LICENSE). See [`NOTICE`](NOTICE).
