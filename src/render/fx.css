@@ -1,0 +1,37 @@
+.fx-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 5;
+}
+.fx-label {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: none;
+  white-space: nowrap;
+  will-change: transform, opacity;
+  font-family: 'Alegreya', Georgia, serif;
+  font-weight: 800;
+  text-shadow: 0 2px 0 rgba(40, 25, 10, 0.6), 0 0 10px rgba(0, 0, 0, 0.35);
+}
+.fx-plus {
+  color: #b9f27c;
+  font-size: 26px;
+}
+.fx-minus {
+  color: #ff8a7a;
+  font-size: 26px;
+}
+.fx-chain {
+  color: #ffe08a;
+  font-size: 46px;
+  letter-spacing: 0.02em;
+  text-align: center;
+}
+.fx-chain small {
+  display: block;
+  font-size: 20px;
+  color: #fff6d8;
+}

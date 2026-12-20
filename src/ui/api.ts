@@ -1,0 +1,114 @@
+import type { BuildingKind, GameState, Level, PolicyId, PowerId, PlacementPreview, ScoreBreakdown, Hex, Cell } from '../core/types';
+import type { GraphicsSettings } from '../render/graphics';
+import type { ArcadeProgress, EndlessBest } from '../storage';
+import type { StoryScene } from './arcade';
+import type { KindRequest } from './powers';
+import type { PowerMode } from './powers-logic';
+
+export interface UIHandlers {
+  onStart(mode: 'random' | 'daily' | 'endless' | 'free'): void;
+  onOpenArcade(): void;
+  onPlayLevel(levelId: number): void;
+  onContinueLevel(levelId: number): void;
+  onRetryLevel(): void;
+  onNextLevel(): void;
+  onReadChapter(chapterId: number): void;
+  onSelectCard(index: number | null): void;
+  onSelectFreeKind(kind: BuildingKind | null): void;
+  /** Free build: aim (true) or cancel (false) raising a new island. */
+  onSelectFreeIsland(on: boolean): void;
+  onReroll(): void;
+  onChoosePolicy(id: PolicyId): void;
+  /** Blessings: buy one for coins, take one of the 3 offered powers, aim a held power (null cancels). */
+  onBuyBlessing(): void;
+  onChoosePower(id: PowerId): void;
+  onUsePower(id: PowerId | null): void;
+  onUseFreePower(id: PowerId | null): void;
+  onToggleBridge(): void;
+  onToggleFreeHazards(): void;
+  onToggleMute(): void;
+  onMenu(): void;
+  /** v2 */
+  onContinue(): void;
+  onUndo(): void;
+  onChangeGraphics(next: GraphicsSettings): void;
+}
+
+/** v2: what the title screen shows. */
+export interface TitleInfo {
+  canContinue: boolean;
+  continueLabel?: string;
+  bestOverall: number;
+  bestToday: number;
+  /** Kinds unlocked so far (besides the starter cards). */
+  unlocked: string[];
+  achievements: { id: string; name: string; text: string; earned: boolean; unlocks?: string }[];
+  graphics: GraphicsSettings;
+}
+
+export interface RunSummary {
+  earned: { name: string; text: string; unlocks?: string }[];
+  snapshot: string | null;
+  isNewBest: boolean;
+  /** Arcade end screen extras. */
+  arcade?: { stars: 0 | 1 | 2 | 3; bestStars: 0 | 1 | 2 | 3; levelId: number };
+  /** Endless end screen extras. */
+  endless?: { best: EndlessBest; seasons: number; years: number };
+}
+
+export interface TooltipInfo {
+  cell: Cell;
+  breakdown: ScoreBreakdown;
+  /** Present when a card is selected and the cell is a legal target. */
+  preview: PlacementPreview | null;
+  screen: { x: number; y: number };
+  hex: Hex;
+  /** v2: for a locked cell that can be bought: its cost and whether coins suffice (click buys). */
+  land: { cost: number; affordable: boolean } | null;
+  /** v2: open request whose resident lives here. */
+  request: { text: string; turnsLeft: number } | null;
+}
+
+/** Implemented by GameUI in ui/ui.ts. Pure DOM + CSS, no Three.js. */
+export interface UIApi {
+  /** Title screen with mode buttons. */
+  showTitle(info: TitleInfo): void;
+  /** Redraw HUD, hand, policies, modals from state. selected = selected card index. */
+  render(state: GameState, selected: number | null, muted: boolean, freeKind?: BuildingKind | null, islandAim?: boolean): void;
+  showTooltip(info: TooltipInfo | null): void;
+  moveTooltip(screen: { x: number; y: number }): void;
+  setGraphics(settings: GraphicsSettings): void;
+  setFps(fps: number): void;
+  invalidateThumbs(): void;
+  /** Short banner message, e.g. "Chain ×3!" or "Can't build on a mountain". */
+  toast(text: string, tone?: 'good' | 'bad' | 'info', ms?: number): void;
+  /**
+   * v2: speech bubbles over buildings with open requests (state.requests), positioned with project().
+   * Call every frame-ish (main calls it on camera change and after moves); keep it cheap.
+   */
+  placeRequestBubbles(state: GameState, project: (h: Hex) => { x: number; y: number }): void;
+  /** One-time tutorial by id from ui/tutorials.ts, shown the first time its feature appears (seen list in localStorage). */
+  tip(id: string): void;
+  /** Close the open tutorial and show the next queued one (main calls it on each placement). */
+  nextTip(): void;
+  /** Blessings: the power being aimed (banner, active card), or null. */
+  setPowerMode(mode: PowerMode | null): void;
+  /** Bridge aiming banner (or null to clear). */
+  setBridgeMode(active: boolean, text: string | null, onCancel?: () => void): void;
+  /** Why the hovered hex is no valid pick for the aimed power or bridge (shown by the pointer); null hides it. */
+  showPowerTip(text: string | null, screen?: { x: number; y: number }, tone?: 'bad' | 'good'): void;
+  /** Kind picker for Wild Plot / Remodel. Cancelling just closes it. */
+  pickPowerKind(req: KindRequest, onPick: (kind: BuildingKind) => void): void;
+  /** v2: achievements earned this run, shown on the game-over postcard; snapshot = island picture (data URL). */
+  showRunSummary(
+    earned: { name: string; text: string; unlocks?: string }[],
+    snapshot: string | null,
+    isNewBest: boolean,
+    extra?: Pick<RunSummary, 'arcade' | 'endless'>,
+  ): void;
+  openArcadeMap(progress: ArcadeProgress, savedLevelId: number | null, focusChapter?: number): void;
+  openLevelCard(levelId: number, bestStars: number, hasSavedRun: boolean): void;
+  showStory(scenes: StoryScene[], onDone?: () => void): void;
+}
+
+export type ThumbnailFn = (kind: BuildingKind, level: Level) => string;

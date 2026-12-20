@@ -1,0 +1,363 @@
+import './styles.css';
+import '@fontsource/alegreya/600.css';
+import '@fontsource/alegreya/700.css';
+import '@fontsource/nunito/400.css';
+import '@fontsource/nunito/700.css';
+import type { BuildingKind, GameState, Hex } from '../core/types';
+import { gameMode } from '../core';
+import { DEFAULT_GRAPHICS, PRESET_LABELS, type GraphicsSettings } from '../render/graphics';
+import type { ArcadeProgress } from '../storage';
+import type { RunSummary, TitleInfo, ThumbnailFn, TooltipInfo, UIApi, UIHandlers } from './api';
+import { ArcadeMapModal, LevelCardModal, StoryModal, type StoryScene } from './arcade';
+import { RequestBubbles } from './bubbles';
+import { DEFS_SVG, el, setText } from './dom';
+import { Hand } from './hand';
+import { Hud } from './hud';
+import { Modals } from './modals';
+import { FreePalette } from './palette';
+import { Powers, type KindRequest } from './powers';
+import { POWER_KEYS, type PowerMode } from './powers-logic';
+import { SettingsModal, type SoundControls } from './settings';
+import { Tips } from './tips';
+import { HelpModal } from './tutorials';
+import { Tooltip } from './tooltip';
+
+const TOAST_MS = 1800;
+
+export class GameUI implements UIApi {
+  private state: GameState | null = null;
+  private selected: number | null = null;
+  private freeKind: BuildingKind | null = null;
+  private islandAim = false;
+  private powerMode: PowerMode | null = null;
+  private bridgeMode = false;
+  private hud: Hud;
+  private hand: Hand;
+  private palette: FreePalette;
+  private tooltip: Tooltip;
+  private powers: Powers;
+  private modals: Modals;
+  private map: ArcadeMapModal;
+  private levelCard: LevelCardModal;
+  private story: StoryModal;
+  private settings: SettingsModal;
+  private bubbles: RequestBubbles;
+  private tips: Tips;
+  private help!: HelpModal;
+  private toasts = el('div', 'gt-toasts');
+  private fpsEl = el('div', 'gt-fps');
+  private graphics: GraphicsSettings = DEFAULT_GRAPHICS;
+  private lastFps = 0;
+  private arcadeProgress: ArcadeProgress = { bestStars: {}, highestUnlocked: 1 };
+  private savedArcadeLevel: number | null = null;
+
+  constructor(private root: HTMLElement, private handlers: UIHandlers, thumbnail: ThumbnailFn) {
+    root.classList.add('gt-root');
+    root.insertAdjacentHTML('afterbegin', DEFS_SVG);
+    const openSettings = () => this.settings.setOpen(true);
+    this.hud = new Hud(root, handlers, openSettings, () => this.help.setOpen(true));
+    this.hand = new Hand(root, thumbnail, (i) => this.handlers.onSelectCard(this.selected === i ? null : i));
+    this.palette = new FreePalette(
+      root,
+      thumbnail,
+      (kind) => this.handlers.onSelectFreeKind(kind),
+      (id) => this.handlers.onUseFreePower(id),
+      (on) => this.handlers.onSelectFreeIsland(on),
+    );
+    this.tooltip = new Tooltip(root);
+    this.toasts.setAttribute('role', 'status');
+    root.appendChild(this.toasts);
+    this.fpsEl.hidden = true;
+    root.appendChild(this.fpsEl);
+    this.bubbles = new RequestBubbles(root);
+    this.tips = new Tips(root, (id) => {
+      this.help.setOpen(true, id);
+      this.tooltip.show(null, null);
+    });
+    this.help = new HelpModal(root, () => this.tips.seen);
+    this.powers = new Powers(root, handlers, thumbnail);
+    this.modals = new Modals(root, handlers, openSettings, thumbnail);
+    this.map = new ArcadeMapModal(root, {
+      onPickLevel: (id) => this.openLevelCard(id, this.arcadeProgress.bestStars[id] ?? 0, this.savedArcadeLevel === id),
+      onReadChapter: (chId) => this.handlers.onReadChapter(chId),
+      onBack: () => {
+        /* Title stays visible underneath if opened from title; if opened from in-run end screen, show title via menu */
+        if (!this.modals.titleVisible) this.handlers.onMenu();
+      },
+    });
+    this.levelCard = new LevelCardModal(root, {
+      onPlay: (id) => {
+        this.map.close();
+        this.modals.hideTitle();
+        this.handlers.onPlayLevel(id);
+      },
+      onContinue: (id) => {
+        this.map.close();
+        this.modals.hideTitle();
+        this.handlers.onContinueLevel(id);
+      },
+      onClose: () => {
+        /* returns focus to map node */
+      },
+    });
+    this.story = new StoryModal(root);
+    this.settings = new SettingsModal(root, (next) => this.handlers.onChangeGraphics(next));
+    window.addEventListener('keydown', this.onKey);
+  }
+
+  showTitle(info: TitleInfo): void {
+    this.root.classList.add('gt-on-title');
+    this.tooltip.show(null, null);
+    this.tips.clear();
+    this.powers.setCustomBanner(null);
+    this.modals.setOverSuppressed(false);
+    this.modals.showTitle(info);
+    this.bubbles.setHidden(true);
+  }
+
+  openArcadeMap(progress: ArcadeProgress, savedLevelId: number | null, focusChapter?: number): void {
+    this.arcadeProgress = progress;
+    this.savedArcadeLevel = savedLevelId;
+    this.tooltip.show(null, null);
+    this.bubbles.setHidden(true);
+    this.map.openMap(progress, savedLevelId, focusChapter);
+  }
+
+  openLevelCard(levelId: number, bestStars: number, hasSavedRun: boolean): void {
+    this.levelCard.openLevel(levelId, bestStars, hasSavedRun);
+  }
+
+  showStory(scenes: StoryScene[], onDone?: () => void): void {
+    this.tooltip.show(null, null);
+    this.story.showScenes(scenes, onDone);
+  }
+
+  setOverSuppressed(suppressed: boolean): void {
+    this.modals.setOverSuppressed(suppressed);
+  }
+
+  placeRequestBubbles(state: GameState, project: (h: Hex) => { x: number; y: number }): void {
+    const blocked = this.modals.titleVisible || this.map.isOpen || this.levelCard.isOpen || this.story.isOpen;
+    this.bubbles.setHidden(blocked || state.phase !== 'placing');
+    this.bubbles.place(state, project);
+  }
+
+  tip(id: string): void {
+    this.tips.add(id);
+  }
+
+  nextTip(): void {
+    this.tips.close();
+  }
+
+  showRunSummary(
+    earned: { name: string; text: string; unlocks?: string }[],
+    snapshot: string | null,
+    isNewBest: boolean,
+    extra?: Pick<RunSummary, 'arcade' | 'endless'>,
+  ): void {
+    this.modals.showSummary({ earned, snapshot, isNewBest, ...extra });
+  }
+
+  render(state: GameState, selected: number | null, muted: boolean, freeKind: BuildingKind | null = null, islandAim = false): void {
+    this.state = state;
+    this.selected = selected;
+    this.freeKind = freeKind;
+    this.islandAim = islandAim;
+    if (!this.modals.titleVisible) this.root.classList.remove('gt-on-title');
+    this.root.classList.toggle('gt-mode-free', gameMode(state) === 'free');
+    this.hud.update(state, muted);
+    this.hand.update(state, selected);
+    this.palette.update(state, freeKind, this.powerMode, islandAim);
+    this.powers.update(state);
+    this.modals.update(state);
+    this.bubbles.setHidden(this.modals.titleVisible || this.map.isOpen || this.levelCard.isOpen || this.story.isOpen || state.phase !== 'placing');
+  }
+
+  private anyOverlayOpen(): boolean {
+    return (
+      this.modals.titleVisible ||
+      this.settings.isOpen ||
+      this.help.isOpen ||
+      this.modals.pageOpen ||
+      this.map.isOpen ||
+      this.levelCard.isOpen ||
+      this.story.isOpen
+    );
+  }
+
+  showTooltip(info: TooltipInfo | null): void {
+    this.tooltip.show(this.anyOverlayOpen() || this.state?.phase !== 'placing' ? null : info, this.selected ?? (this.freeKind ? 0 : null));
+  }
+
+  moveTooltip(screen: { x: number; y: number }): void {
+    if (this.anyOverlayOpen() || this.state?.phase !== 'placing') return;
+    this.tooltip.move(screen);
+  }
+
+  setPowerMode(mode: PowerMode | null): void {
+    this.powerMode = mode;
+    this.powers.setMode(mode);
+    if (this.state) this.palette.update(this.state, this.freeKind, mode, this.islandAim);
+  }
+
+  setBridgeMode(active: boolean, text: string | null, onCancel?: () => void): void {
+    this.bridgeMode = active;
+    this.hud.setBridgeActive(active);
+    this.powers.setCustomBanner(active ? text : null, onCancel);
+    if (!active) this.powers.showTip(null);
+  }
+
+  showPowerTip(text: string | null, screen?: { x: number; y: number }, tone: 'bad' | 'good' = 'bad'): void {
+    this.powers.showTip(this.anyOverlayOpen() ? null : text, screen, tone);
+  }
+
+  pickPowerKind(req: KindRequest, onPick: (kind: BuildingKind) => void): void {
+    this.powers.pickKind(req, onPick);
+  }
+
+  /** Volume sliders in the settings modal. */
+  attachSound(sound: SoundControls): void {
+    this.settings.addSound(sound);
+  }
+
+  /** Renderer choice in settings (desktop app with a ray-query GPU only). */
+  attachRenderer(on: boolean, sub: string, onPick: (rt: boolean) => Promise<boolean>): void {
+    this.settings.addRenderer(on, sub, onPick);
+  }
+
+  setGraphics(settings: GraphicsSettings): void {
+    this.graphics = settings;
+    this.settings.setSettings(settings);
+    this.fpsEl.hidden = !settings.showFps;
+    if (settings.showFps) {
+      setText(this.fpsEl, `${this.lastFps || '--'} FPS \u00b7 ${PRESET_LABELS[settings.preset]}`);
+    }
+  }
+
+  setFps(fps: number): void {
+    this.lastFps = fps;
+    if (this.graphics.showFps) {
+      setText(this.fpsEl, `${fps} FPS \u00b7 ${PRESET_LABELS[this.graphics.preset]}`);
+    }
+  }
+
+  invalidateThumbs(): void {
+    this.hand.invalidate();
+    this.palette.invalidate();
+  }
+
+  openSettings(on = true): void {
+    this.settings.setOpen(on);
+  }
+
+  toast(text: string, tone: 'good' | 'bad' | 'info' = 'info', ms = TOAST_MS): void {
+    const t = el('div', `gt-brush gt-toast ${tone}`);
+    t.append(el('span', '', text));
+    this.toasts.appendChild(t);
+    while (this.toasts.children.length > 3) this.toasts.firstElementChild?.remove();
+    window.setTimeout(() => t.classList.add('out'), ms);
+    window.setTimeout(() => t.remove(), ms + 350);
+  }
+
+  private onKey = (e: KeyboardEvent): void => {
+    if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+    const tag = (e.target as HTMLElement | null)?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+    const k = e.key.toLowerCase();
+    if (this.story.isOpen) {
+      if (k === 'escape') {
+        this.story.skip();
+      } else if (k === 'enter' || k === ' ') {
+        if ((e.target as HTMLElement | null)?.closest('button')) return;
+        e.preventDefault();
+        this.story.next();
+      }
+      return;
+    }
+    if (this.modals.pageOpen) {
+      if (k === 'escape') this.modals.closePage();
+      return;
+    }
+    if (k === 'm') {
+      this.handlers.onToggleMute();
+      return;
+    }
+    if (k === 'g') {
+      this.settings.toggle();
+      if (this.settings.isOpen) this.tooltip.show(null, null);
+      return;
+    }
+    if (k === 'h' || (k === 'escape' && this.help.isOpen)) {
+      this.help.setOpen(!this.help.isOpen);
+      if (this.help.isOpen) this.tooltip.show(null, null);
+      return;
+    }
+    if (this.help.isOpen) return;
+    if (k === 'escape' && this.settings.isOpen) {
+      this.settings.setOpen(false);
+      return;
+    }
+    if (this.settings.isOpen) return;
+    if (this.levelCard.isOpen) {
+      if (k === 'escape') this.levelCard.close();
+      return;
+    }
+    if (this.map.isOpen) {
+      if (k === 'escape') {
+        this.map.close();
+        if (!this.modals.titleVisible) this.handlers.onMenu();
+      }
+      return;
+    }
+    const s = this.state;
+    if (!s || this.modals.titleVisible) return;
+    const n = Number(k);
+    if (this.powers.pickerOpen) {
+      if (k === 'escape') this.powers.closePicker();
+      return;
+    }
+    if (this.powers.offerOpen) {
+      const id = Number.isInteger(n) ? s.powerOffer?.[n - 1] : undefined;
+      if (id) this.handlers.onChoosePower(id);
+      else if (k === 'escape') this.powers.dismissOffer();
+      return;
+    }
+    if (s.phase === 'choosingPolicy') {
+      const id = Number.isInteger(n) ? s.policyOffer[n - 1] : undefined;
+      if (id) this.handlers.onChoosePolicy(id);
+      return;
+    }
+    if (s.phase !== 'placing') return;
+    const isFree = gameMode(s) === 'free';
+    if (k === 'escape' && this.bridgeMode) {
+      this.handlers.onToggleBridge();
+      return;
+    }
+    if (k === 'x') {
+      this.handlers.onToggleBridge();
+      return;
+    }
+    if (!isFree && Number.isInteger(n) && n >= 1 && n <= s.hand.length) {
+      this.handlers.onSelectCard(this.selected === n - 1 ? null : n - 1);
+    } else if (!isFree && k === 'r' && s.rerolls > 0) {
+      this.handlers.onReroll();
+    } else if (!isFree && k === 'u' && s.undos > 0) {
+      this.handlers.onUndo();
+    } else if (!isFree && k === 'b') {
+      this.handlers.onBuyBlessing();
+    } else if (!isFree && POWER_KEYS.includes(k)) {
+      const id = s.powers?.[POWER_KEYS.indexOf(k)];
+      if (id) this.handlers.onUsePower(id);
+    } else if (k === 'escape' && this.powers.aiming) {
+      if (isFree) this.handlers.onUseFreePower(null);
+      else this.handlers.onUsePower(null);
+    } else if (k === 'escape' && isFree && this.islandAim) {
+      this.handlers.onSelectFreeIsland(false);
+    } else if (k === 'escape' && isFree && this.freeKind !== null) {
+      this.handlers.onSelectFreeKind(null);
+    } else if (k === 'escape' && this.selected !== null) {
+      this.handlers.onSelectCard(null);
+    }
+  };
+}

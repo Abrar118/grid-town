@@ -1,0 +1,335 @@
+// Shared types. core/ never imports from render/, ui/ or the DOM.
+
+export interface Hex {
+  q: number;
+  r: number;
+}
+
+/** `${q},${r}` */
+export type CellKey = string;
+
+export type Terrain = 'grass' | 'sand' | 'forest' | 'mountain' | 'water';
+
+export type BuildingKind =
+  | 'cottage'
+  | 'garden'
+  | 'market'
+  | 'farm'
+  | 'workshop'
+  | 'teahouse'
+  | 'school'
+  | 'lighthouse'
+  | NewKind;
+
+/** The 20 age cards (see docs/cards-draft.md). */
+export type NewKind =
+  | 'fishinghut'
+  | 'well'
+  | 'shrine'
+  | 'granary'
+  | 'potter'
+  | 'pasture'
+  | 'quarry'
+  | 'smithy'
+  | 'watchtower'
+  | 'inn'
+  | 'chapel'
+  | 'windmill'
+  | 'castle'
+  | 'factory'
+  | 'harbor'
+  | 'tenement'
+  | 'railstation'
+  | 'park'
+  | 'hospital'
+  | 'solar';
+
+/** Base kinds are always in the deck; the rest must be unlocked (see design v2 §6). */
+export type UnlockableKind = 'teahouse' | 'school' | 'lighthouse' | NewKind;
+
+export type AgeId = 'stone' | 'bronze' | 'iron' | 'medieval' | 'industrial' | 'modern';
+
+export type Level = 1 | 2 | 3;
+
+export interface Building {
+  kind: BuildingKind;
+  level: Level;
+  placedTurn: number;
+  /** Set when the building dropped a level (flood, failed wish); a Hospital nearby restores it. Old saves lack it. */
+  hurt?: { level: Level; turn: number };
+}
+
+export type GameMode = 'classic' | 'daily' | 'arcade' | 'endless' | 'free';
+
+export interface Bridge {
+  from: Hex;
+  to: Hex;
+  /** Sea hexes crossed strictly between from and to (length 1..3). */
+  sea: Hex[];
+}
+
+export interface ShipRoute {
+  from: Hex;
+  to: Hex;
+  islands: [number, number];
+}
+
+export interface ObjectiveStatus {
+  done: boolean;
+  label: string;
+  current: number;
+  needed: number;
+}
+
+export interface Cell extends Hex {
+  terrain: Terrain;
+  /** 0..1, stable per cell, for visual variety only (tile height, tree count). */
+  variety: number;
+  building: Building | null;
+  /** Not yet bought: shown as wild land, can't be built on. */
+  locked: boolean;
+  /** Recomputed after every move. */
+  polluted: boolean;
+  /** This cell floods at the end of the next turn unless protected. */
+  floodWarning: boolean;
+  /** Turns this cell has burned (0 = just caught fire). Absent when not burning. Old saves lack it. */
+  burning?: number;
+  /** This cell catches fire at the end of the next turn (dry spell). Old saves lack it. */
+  fireWarning?: boolean;
+  /** Island index for multi-island maps (0 = home). Absent in classic/daily single-island maps. */
+  islandId?: number;
+}
+
+export interface Request {
+  id: number;
+  /** The building whose resident asks. */
+  at: Hex;
+  want: 'near' | 'avoid';
+  kind: BuildingKind;
+  radius: number;
+  /** Turn number (state.turn value) at which it is judged / expires. */
+  dueTurn: number;
+  /** Player-facing text, e.g. "I'd love a garden within 2 steps of home". */
+  text: string;
+}
+
+export type SeasonId = 'spring' | 'summer' | 'monsoon' | 'winter';
+
+export type PolicyId =
+  | 'green-charter'
+  | 'row-houses'
+  | 'guild-hall'
+  | 'harvest-fair'
+  | 'coastal-trade'
+  | 'timber-rights'
+  | 'market-day'
+  | 'green-thumb'
+  | 'fishers-guild'
+  | 'stonemasons'
+  | 'firebreaks'
+  | 'levees'
+  | 'trade-winds'
+  | 'sacred-grounds'
+  | 'big-families'
+  | 'clean-air'
+  | 'market-charter'
+  | 'rich-soil'
+  | 'patronage'
+  | 'extra-hands';
+
+export type PowerId = 'wild-plot' | 'axe' | 'blasting' | 'drain' | 'remodel' | 'move' | 'rain-charm';
+
+export interface PowerInfo {
+  id: PowerId;
+  name: string;
+  text: string;
+}
+
+export interface Card {
+  id: number;
+  kind: BuildingKind;
+}
+
+export type Phase = 'placing' | 'choosingPolicy' | 'won' | 'lost';
+
+export interface GameState {
+  seed: number;
+  /** Current RNG state, so the game is a pure function of seed + moves. */
+  rng: number;
+  /** Game mode. Old saves lack it (derived from `daily`). */
+  mode?: GameMode;
+  /** Arcade level id (1..30) when mode === 'arcade'. */
+  levelId?: number;
+  radius: number;
+  cells: Record<CellKey, Cell>;
+  /** Placements made so far in the whole run (0..60). */
+  turn: number;
+  turnsPerSeason: number;
+  /** 0..3 (index into SEASONS). */
+  seasonIndex: number;
+  /** Completed seasons in this run (arcade: 0..2, endless: grows forever). */
+  seasonsCompleted?: number;
+  /** 1-based year count for endless mode. */
+  year?: number;
+  /** Whether hazards (flood/fire) run in free-build mode (default true). */
+  freeHazards?: boolean;
+  /** Bridges built across sea hexes in multi-island maps. */
+  bridges?: Bridge[];
+  /** Island ids connected to home island 0. */
+  connectedIslands?: number[];
+  hand: Card[];
+  /** Cards still to come, in draw order. Absent in old saves (treated as empty, so it refills). */
+  bag: BuildingKind[];
+  nextCardId: number;
+  rerolls: number;
+  score: number;
+  growthBonus: number;
+  requestBonus: number;
+  coins: number;
+  landBought: number;
+  requests: Request[];
+  nextRequestId: number;
+  undos: number;
+  /** Unlocked kinds that are in this run's deck. */
+  unlocked: UnlockableKind[];
+  daily: boolean;
+  seasonTargets: number[];
+  policies: PolicyId[];
+  /** Non-empty only while phase === 'choosingPolicy'. */
+  policyOffer: PolicyId[];
+  phase: Phase;
+  /** Blessing meter (see docs/design.md "Blessings"). The five fields below are absent in old saves: read them with `?? 0` / `?? []`. */
+  /** Score gained toward the next Blessing, 0..BLESSING_STEP-1. */
+  blessingProgress: number;
+  /** Highest score seen so far; only gains above it fill the meter, so losing and regaining score can't be farmed. */
+  blessingHigh: number;
+  /** Blessings earned but waiting for a free power slot. */
+  blessings: number;
+  /** Held power cards (at most POWER_SLOTS). */
+  powers: PowerId[];
+  /** The 3 powers on offer; non-empty until choosePower() picks one. Does not block play. */
+  powerOffer: PowerId[];
+  /** Rain charm: the next flood is harmless. */
+  rainCharm: boolean;
+  stats: {
+    placed: number;
+    grown: number;
+    longestChain: number;
+    requestsDone: number;
+    requestsFailed: number;
+    floods: number;
+    washedAway: number;
+    burned: number;
+    extinguished: number;
+    /** Buildings placed on sand. Old saves lack the fields below, so read them with `?? 0`. */
+    sandPlaced: number;
+    /** Fires that started (ignitions). */
+    fires: number;
+    /** Buildings burned down during Summer. */
+    summerBurned: number;
+    /** Times a cottage-family building dropped a level (flood, failed wish). */
+    cottageDropped?: number;
+    /** Buildings that dropped a level from a flood. */
+    floodShrank?: number;
+    /** `${kind}${level}` -> times a building of that kind was placed (level 1) or grew to that level. */
+    reached: Record<string, number>;
+  };
+}
+
+export type GameEvent =
+  | { type: 'placed'; at: Hex; kind: BuildingKind }
+  | { type: 'grew'; at: Hex; kind: BuildingKind; level: Level; name: string; chainStep: number }
+  | { type: 'chain'; length: number; bonus: number }
+  | { type: 'scoreDelta'; at: Hex; delta: number }
+  | { type: 'handDrawn'; hand: Card[] }
+  | { type: 'seasonEnd'; season: SeasonId; score: number; target: number; passed: boolean }
+  | { type: 'policyOffered'; ids: PolicyId[] }
+  | { type: 'policyChosen'; id: PolicyId }
+  | { type: 'seasonStart'; season: SeasonId }
+  | { type: 'gameOver'; won: boolean; score: number }
+  | { type: 'coins'; amount: number; at?: Hex }
+  | { type: 'landBought'; at: Hex; cost: number }
+  | { type: 'requestNew'; request: Request }
+  | { type: 'requestDone'; request: Request; bonus: number; coins: number }
+  | { type: 'requestFailed'; request: Request; penalty: number }
+  | { type: 'floodWarning'; cells: Hex[] }
+  | { type: 'flood'; hits: { at: Hex; washedAway: boolean; protected: boolean }[] }
+  | { type: 'fireWarning'; at: Hex }
+  | { type: 'fireStart'; at: Hex }
+  | { type: 'fireSpread'; from: Hex; to: Hex }
+  | { type: 'burnedDown'; at: Hex; kind: BuildingKind | null }
+  | { type: 'extinguished'; at: Hex; cost: number }
+  | { type: 'shrank'; at: Hex; kind: BuildingKind; level: Level }
+  | { type: 'recovered'; at: Hex; kind: BuildingKind; level: Level }
+  | { type: 'ageStart'; age: AgeId }
+  | { type: 'blessing'; count: number }
+  | { type: 'powerOffered'; ids: PowerId[] }
+  | { type: 'powerChosen'; id: PowerId }
+  | { type: 'powerUsed'; id: PowerId; at?: Hex; to?: Hex; kind?: BuildingKind }
+  | { type: 'bridgeBuilt'; from: Hex; to: Hex; sea: Hex[]; cost: number }
+  | { type: 'islandConnected'; islandId: number; via: 'bridge' | 'ship' }
+  | { type: 'islandRaised'; islandId: number; at: Hex; cells: Hex[] };
+
+export interface StepResult {
+  state: GameState;
+  events: GameEvent[];
+}
+
+export interface ScoreBreakdown {
+  total: number;
+  parts: { label: string; value: number }[];
+}
+
+export interface PlacementPreview {
+  /** Change to the total score if this card is played here (including growth bonus). */
+  delta: number;
+  perCell: { at: Hex; delta: number }[];
+  grows: { at: Hex; name: string }[];
+  /** Number of growth passes this move triggers (0 = none, 2+ = a chain). */
+  chain: number;
+  /** Requests this move would complete. */
+  requestsDone: number[];
+}
+
+export interface BuildingInfo {
+  kind: BuildingKind;
+  /** Names by level, index 0 = level 1. */
+  names: string[];
+  maxLevel: Level;
+  /** One short line for the card, e.g. "Loves gardens, hates workshops". */
+  blurb: string;
+  /** Short scoring lines for the card/tooltip. */
+  rules: string[];
+  /** Growth hint per level that can still grow, index 0 = from level 1. */
+  growHints: string[];
+  weight: number;
+  /** The age this kind joins the deck (once unlocked). Base kinds are 'stone'. */
+  age: AgeId;
+  /** Only buildable on these terrains (default grass and sand). */
+  terrains?: Terrain[];
+  /** Extra placement limit: must touch a mountain, must touch water or sea, or only one on the island. */
+  limit?: 'mountain' | 'coast' | 'single';
+}
+
+export interface AgeInfo {
+  id: AgeId;
+  name: string;
+}
+
+export interface AchievementInfo {
+  id: string;
+  name: string;
+  text: string;
+  unlocks?: UnlockableKind;
+}
+
+export interface PolicyInfo {
+  id: PolicyId;
+  name: string;
+  text: string;
+}
+
+export interface SeasonInfo {
+  id: SeasonId;
+  name: string;
+}

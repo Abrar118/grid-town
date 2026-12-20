@@ -1,0 +1,164 @@
+# Native ray-traced renderer (desktop app only)
+
+Status: steps 1 and 2 (first cut) confirmed on the Mac: the island draws natively, with no smears in either mode. Next: step 3. Windows is parked. Step 0 is done on the M5 Pro.
+
+## Why native
+
+As of Dec 2026, no browser or OS webview gives a web page access to RT cores. That covers WebGL, WebGPU, and the WKWebView and WebKitGTK views that Tauri uses. So hardware ray tracing has to run as Rust code inside the Tauri app. The web build keeps the Three.js renderer.
+
+MetalFX is not a ray tracer. It is Apple's upscaling, frame-generation and denoising tool. We use it on the Mac to render rays at a lower resolution and upscale the result.
+
+## Step 0: the probe (`native/rt-probe`)
+
+`cargo run --release` inside `native/rt-probe` checks the GPU in three stages:
+1. Does the GPU expose `wgpu::Features::EXPERIMENTAL_RAY_QUERY`?
+2. Can it open a device with that feature?
+3. Can it build a BLAS and TLAS and cast 4096 rays at one triangle from a compute shader?
+
+Result on the M5 Pro (Metal): all three pass, with 2080 of 4096 rays hitting. That is the exact count for a half-square on a 64×64 grid. Step 0 still has to be run on the RTX 5060 Ti PC, which runs Windows (DX12 first, Vulkan as a fallback).
+
+## Architecture: JS owns the scene, Rust owns the pixels
+
+Rewriting the 6.3k lines of `src/render` in Rust would be a huge job and would leave two copies of every model. So the split is:
+
+- **Three.js keeps building and animating the scene.** That covers every model, walkers, particles, the season tint and time of day. In native mode it stops drawing; the WebGL canvas is hidden.
+- **A bridge (`src/render/native/bridge.ts`) streams the scene to Rust:**
+  - Each geometry is sent once and stored by id, as raw `Float32Array` positions, normals and colours via Tauri's binary IPC.
+  - Each frame sends only what changed: instances added, removed or moved (mesh id, matrix, material id).
+  - It also sends the camera, the sun and moon, the window and lantern lights, and the time-of-day look.
+  - Walkers and particles are the only per-frame traffic, roughly 30 KB per frame.
+- **A Rust crate (`src-tauri/src/rt/`)** draws into a wgpu surface on the window's native view. A transparent webview on top keeps all of today's HTML UI as it is (cards, HUD, modals, fx labels).
+  - On macOS only the WKWebView goes transparent, and only in native mode (see step 1 below).
+
+### Frame (wgpu, ray queries)
+
+1. Draw a G-buffer: albedo from vertex colour, normal, depth and motion. This is plain rasterising, with flat shading to match the current look.
+2. Ray-trace from each pixel:
+   - Soft sun and moon shadows from an area light, 1 ray per pixel.
+   - Short-range ambient occlusion, 1 ray.
+   - Shadowed point lights for night windows and lanterns (importance-sampled, 1 ray).
+   - One bounce of diffuse colour, at half resolution.
+3. Water: port the sea shader to WGSL, then ray-trace mirror reflections of the island and sky, plus refraction tint over the shallows.
+4. Accumulate over time, reprojecting with motion vectors, then run an à-trous denoiser.
+5. Tone-map (Khronos Neutral, as now), add bloom, then upscale:
+   - Mac: MetalFX temporal upscaler, reached through `objc2-metal-fx` on the Metal texture that wgpu `as_hal` returns.
+   - PC: a WGSL temporal upscaler, or native resolution if the GPU has the headroom.
+
+Acceleration structures:
+- One BLAS per unique geometry, compacted once built.
+- One TLAS for all instances, rebuilt each frame with `PREFER_FAST_BUILD`. A few thousand instances costs well under 1 ms.
+
+## Steps
+
+| # | Step | Done when |
+|---|------|-----------|
+| 0 | GPU probe | Passes on the M5 Pro ✅ and the RTX PC (Windows) — Windows build type-checks ✅ |
+| 1 | Window plumbing: wgpu surface under a transparent webview; a Graphics setting "Renderer: WebGL / Ray traced" that only shows when the probe passes | The native clear colour shows behind the HUD on the Mac and the PC |
+| 2 | Scene bridge plus raster G-buffer | The native image matches the WebGL image, unlit, from the same camera |
+| 3 | RT shadows, AO and night lights, with the denoiser | Stable image at 60 fps at 1440p |
+| 4 | Water with RT reflections | The island reflects in the sea |
+| 5 | MetalFX (Mac) and temporal upscale (PC) | Under 8 ms per frame on both machines |
+| 6 | `snapshot()` reads the native frame back for postcards, falls back cleanly, and ships in the release build | Full run played in ray-traced mode |
+
+## Step 1 as built
+
+- `src-tauri/src/rt/mod.rs`:
+  - `rt_probe` opens the GPU once, with ray queries on, and returns `{supported, adapter, backend}`.
+  - `rt_enable(on)` creates or drops a wgpu surface on the `main` window, on the main thread, and clears it to teal.
+  - The window's `Resized` event reconfigures and redraws.
+- macOS: wgpu adds its `CAMetalLayer` as the top sublayer of the content view, so `metal_layer_to_back` moves it to index 0, under the WKWebView.
+- No `transparent` window. A transparent NSWindow or WKWebView left ghost trails wherever the tooltip moved, even in WebGL mode. So the window stays opaque, and `webview_transparent` turns off the WKWebView's `drawsBackground` (the same private key wry uses) only while native mode is on.
+- `src/render/native.ts`:
+  - Calls Tauri through `__TAURI_INTERNALS__.invoke`, so no npm dependency is needed.
+  - When on, it adds `html.gt-native`, which makes the page transparent and sets the WebGL canvas to `opacity: 0`. The canvas stays in place so pointer picking still works.
+  - The choice is saved in localStorage `grid-town:renderer`.
+- Settings: a "Renderer: WebGL / Ray traced" row is added only when the probe passes. It never appears in the browser build.
+- Three.js still draws while hidden. Stopping it is part of step 2.
+
+## Step 2 first cut
+
+- `NativeScene` (in `src/render/native.ts`) walks the visible scene every frame.
+  - It sends each `BufferGeometry` once, through `rt_geom` (raw binary IPC): position, normal and colour as f32x3 each, then u32 indices. A disposed geometry is removed with `rt_drop`.
+  - Each frame it sends `rt_frame`: view-projection, sun direction, clear colour, then 21 floats per instance (matrix, tint, geometry id), grouped by geometry.
+  - If the previous frame is still in flight, the new frame is skipped.
+- Skipped: Points, sprites, additive or other non-normal blending, and nearly invisible materials. Shader materials such as the sea get a flat water tint.
+- Rust draws each geometry as one instanced call per group: vertex colour × tint, a simple sun term and a depth buffer.
+- Still to do: textures (terrain maps), deltas instead of the full list, and timing the IPC.
+
+## Step 3, first cut (shadows and AO)
+
+- Each geometry gets a BLAS when `rt_geom` uploads it: OPAQUE triangles, indices read from the same buffer, PREFER_FAST_TRACE.
+- `build_tlas` rebuilds the TLAS every frame with one instance per drawn instance (PREFER_FAST_BUILD). Its capacity grows to the next power of two.
+- The device now uses `adapter.limits()`. The "minimum supported" acceleration-structure limits are too small for one island.
+- `scene.wgsl` traces from the raster pass's fragment shader. There is no separate G-buffer yet.
+  - 4 cosine-weighted AO rays over 0.6 units.
+  - 4 shadow rays inside a small cone around the sun.
+  - Each pixel gets its own noise from a pcg hash. No temporal accumulation or denoiser yet, so expect fine grain.
+- GPU validation errors are logged (`wgpu: …` on stderr) instead of crashing the app.
+- Lighting now follows three.js, and day/night drives it:
+  - Sun or moon colour × intensity.
+  - Hemisphere sky and ground light, with Lambert = albedo/π.
+  - Per-material emissive: windows at night, and the cloud glow.
+  - Exposure from `toneMappingExposure`, then Khronos Neutral, written to an sRGB surface.
+- An instance is now 24 floats; the extra 3 hold emissive colour.
+- Switching to WebGL keeps the native surface and only pauses it. Dropping the surface left its CAMetalLayer attached, and the next surface's layer ended up underneath it, which froze the picture.
+- See-through materials (tint alpha < 1, such as the fog over wild land) are sent last. They draw with an alpha-blended pipeline that does not write depth, and are left out of the TLAS so they cast no shadows.
+- Debug: start the binary with `GRIDTOWN_RT_DEBUG=1` to colour pixels by ray results. Red = AO hits, green = sun visible, blue = N·L.
+- Still to do: shadowed point lights for night windows and lanterns, a denoiser with temporal accumulation, textures, and only sending what changed each frame.
+
+## Anti-aliasing
+
+No MSAA (see Performance). The vertex shader jitters the projection by a 16-point Halton offset per frame and the temporal pass accumulates it, so edges converge to supersampled quality when the camera rests. Reprojection uses the unjittered matrices. Next steps: `docs/HANDOFF-gemini.md`.
+
+## Windows / RTX setup (not yet run)
+
+Standard path: DX12 with DXR 1.1 inline ray queries (`RayQuery` in SM 6.5). wgpu 31 exposes `EXPERIMENTAL_RAY_QUERY` on DX12 only when the GPU reports `D3D12_RAYTRACING_TIER_1_1` **and** the shader compiler reaches SM 6.5 (`wgpu-hal/src/dx12/adapter.rs`). The default compiler is `Auto`, which falls back to FXC (SM 5.1) when DXC is missing. That would report "unsupported" even on an RTX card. Both crates therefore enable wgpu's `static-dxc` feature on Windows. Vulkan (`VK_KHR_ray_query`) is the fallback: set `WGPU_BACKEND=vulkan`.
+
+On the PC:
+1. Install the latest NVIDIA Game Ready driver. The RTX 5060 Ti reports DXR tier 1.1.
+2. Install Visual Studio Build Tools with "Desktop development with C++" (MSVC plus the Windows SDK).
+3. Install Rust with rustup, using the default `x86_64-pc-windows-msvc` toolchain. Install Node LTS.
+4. WebView2 is preinstalled on Windows 10 and 11.
+5. Step 0: run `cargo run --release` in `native/rt-probe`. Expect an RTX adapter (`Dx12`), with ray queries supported and 2080 of 4096 rays hitting. If it fails, retry with `WGPU_BACKEND=vulkan`.
+6. Step 1: run `npm install`, then `npm run desktop`. In Settings, pick Renderer → Ray traced. The teal clear colour should show behind the HUD. Tauri's `transparent` flag is supported on Windows, so no extra flag is needed.
+7. Known unknown: WebView2 transparency over a DX12 swapchain on the same HWND. Wry's `wgpu` example and the FabianLars `tauri-v2-wgpu` demo report that it works on Windows. If the webview turns opaque, check `background_color` and that the page's `html` and `body` really are transparent.
+
+## Risks
+
+- wgpu ray queries are marked experimental and their API changes between versions. Pin the exact wgpu version.
+- A transparent webview over a native surface: on macOS this uses WKWebView, and on Windows WebView2, whose transparent background Tauri supports. Linux (WebKitGTK) is out of scope for ray tracing and keeps the WebGL renderer.
+- Tauri's binary IPC has a cost on every frame. Keep per-frame traffic to deltas, and measure it in step 2.
+
+## Parity pass (protocol v2, shading, HDR post)
+
+- Wire protocol v2 as described in `docs/HANDOFF-claude.md` (UVs, `rt_tex`, 28-float instances, full/delta frames, point lights). TS tests: `tests/native-rt.test.ts`; shader validation: `cargo test` (naga → MSL for `scene.wgsl` and `post.wgsl`).
+- `scene.wgsl`: hash-noise port of `surface.ts` detail + snow, linear fog, point lights (≤4 shadow rays), `water.ts` sea port with one reflection ray. Outputs linear HDR.
+- `post.wgsl`: temporal accumulation (0.9 history, 3x3 clamp, reprojection from the scene depth), 4-mip bloom, `postfx.ts` composite, exposure + Khronos Neutral.
+- 1 sun-shadow + 1 AO ray per pixel per frame (accumulated). ~42 FPS at 2x HiDPI on M5 Pro (was ~23).
+- Stars, sea depth, bloom gain and point-light shadows were closed in the Performance pass below.
+
+## Performance
+
+Measure with `GRIDTOWN_RT_TIMING=1` (Rust logs every 60 frames: CPU parse, upload + TLAS, surface acquire, encode + submit, whole `rt_frame`, call interval; GPU scene pass from timestamp queries and submit-to-done wall time on one sampled frame; JS pack cost and `rt_frame` round trip via `rt_log`). Run the bundled app directly, in the background, and kill it after ~15 s. `localStorage['grid-town:rt-timing']` turns on the JS line alone (browser console).
+
+Measured on M5 Pro, 2880x1800, island behind the title screen (the display is 60 Hz, so intervals cap at 16.7 ms):
+
+| | before | after |
+|---|---|---|
+| GPU scene pass | 21.5 ms | 5.9 ms |
+| GPU submit to done | ~35-40 ms (queued) | 7.1 ms |
+| CPU `rt_frame` | 21.5 ms (all in surface acquire, i.e. waiting on the GPU) | 1.8 ms |
+| JS pack | 0.3-0.4 ms | 0.8 ms |
+| frame interval | 23.3 ms (43 fps) | 16.7 ms (60 fps, vsync) |
+
+What the numbers showed: CPU and IPC were never the limit (parse 0.03 ms, upload + TLAS 0.3 ms, JS pack under 1 ms); the GPU scene pass was. Skipping work in the shader (temporary mask, removed) gave: AO ray 3.5 ms, sun ray 2.3 ms, surface noise 3.2 ms, sea 2.8 ms, point lights 0 ms (daytime), everything skipped 7.5 ms. Turning 4x MSAA off took the full shader from 21.2 ms to 6.6 ms: the fragment work, rays included, ran far more often than once per pixel with MSAA on this GPU (many small triangles; per-triangle shading at edges), so it was the dominant cost, not the rays themselves.
+
+Changes kept:
+- **No MSAA, temporal jitter instead.** Colour and depth are single-sample; `scene.wgsl` jitters clip xy by a Halton offset, `post.wgsl` already accumulates with 0.9 history.
+- **Resolution setting.** JS sends `min(dpr, renderScale) / dpr` in uniform 103; the scene, history and bloom targets are that fraction of the surface and the composite samples the history with a linear filter. The remaining GPU time is mostly geometry (about 5 ms with all fragment work removed), so lowering the scale buys little on this scene, but it follows the WebGL setting.
+- **Point lights.** One shadow ray per pixel, for a light picked in proportion to its contribution; the estimate is `total - c_k / p_k` when that ray is blocked (unbiased, exact for one dominant light). Was up to 4 rays plus a loop over every light. Not measurable by day (no lights on); it matters at night.
+- **Sea writes depth** (three.js's transparent sea does too), so the temporal pass reprojects it with real depth instead of rotation only.
+- **Stars** (`Starfield` marks `points.userData.rtStars`): `native.ts` emits one additive camera-facing quad per star, sized in CSS pixels like the WebGL point sprites, with the same falloff texture and twinkle, in the existing additive pass.
+- **Bloom.** UnrealBloomPass (radius 0.42) weights its 5 levels 0.66 / 0.63 / 0.6 / 0.57 / 0.54, 3.0 in total; 4 levels at gain 0.75 sum to the same. Kept the gain, set the prefilter knee to Unreal's smoothWidth 0.01.
+
+Not tried: a depth-only prepass for opaque geometry. Apple GPUs already shade only the visible opaque fragment, and the fragment cost is no longer the bottleneck. Not verified by eye: AA quality in motion and the night point-light and star look (no screenshots were allowed).
