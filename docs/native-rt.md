@@ -110,13 +110,15 @@ Acceleration structures:
 
 No MSAA (see Performance). The vertex shader jitters the projection by a 16-point Halton offset per frame and the temporal pass accumulates it, so edges converge to supersampled quality when the camera rests. Reprojection uses the unjittered matrices. Next steps: `docs/HANDOFF-gemini.md`.
 
-## Windows / RTX setup (not yet run)
+## Windows / RTX setup (working, 2026-12-20)
+
+Verified on the RTX 5060 Ti PC: `rt-probe` passes (2080 / 4096 rays), and `npm run desktop` with Renderer → Ray traced shows the island under the HTML UI. wgpu's default adapter pick there is **Vulkan**, not DX12 (both backends report ray queries; the in-app probe shows which one is used). The WebView2 piece is `webview_transparent` in `src-tauri/src/rt/mod.rs`, which sets the controller's default background to alpha 0 while native mode is on. The window needs no `transparent` flag. DX12 also works: the app honours `WGPU_BACKEND=dx12` (or `vulkan`), and with it the island draws under the UI on DX12 too. `rt-probe` ignores that variable. Not yet checked: long-session stability and frame-rate numbers.
 
 Standard path: DX12 with DXR 1.1 inline ray queries (`RayQuery` in SM 6.5). wgpu 31 exposes `EXPERIMENTAL_RAY_QUERY` on DX12 only when the GPU reports `D3D12_RAYTRACING_TIER_1_1` **and** the shader compiler reaches SM 6.5 (`wgpu-hal/src/dx12/adapter.rs`). The default compiler is `Auto`, which falls back to FXC (SM 5.1) when DXC is missing. That would report "unsupported" even on an RTX card. Both crates therefore enable wgpu's `static-dxc` feature on Windows. Vulkan (`VK_KHR_ray_query`) is the fallback: set `WGPU_BACKEND=vulkan`.
 
 On the PC:
 1. Install the latest NVIDIA Game Ready driver. The RTX 5060 Ti reports DXR tier 1.1.
-2. Install Visual Studio Build Tools with "Desktop development with C++" (MSVC plus the Windows SDK).
+2. Install Visual Studio Build Tools with "Desktop development with C++" (MSVC plus the Windows SDK) and the "C++ ATL for latest v143 build tools (x86 & x64)" component (the static DXC needs `atls.lib`).
 3. Install Rust with rustup, using the default `x86_64-pc-windows-msvc` toolchain. Install Node LTS.
 4. WebView2 is preinstalled on Windows 10 and 11.
 5. Step 0: run `cargo run --release` in `native/rt-probe`. Expect an RTX adapter (`Dx12`), with ray queries supported and 2080 of 4096 rays hitting. If it fails, retry with `WGPU_BACKEND=vulkan`.

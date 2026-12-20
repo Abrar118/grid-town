@@ -1217,7 +1217,9 @@ dependencies = [
  "serde",
  "tauri",
  "tauri-build",
+ "webview2-com",
  "wgpu",
+ "windows-core",
 ]
 
 [[package]]

@@ -168,7 +168,9 @@ static TEXS: Mutex<Option<HashMap<u32, wgpu::BindGroup>>> = Mutex::new(None);
 /// Opens the GPU once with ray queries on; None when the adapter lacks them.
 fn gpu() -> Option<&'static Gpu> {
     GPU.get_or_init(|| {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = desc.backends.with_env(); // WGPU_BACKEND=dx12|vulkan picks the backend
+        let instance = wgpu::Instance::new(desc);
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             ..Default::default()
@@ -277,8 +279,8 @@ pub fn rt_log(msg: String) {
 /// Step 0 in-app: can this machine run the ray-traced renderer?
 #[tauri::command]
 pub async fn rt_probe() -> Probe {
-    // The native layer only composites under the webview on macOS so far; elsewhere the game uses WebGL.
-    if !cfg!(target_os = "macos") {
+    // The native layer composites under the webview on macOS and Windows; elsewhere the game uses WebGL.
+    if !cfg!(any(target_os = "macos", target_os = "windows")) {
         return Probe { supported: false, adapter: String::new(), backend: String::new() };
     }
     match gpu() {
@@ -308,7 +310,7 @@ pub fn rt_enable(app: AppHandle, on: bool) -> Result<(), String> {
                 t.cpu.clear();
                 t.history = false;
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             webview_transparent(&window, false);
             GEOS.lock().unwrap().take();
             TEXS.lock().unwrap().take();
@@ -323,7 +325,7 @@ fn start(window: WebviewWindow) -> Result<(), String> {
     let g = gpu().ok_or("ray queries unsupported")?;
     let mut slot = TARGET.lock().unwrap();
     if slot.is_some() {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         webview_transparent(&window, true);
         return Ok(());
     }
@@ -331,7 +333,7 @@ fn start(window: WebviewWindow) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let view = window.ns_view().map_err(|e| e.to_string())?;
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     let webview = window.clone();
     let surface = g.instance.create_surface(window).map_err(|e| e.to_string())?;
     #[cfg(target_os = "macos")]
@@ -343,7 +345,7 @@ fn start(window: WebviewWindow) -> Result<(), String> {
     let config = wgpu::SurfaceConfiguration { format: config.format.add_srgb_suffix(), ..config };
     surface.configure(&g.device, &config);
     *slot = Some(target(g, surface, config));
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     webview_transparent(&webview, true);
     draw(slot.as_mut().unwrap(), g);
     Ok(())
@@ -1061,6 +1063,18 @@ fn webview_transparent(window: &WebviewWindow, on: bool) {
         let flag: *mut AnyObject = msg_send![class!(NSNumber), numberWithBool: !on];
         let key: *mut AnyObject = msg_send![class!(NSString), stringWithUTF8String: c"drawsBackground".as_ptr()];
         let _: () = msg_send![view, setValue: flag, forKey: key];
+    });
+}
+
+/// WebView2 version of the above: a zero-alpha default background lets the surface under it show.
+#[cfg(target_os = "windows")]
+fn webview_transparent(window: &WebviewWindow, on: bool) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2Controller2, COREWEBVIEW2_COLOR};
+    use windows_core::Interface;
+    let _ = window.with_webview(move |w| unsafe {
+        let Ok(c2) = w.controller().cast::<ICoreWebView2Controller2>() else { return };
+        let a = if on { 0 } else { 255 };
+        let _ = c2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR { A: a, R: 255, G: 255, B: 255 });
     });
 }
 

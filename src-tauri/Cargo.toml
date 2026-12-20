@@ -27,6 +27,8 @@ objc2 = "0.6"
 # DX12 only exposes ray queries with Shader Model 6.5, which needs DXC (FXC stops at 5.1).
 [target.'cfg(windows)'.dependencies]
 wgpu = { version = "=31.0.1", features = ["static-dxc"] }
+webview2-com = "0.39"
+windows-core = "0.62"
 
 [dev-dependencies]
 naga = { version = "=31.0.1", features = ["wgsl-in", "msl-out"] }
