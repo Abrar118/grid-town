@@ -129,14 +129,14 @@ class GradePass extends ShaderPass {
 export interface PostTier {
   /** Tilt-shift blur + colour grade (High and up). */
   grade: boolean;
-  /** Depth-based ambient occlusion (Ultra). */
+  /** Depth-based ambient occlusion (High and up). */
   ao: boolean;
 }
 
 /**
  * Linear-HDR post-processing chain wired into Three 0.187's WebGLRenderer.setEffects().
  * GradePass resolves the 4x-MSAA scene target into single-sampled targetA (needsSwap = true) and applies
- * SSAO (Ultra, from the resolved scene depth), tilt-shift, colour grade and vignette, then UnrealBloomPass
+ * SSAO (from the resolved scene depth), tilt-shift, colour grade and vignette, then UnrealBloomPass
  * composites warm HDR bloom; WebGLRenderer applies NeutralToneMapping + sRGB output at the end.
  */
 export class PostFx {

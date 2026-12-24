@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { SIZE, clamp, hash } from './hex';
-import { U } from './materials';
+import { CLOUD_GLSL, U } from './materials';
 
 export const FIELD_EXTENT = 28; // world width covered by the distance texture on a classic (radius 5) island
 const TEXELS_PER_UNIT = 192 / 28;
@@ -111,6 +111,7 @@ uniform vec3 uRipples[${RIPPLES}];
 varying vec3 vWorld;
 varying vec3 vNormal;
 #include <fog_pars_fragment>
+${CLOUD_GLSL}
 
 float hash21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float vnoise(vec2 p) {
@@ -156,6 +157,17 @@ void main() {
     float c2 = vnoise(vWorld.xz * 2.0 - vec2(uTime * 0.24, uTime * 0.28));
     float caust = smoothstep(0.5, 0.9, c1 * c2 * 2.0) * (1.0 - smoothstep(0.15, 1.5, d));
     col += caust * 0.13 * (1.0 - 0.65 * uNight) * vec3(0.75, 0.95, 1.0);
+  }
+
+  if (uRich > 0.5) {
+    // open-sea texture: fine wind ripples and the odd whitecap riding the swell
+    vec2 wq = vWorld.xz * mat2(0.8, -0.6, 0.6, 0.8);
+    float chop = vnoise(wq * vec2(1.1, 3.4) + vec2(uTime * 0.35, uTime * 0.5)) * 0.6 + vnoise(wq * vec2(2.3, 6.5) - vec2(uTime * 0.3, -uTime * 0.7)) * 0.4;
+    float far = 1.0 - smoothstep(18.0, 60.0, length(vWorld.xz));
+    col *= 1.0 + (chop - 0.5) * 0.24 * t2 * far;
+    float crestLine = smoothstep(0.7, 0.84, chop) * smoothstep(0.52, 0.78, vnoise(vWorld.xz * 0.32 + vec2(uTime * 0.09, uTime * 0.05)));
+    col = mix(col, uFoam, crestLine * 0.24 * t2 * far * (1.0 - 0.5 * uNight));
+    col *= 1.0 - 0.42 * gtCloud(vWorld.xz);
   }
 
   // Shore foam: a crisp lapping line, a soft trailing wash, and a few slow smooth bands (no noisy squiggles).
@@ -254,6 +266,8 @@ export function createSea(field: LandField, segs = 176, rich = true): Sea {
         uExtent: { value: field.extent },
         uMaxD: { value: MAX_D },
         uNight: U.night,
+        uGtTime: U.time,
+        uGtClouds: U.clouds,
         uRipples: { value: ripples },
       },
     ]),
@@ -266,6 +280,8 @@ export function createSea(field: LandField, segs = 176, rich = true): Sea {
   mat.uniforms.uLand.value = field.texture;
   mat.uniforms.uRipples.value = ripples;
   mat.uniforms.uNight = U.night;
+  mat.uniforms.uGtTime = U.time;
+  mat.uniforms.uGtClouds = U.clouds;
   const mesh = new THREE.Mesh(geo, mat);
   mesh.position.y = -0.25;
   mesh.renderOrder = 0;

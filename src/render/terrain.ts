@@ -401,6 +401,18 @@ export function buildTerrain(state: GameState, mats: Mats, settings: GraphicsSet
   if (tops.instanceColor) tops.instanceColor.needsUpdate = true;
   if (skirts.instanceColor) skirts.instanceColor.needsUpdate = true;
   group.add(skirts, tops);
+  // Packed soil just above the waves, so the narrow gaps between tiles show earth instead of white surf.
+  const soilGeo = new THREE.CylinderGeometry(1, 1, 0.08, 6);
+  soilGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(soilGeo.attributes.position.count * 3).fill(1), 3));
+  const inner = list.filter((c) => c.terrain !== 'water');
+  const soil = new THREE.InstancedMesh(soilGeo, mats.skirt, inner.length);
+  soil.receiveShadow = true;
+  soil.frustumCulled = false;
+  inner.forEach((c, i) => {
+    soil.setMatrixAt(i, _m.makeTranslation(c.x, -0.16, c.z));
+    soil.setColorAt(i, _c.setHex(0x7a5f42));
+  });
+  group.add(soil);
 
   const pickables: THREE.Object3D[] = [tops];
   const ponds: { x: number; z: number }[] = [];

@@ -119,7 +119,7 @@ export const TUTORIALS: readonly Tutorial[] = [
     id: 'free',
     alt: 'The Free build card palette showing all 28 buildings grouped by age.',
     title: 'Free build',
-    text: 'Build without turns, score targets, or game over. Pick any of the 28 cards from the bottom palette, use Axe, Blasting, Drain, Move, and Remodel freely, buy locked land for free, and toggle disasters on or off at any time.',
+    text: 'Build without targets or game over. Hover a card to see what it does, then click a hex to place it. Markets, harbors and granted wishes earn coins. Click a building to upgrade it with coins or remove it. Undo (U) takes back up to 50 moves, and you can turn disasters on or off.',
   },
 ];
 

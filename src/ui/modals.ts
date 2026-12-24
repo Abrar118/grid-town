@@ -1,7 +1,7 @@
 import type { GameState } from '../core/types';
 import { POLICIES, SEASONS, endlessTarget, gameMode, getLevel, objectiveProgress } from '../core';
 import { PRESET_LABELS } from '../render/graphics';
-import type { RunSummary, ThumbnailFn, TitleInfo, UIHandlers } from './api';
+import type { StartMode, RunSummary, ThumbnailFn, TitleInfo, UIHandlers } from './api';
 import { AchievementsModal, CardsModal } from './collection';
 import { ICON, el, esc, fitToScreen } from './dom';
 import { starText } from './modes-logic';
@@ -82,9 +82,15 @@ export class Modals {
       }
       const b = t.closest<HTMLElement>('[data-mode]');
       if (!b) return;
+      // Starting over deletes the saved town, so it takes a second click.
+      if (b.dataset.mode?.endsWith('-new') && !b.classList.contains('armed')) {
+        b.classList.add('armed');
+        b.textContent = 'Replace old town?';
+        return;
+      }
       this.hideTitle();
       this.summary = null;
-      this.handlers.onStart(b.dataset.mode as 'random' | 'daily' | 'endless' | 'free');
+      this.handlers.onStart(b.dataset.mode as StartMode);
     });
     this.over.addEventListener('click', (e) => {
       const t = e.target as HTMLElement;
@@ -114,7 +120,7 @@ export class Modals {
       const b = t.closest<HTMLElement>('[data-mode]');
       if (!b) return;
       this.summary = null;
-      this.handlers.onStart(b.dataset.mode as 'random' | 'daily' | 'endless' | 'free');
+      this.handlers.onStart(b.dataset.mode as StartMode);
     });
     this.policy.addEventListener('click', (e) => {
       const b = (e.target as HTMLElement).closest<HTMLElement>('[data-policy]');
@@ -143,8 +149,10 @@ export class Modals {
       `<div class="gt-title-modes">` +
       `<button type="button" class="gt-chip gt-mode-btn" data-mode="random">New island</button>` +
       `<button type="button" class="gt-chip gt-mode-btn" data-mode="daily">Daily island</button>` +
-      `<button type="button" class="gt-chip gt-mode-btn" data-mode="endless">Endless</button>` +
-      `<button type="button" class="gt-chip gt-mode-btn" data-mode="free">Free build</button>` +
+      `<button type="button" class="gt-chip gt-mode-btn" data-mode="endless">${info.hasEndlessRun ? 'My endless run' : 'Endless'}</button>` +
+      (info.hasEndlessRun ? `<button type="button" class="gt-chip gt-mode-btn" data-mode="endless-new">New endless</button>` : '') +
+      `<button type="button" class="gt-chip gt-mode-btn" data-mode="free">${info.hasFreeTown ? 'My free town' : 'Free build'}</button>` +
+      (info.hasFreeTown ? `<button type="button" class="gt-chip gt-mode-btn" data-mode="free-new">New free town</button>` : '') +
       `</div>` +
       `<div class="gt-title-links">` +
       `<button type="button" class="gt-link" data-act="cards">Cards</button>` +

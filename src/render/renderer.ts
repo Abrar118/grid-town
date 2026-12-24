@@ -17,6 +17,7 @@ import { SIZE, SQRT3, clamp, easeOutBack, easeOutCubic, hash, hexToWorld, keyOf,
 import { makeMats, U, type Mats } from './materials';
 import { PostFx } from './postfx';
 import { setSurfaceDetail } from './surface';
+import { SeaLife } from './sealife';
 import { SEASONS, cloneParams, mixParams, type SeasonParams } from './seasons';
 import { buildTerrain, type CellInfo, type TerrainScene } from './terrain';
 import { Walkers, planWalkers, type PlanCell } from './walkers';
@@ -105,6 +106,7 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
   private readonly postFx: PostFx;
   private readonly stars = new Starfield();
   private readonly motes = new SeasonalMotes();
+  private readonly seaLife = new SeaLife();
   private readonly rain = new Rain();
   private readonly dust = new ParticlePool(160, false);
   private readonly sparks = new ParticlePool(300, true);
@@ -293,13 +295,14 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     this.islandRoot.add(this.links.group, this.cellFx.group, this.pulses.group, this.coins.mesh, this.footpaths.group, this.walkers.group, this.fireflies.mesh);
     this.scene.add(this.islandRoot);
     this.rain.lines.position.set(0, 0, 0);
-    this.scene.add(this.stars.points, this.motes.points, this.rain.lines, this.dust.points, this.sparks.points, this.columns.group);
+    this.scene.add(this.seaLife.group, this.stars.points, this.motes.points, this.rain.lines, this.dust.points, this.sparks.points, this.columns.group);
     this.clouds = createClouds(this.mats.cloud, cfg.cloudCount, cfg.cloudDetail);
     this.scene.add(this.clouds.group);
     this.installSea(buildLandField([]));
 
     this.cellFx.setDetail(this.graphics.meshDetail);
     this.stars.setEnabled(this.graphics.ambientFx);
+    this.seaLife.setEnabled(this.graphics.ambientFx);
     this.motes.setCount(cfg.moteCount);
     this.rain.setDensity(cfg.rainFrac);
 
@@ -433,6 +436,7 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
 
     // Ambient effects & sea shader
     this.stars.setEnabled(next.ambientFx);
+    this.seaLife.setEnabled(next.ambientFx);
     this.motes.setCount(nextCfg.moteCount);
     this.rain.setDensity(nextCfg.rainFrac);
     this.sea?.setRich(next.ambientFx);
@@ -709,6 +713,7 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     this.sea?.dispose();
     this.clouds.dispose();
     this.stars.dispose();
+    this.seaLife.dispose();
     this.motes.dispose();
     this.rain.dispose();
     this.dust.dispose();
@@ -787,6 +792,7 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
   private fitView(list: CellInfo[]): void {
     let far = 0;
     for (const c of list) far = Math.max(far, Math.hypot(c.x, c.z));
+    this.seaLife.setReach(far);
     const scale = Math.max(1, far / CLASSIC_REACH);
     if (scale === this.viewScale) return;
     this.viewScale = scale;
@@ -1358,11 +1364,15 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     (this.scene.background as THREE.Color).copy(L.fog);
     this.renderer.toneMappingExposure = L.exposure * EXPOSURE;
     this.mats.cloud.color.copy(L.cloud);
-    this.mats.cloud.emissive.setHex(0xb8c0cc).multiplyScalar(L.cloudGlow);
+    this.mats.cloud.emissive.setHex(0x3c4450).multiplyScalar(L.cloudGlow);
     this.sea?.setColors(L.seaDeep, L.seaShallow, L.foam);
     this.sea?.setSun(L.lightPos, L.lightColor, L.fog, this.camera.position);
     this.postFx.updateLook(L.night, L.twilight);
     U.night.value = L.night;
+    const amb = this.graphics.ambientFx ? 1 : 0;
+    U.wind.value = amb * (1 + clamp(p.rain) * 0.9);
+    // soft-edged shade in fair weather; an overcast monsoon sky or the night has none
+    U.clouds.value = amb * 0.5 * (1 - L.night) * (1 - 0.7 * clamp(p.rain));
     U.beam.value = Math.max(clamp(p.rain + p.snow * 0.9), smoothstep(0.2, 0.7, L.night));
   }
 
@@ -1753,6 +1763,8 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     this.fireflies.update(time, smoothstep(0.35, 0.85, night) * (1 - sp.rain * 0.85) * (1 - clamp(sp.snow / 0.55)));
 
     // sea, clouds, stars, seasonal motes, rain, ripples
+    U.time.value = time;
+    this.seaLife.update(dt, time, night, sp.rain);
     this.sea?.update(time);
     this.clouds.update(dt, time);
     this.stars.update(time, night, sp.rain);
@@ -1944,6 +1956,8 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     cam.position.set(3.7, 3.7, 4.6).normalize().multiplyScalar(THUMB_DIST).add(THUMB_LOOK);
     cam.lookAt(THUMB_LOOK);
 
+    const savedClouds = U.clouds.value;
+    U.clouds.value = 0;
     const savedBeam = U.beam.value;
     U.beam.value = 0;
     model.tick?.(1.2);
@@ -1955,6 +1969,7 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     const url = r.domElement.toDataURL('image/png');
     U.snow.value = savedSnow;
     U.beam.value = savedBeam;
+    U.clouds.value = savedClouds;
     U.night.value = savedNight;
     U.foliage.value.copy(savedFol);
 

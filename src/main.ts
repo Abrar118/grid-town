@@ -25,6 +25,7 @@ import {
   getLevel,
   islandError,
   islandFootprint,
+  islandIds,
   isIslandConnected,
   key,
   landCost,
@@ -33,7 +34,11 @@ import {
   placeAny,
   raiseIsland,
   POWERS,
+  previewFree,
   previewPlacement,
+  removeBuilding,
+  upgradeBuilding,
+  upgradeCost,
   reroll,
   scoreCell,
   setFreeHazards,
@@ -95,6 +100,11 @@ let powerHl: { state: GameState; mode: PowerMode } | null = null;
 let bridgeAim: { from: Hex | null } | null = null;
 /** State before the last placement or land purchase, for undo. */
 let undoPrev: GameState | null = null;
+/** Free build: earlier states, newest last. Undo is not rationed there. */
+let freeHistory: GameState[] = [];
+const FREE_UNDOS = 50;
+/** Free build: the placed building whose details are open. */
+let inspect: Hex | null = null;
 /** Cached hover target so moving within the same hex only repositions the tooltip. */
 let hoverCache: { state: GameState; selected: number | null; freeKind: BuildingKind | null; hexKey: string } | null = null;
 
@@ -128,7 +138,15 @@ const renderer = new IslandRenderer(
         return;
       }
       if (mode === 'free') {
-        if (!freeKind) return;
+        if (!freeKind) {
+          const next = cell?.building ? hex : null;
+          if (next) sfx.select();
+          if (next || inspect) {
+            inspect = next;
+            redraw();
+          }
+          return;
+        }
         if (!canPlace(state, hex, freeKind)) {
           sfx.invalid();
           ui.toast(blockedReason(hex, freeKind), 'bad');
@@ -157,11 +175,11 @@ const ui = new GameUI(
   {
     onStart(mode) {
       wakeAudio();
-      if (mode === 'endless') {
-        start(newGame(randomSeed(), { mode: 'endless', unlocked: loadUnlocked() }));
+      if (mode === 'endless' || mode === 'endless-new') {
+        start((mode === 'endless' ? readSlot('endless') : null) ?? newGame(randomSeed(), { mode: 'endless', unlocked: loadUnlocked() }));
         ui.tip('endless');
-      } else if (mode === 'free') {
-        start(newGame(randomSeed(), { mode: 'free' }));
+      } else if (mode === 'free' || mode === 'free-new') {
+        start((mode === 'free' ? savedFreeTown() : null) ?? newGame(randomSeed(), { mode: 'free' }));
         ui.tip('free');
       } else {
         const daily = mode === 'daily';
@@ -234,8 +252,25 @@ const ui = new GameUI(
         setIslandAim(false);
         sfx.select();
       }
+      inspect = null;
       freeKind = kind;
       redraw();
+    },
+    onInspect(hex) {
+      inspect = hex;
+      redraw();
+    },
+    onUpgrade(hex) {
+      const cost = inRun ? upgradeCost(state, hex) : null;
+      if (cost === null || state.coins < cost) return;
+      apply(upgradeBuilding(state, hex));
+      inspect = hex;
+      redraw();
+    },
+    onRemove(hex) {
+      if (!inRun || gameMode(state) !== 'free' || !state.cells[key(hex)]?.building) return;
+      sfx.collapse();
+      apply(removeBuilding(state, hex));
     },
     onSelectFreeIsland(on) {
       if (!inRun || gameMode(state) !== 'free' || state.phase !== 'placing') return;
@@ -254,6 +289,20 @@ const ui = new GameUI(
       apply(reroll(state));
     },
     onUndo() {
+      if (inRun && gameMode(state) === 'free') {
+        const prev = freeHistory.pop();
+        if (!prev) return;
+        // The disasters switch is a setting, not a move, so it keeps its current position.
+        state = setFreeHazards(prev, state.freeHazards !== false);
+        inspect = null;
+        setPower(null);
+        setBridgeAim(null);
+        renderer.setState(state);
+        renderer.setSeason(currentSeason(state).id);
+        saveCurrentRun(state);
+        redraw();
+        return;
+      }
       if (!inRun || !undoPrev || state.phase !== 'placing') return;
       try {
         state = spendUndo(undoPrev, state);
@@ -330,6 +379,7 @@ const ui = new GameUI(
       if (!inRun || gameMode(state) !== 'free') return;
       const next = state.freeHazards === false;
       state = setFreeHazards(state, next);
+      renderer.setState(state);
       saveCurrentRun(state);
       ui.toast(`Disasters turned ${next ? 'on' : 'off'}`, 'info');
       redraw();
@@ -421,6 +471,12 @@ function readSlot(m: GameMode): GameState | null {
   return s;
 }
 
+/** The saved free build town, or null when there is none or nothing was done in it yet. */
+function savedFreeTown(): GameState | null {
+  const s = readSlot('free');
+  return s && (s.turn > 0 || s.landBought > 0 || islandIds(s).length > 1) ? s : null;
+}
+
 function loadContinueRun(): { mode: GameMode; state: GameState } | null {
   const last = loadLastMode();
   if (last) {
@@ -470,6 +526,8 @@ function start(s: GameState): void {
   setPower(null);
   setBridgeAim(null);
   undoPrev = null;
+  freeHistory = [];
+  inspect = null;
   inRun = true;
   ui.setOverSuppressed(false);
   renderer.setState(state);
@@ -487,6 +545,8 @@ function act(result: StepResult): void {
 
 function apply(result: StepResult, keepFreeKind = false): void {
   const seasonBefore = state.seasonIndex;
+  if (gameMode(state) === 'free') freeHistory = [...freeHistory.slice(1 - FREE_UNDOS), state];
+  inspect = null;
   state = result.state;
   selected = null;
   if (!keepFreeKind) {
@@ -509,8 +569,11 @@ function react(e: GameEvent): void {
     case 'placed':
       sfx.place();
       ui.nextTip();
-      ui.tip('score');
-      if (state.turn >= 2) ui.tip('tools');
+      // Free build has no targets, rerolls or land prices, so those tips would mislead there.
+      if (gameMode(state) !== 'free') {
+        ui.tip('score');
+        if (state.turn >= 2) ui.tip('tools');
+      }
       if (Object.values(state.cells).some((c) => c.polluted)) ui.tip('pollution');
       break;
     case 'grew':
@@ -569,6 +632,7 @@ function react(e: GameEvent): void {
       break;
     case 'coins':
       sfx.coin();
+      if (gameMode(state) === 'free') break;
       ui.tip('coins');
       if (state.coins >= landCost(state)) ui.tip('land');
       break;
@@ -676,6 +740,8 @@ function titleInfo(): TitleInfo {
   const cont = loadContinueRun();
   return {
     canContinue: cont !== null,
+    hasFreeTown: savedFreeTown() !== null,
+    hasEndlessRun: (readSlot('endless')?.turn ?? 0) > 0,
     continueLabel: cont ? continueLabel(cont.mode, cont.state) : 'Continue',
     bestOverall: bestOverall(),
     bestToday: bestFor(dailySeed(new Date())),
@@ -799,7 +865,7 @@ function powerClick(hex: Hex): void {
 function redraw(): void {
   hoverCache = null;
   powerHl = null;
-  ui.render(state, selected, muted, freeKind, islandAim);
+  ui.render(state, selected, muted, freeKind, islandAim, { undos: freeHistory.length, inspect });
   refreshPointer();
 }
 
@@ -875,16 +941,16 @@ function refreshPointer(): void {
   const mode = gameMode(state);
   const isFree = mode === 'free';
   const placingKind = state.phase === 'placing' ? (isFree ? freeKind : selected !== null ? state.hand[selected].kind : null) : null;
-  const preview = !isFree && state.phase === 'placing' && selected !== null ? previewPlacement(state, selected, hex) : null;
-  const validFree = isFree && placingKind !== null && canPlace(state, hex, placingKind);
+  const preview = !placingKind ? null : isFree ? previewFree(state, placingKind, hex) : previewPlacement(state, selected!, hex);
   const req = state.requests.find((r) => r.at.q === hex.q && r.at.r === hex.r);
 
-  renderer.setGhost(placingKind, placingKind ? hex : null, isFree ? validFree : preview !== null);
+  renderer.setGhost(placingKind, placingKind ? hex : null, preview !== null);
   renderer.setHighlights(preview ? preview.perCell : []);
   ui.showTooltip({
     cell,
     breakdown: scoreCell(state, hex),
     preview,
+    blocked: placingKind && !preview && !cell.building ? blockedReason(hex, placingKind) : null,
     screen,
     hex,
     land: cell.locked && canBuyShape(hex) ? { cost: landCost(state), affordable: canBuy(state, hex) } : null,
@@ -900,6 +966,7 @@ function canBuyShape(hex: Hex): boolean {
 function blockedReason(hex: Hex, kind?: BuildingKind): string {
   const cell = state.cells[key(hex)];
   if (!cell) return 'That is the sea';
+  if (cell.locked && gameMode(state) === 'free') return 'Open this land first (deselect your card, then click it)';
   if (cell.locked) return 'Buy this land first (deselect your card, then click it)';
   if (cell.burning !== undefined) return 'It is on fire (deselect your card, then click to put it out)';
   if (cell.building) return 'Something is already built there';
@@ -913,7 +980,7 @@ function blockedReason(hex: Hex, kind?: BuildingKind): string {
   if (kind === 'fishinghut') return 'Fishing Huts go on sand';
   if (kind === 'harbor') return 'Harbors go on coastal sand';
   if (kind === 'quarry') return 'Quarries must touch a mountain';
-  if (kind === 'castle') return 'Only one Castle per island';
+  if (kind === 'castle') return 'Only one Castle in the whole town';
   return "Can't build there";
 }
 

@@ -139,6 +139,6 @@ export function computeLook(out: Look, p: SeasonParams, tod: number): void {
   out.foam.copy(p.foam).lerp(twiSky, twi * 0.25).lerp(NIGHT_FOAM, night * 0.75);
 
   // clouds
-  out.cloud.copy(p.cloud).lerp(twiSky, twi * 0.5).lerp(NIGHT_CLOUD, night * 0.85);
+  out.cloud.copy(p.cloud).multiplyScalar(0.86).lerp(twiSky, twi * 0.5).lerp(NIGHT_CLOUD, night * 0.85);
   out.cloudGlow = 1 - 0.65 * night;
 }

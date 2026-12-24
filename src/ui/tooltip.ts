@@ -77,7 +77,9 @@ export class Tooltip {
     if (cell.locked) {
       out += `<div class="gt-tip-title">Wild land</div>`;
       if (land) {
-        out += land.affordable
+        out += land.cost === 0
+          ? `<div class="gt-tip-buy ok">Click to open (free)</div>`
+          : land.affordable
           ? `<div class="gt-tip-buy ok">Buy for ${land.cost} coins</div><div class="gt-tip-sub">Click to buy</div>`
           : `<div class="gt-tip-buy no">Need ${land.cost} coins</div>`;
       } else {
@@ -91,6 +93,8 @@ export class Tooltip {
       out += `<div class="gt-tip-delta ${tone(preview.delta)}">${signed(preview.delta)}</div>`;
       for (const g of preview.grows) out += `<div class="gt-tip-grow">Grows: ${esc(g.name)}</div>`;
       if (preview.requestsDone.length > 0) out += `<div class="gt-tip-done">Completes a request</div>`;
+    } else if (info.blocked) {
+      out += `<div class="gt-tip-sub">${esc(info.blocked)}</div>`;
     } else if (cell.terrain === 'grass' || cell.terrain === 'sand') {
       out += `<div class="gt-tip-sub">${selected === null ? 'Pick a card to build' : 'Nothing to build here'}</div>`;
     } else {

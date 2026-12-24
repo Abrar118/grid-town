@@ -112,7 +112,7 @@ export interface DetailConfig {
   surfaceDetail: boolean;
   /** Tilt-shift + colour grade in the post chain (High and up). */
   grade: boolean;
-  /** Depth-based screen-space ambient occlusion (Ultra only; costs a resolved MSAA depth texture). */
+  /** Depth-based screen-space ambient occlusion (High and up; costs a resolved MSAA depth texture). */
   ssao: boolean;
 }
 
@@ -140,6 +140,6 @@ export function detailConfig(g: GraphicsSettings): DetailConfig {
     rainFrac: !g.ambientFx ? 0.45 : ultra ? 1.0 : 0.75,
     surfaceDetail: high,
     grade: high,
-    ssao: ultra && high,
+    ssao: high,
   };
 }

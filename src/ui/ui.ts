@@ -7,9 +7,10 @@ import type { BuildingKind, GameState, Hex } from '../core/types';
 import { gameMode } from '../core';
 import { DEFAULT_GRAPHICS, PRESET_LABELS, type GraphicsSettings } from '../render/graphics';
 import type { ArcadeProgress } from '../storage';
-import type { RunSummary, TitleInfo, ThumbnailFn, TooltipInfo, UIApi, UIHandlers } from './api';
+import type { FreeView, RunSummary, TitleInfo, ThumbnailFn, TooltipInfo, UIApi, UIHandlers } from './api';
 import { ArcadeMapModal, LevelCardModal, StoryModal, type StoryScene } from './arcade';
 import { RequestBubbles } from './bubbles';
+import { CardInfo, type InfoTarget } from './card-info';
 import { DEFS_SVG, el, setText } from './dom';
 import { Hand } from './hand';
 import { Hud } from './hud';
@@ -29,11 +30,13 @@ export class GameUI implements UIApi {
   private selected: number | null = null;
   private freeKind: BuildingKind | null = null;
   private islandAim = false;
+  private free: FreeView = { undos: 0, inspect: null };
   private powerMode: PowerMode | null = null;
   private bridgeMode = false;
   private hud: Hud;
   private hand: Hand;
   private palette: FreePalette;
+  private info: CardInfo;
   private tooltip: Tooltip;
   private powers: Powers;
   private modals: Modals;
@@ -56,14 +59,16 @@ export class GameUI implements UIApi {
     root.insertAdjacentHTML('afterbegin', DEFS_SVG);
     const openSettings = () => this.settings.setOpen(true);
     this.hud = new Hud(root, handlers, openSettings, () => this.help.setOpen(true));
-    this.hand = new Hand(root, thumbnail, (i) => this.handlers.onSelectCard(this.selected === i ? null : i));
+    this.hand = new Hand(root, thumbnail, (i) => this.handlers.onSelectCard(this.selected === i ? null : i), (t) => this.info.setHover(t));
     this.palette = new FreePalette(
       root,
       thumbnail,
       (kind) => this.handlers.onSelectFreeKind(kind),
       (id) => this.handlers.onUseFreePower(id),
       (on) => this.handlers.onSelectFreeIsland(on),
+      (target) => this.info.setHover(target),
     );
+    this.info = new CardInfo(root, thumbnail, handlers);
     this.tooltip = new Tooltip(root);
     this.toasts.setAttribute('role', 'status');
     root.appendChild(this.toasts);
@@ -159,19 +164,33 @@ export class GameUI implements UIApi {
     this.modals.showSummary({ earned, snapshot, isNewBest, ...extra });
   }
 
-  render(state: GameState, selected: number | null, muted: boolean, freeKind: BuildingKind | null = null, islandAim = false): void {
+  render(state: GameState, selected: number | null, muted: boolean, freeKind: BuildingKind | null = null, islandAim = false, free: FreeView = { undos: 0, inspect: null }): void {
+    this.free = free;
     this.state = state;
     this.selected = selected;
     this.freeKind = freeKind;
     this.islandAim = islandAim;
     if (!this.modals.titleVisible) this.root.classList.remove('gt-on-title');
     this.root.classList.toggle('gt-mode-free', gameMode(state) === 'free');
-    this.hud.update(state, muted);
+    this.hud.update(state, muted, free.undos);
     this.hand.update(state, selected);
     this.palette.update(state, freeKind, this.powerMode, islandAim);
+    this.updateInfo(state);
     this.powers.update(state);
     this.modals.update(state);
     this.bubbles.setHidden(this.modals.titleVisible || this.map.isOpen || this.levelCard.isOpen || this.story.isOpen || state.phase !== 'placing');
+  }
+
+  private updateInfo(state: GameState): void {
+    const kind = this.freeKind ?? (this.selected !== null ? state.hand[this.selected]?.kind : undefined);
+    const picked: InfoTarget | null = kind
+      ? { kind }
+      : this.islandAim
+        ? { island: true }
+        : this.powerMode?.free
+          ? { power: this.powerMode.id }
+          : null;
+    this.info.update(state, picked, this.free.inspect, state.phase === 'placing' && !this.modals.titleVisible);
   }
 
   private anyOverlayOpen(): boolean {
@@ -198,7 +217,10 @@ export class GameUI implements UIApi {
   setPowerMode(mode: PowerMode | null): void {
     this.powerMode = mode;
     this.powers.setMode(mode);
-    if (this.state) this.palette.update(this.state, this.freeKind, mode, this.islandAim);
+    if (this.state) {
+      this.palette.update(this.state, this.freeKind, mode, this.islandAim);
+      this.updateInfo(this.state);
+    }
   }
 
   setBridgeMode(active: boolean, text: string | null, onCancel?: () => void): void {
@@ -245,6 +267,7 @@ export class GameUI implements UIApi {
   invalidateThumbs(): void {
     this.hand.invalidate();
     this.palette.invalidate();
+    this.info.invalidate();
   }
 
   openSettings(on = true): void {
@@ -342,7 +365,7 @@ export class GameUI implements UIApi {
       this.handlers.onSelectCard(this.selected === n - 1 ? null : n - 1);
     } else if (!isFree && k === 'r' && s.rerolls > 0) {
       this.handlers.onReroll();
-    } else if (!isFree && k === 'u' && s.undos > 0) {
+    } else if (k === 'u' && (isFree ? this.free.undos : s.undos) > 0) {
       this.handlers.onUndo();
     } else if (!isFree && k === 'b') {
       this.handlers.onBuyBlessing();
@@ -356,6 +379,8 @@ export class GameUI implements UIApi {
       this.handlers.onSelectFreeIsland(false);
     } else if (k === 'escape' && isFree && this.freeKind !== null) {
       this.handlers.onSelectFreeKind(null);
+    } else if (k === 'escape' && isFree && this.free.inspect) {
+      this.handlers.onInspect(null);
     } else if (k === 'escape' && this.selected !== null) {
       this.handlers.onSelectCard(null);
     }

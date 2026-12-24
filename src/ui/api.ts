@@ -5,8 +5,11 @@ import type { StoryScene } from './arcade';
 import type { KindRequest } from './powers';
 import type { PowerMode } from './powers-logic';
 
+/** 'free' and 'endless' resume the saved run if there is one; the '-new' ones always start over. */
+export type StartMode = 'random' | 'daily' | 'endless' | 'endless-new' | 'free' | 'free-new';
+
 export interface UIHandlers {
-  onStart(mode: 'random' | 'daily' | 'endless' | 'free'): void;
+  onStart(mode: StartMode): void;
   onOpenArcade(): void;
   onPlayLevel(levelId: number): void;
   onContinueLevel(levelId: number): void;
@@ -17,6 +20,10 @@ export interface UIHandlers {
   onSelectFreeKind(kind: BuildingKind | null): void;
   /** Free build: aim (true) or cancel (false) raising a new island. */
   onSelectFreeIsland(on: boolean): void;
+  /** Free build: open (or close) a placed building's details, raise it a level for coins, or clear it. */
+  onInspect(hex: Hex | null): void;
+  onUpgrade(hex: Hex): void;
+  onRemove(hex: Hex): void;
   onReroll(): void;
   onChoosePolicy(id: PolicyId): void;
   /** Blessings: buy one for coins, take one of the 3 offered powers, aim a held power (null cancels). */
@@ -37,6 +44,10 @@ export interface UIHandlers {
 /** v2: what the title screen shows. */
 export interface TitleInfo {
   canContinue: boolean;
+  /** A free build town with something in it is saved. */
+  hasFreeTown: boolean;
+  /** An unfinished Endless run is saved. */
+  hasEndlessRun: boolean;
   continueLabel?: string;
   bestOverall: number;
   bestToday: number;
@@ -56,11 +67,19 @@ export interface RunSummary {
   endless?: { best: EndlessBest; seasons: number; years: number };
 }
 
+/** Free build only: how many moves can be undone, and the placed building being looked at. */
+export interface FreeView {
+  undos: number;
+  inspect: Hex | null;
+}
+
 export interface TooltipInfo {
   cell: Cell;
   breakdown: ScoreBreakdown;
   /** Present when a card is selected and the cell is a legal target. */
   preview: PlacementPreview | null;
+  /** Why the picked card can't go here (null when it can, or no card is picked). */
+  blocked?: string | null;
   screen: { x: number; y: number };
   hex: Hex;
   /** v2: for a locked cell that can be bought: its cost and whether coins suffice (click buys). */
@@ -74,7 +93,7 @@ export interface UIApi {
   /** Title screen with mode buttons. */
   showTitle(info: TitleInfo): void;
   /** Redraw HUD, hand, policies, modals from state. selected = selected card index. */
-  render(state: GameState, selected: number | null, muted: boolean, freeKind?: BuildingKind | null, islandAim?: boolean): void;
+  render(state: GameState, selected: number | null, muted: boolean, freeKind?: BuildingKind | null, islandAim?: boolean, free?: FreeView): void;
   showTooltip(info: TooltipInfo | null): void;
   moveTooltip(screen: { x: number; y: number }): void;
   setGraphics(settings: GraphicsSettings): void;

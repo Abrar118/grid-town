@@ -1,6 +1,7 @@
-import type { Card, GameState } from '../core/types';
+import type { BuildingKind, Card, GameState } from '../core/types';
 import { BUILDINGS, gameMode } from '../core';
 import type { ThumbnailFn } from './api';
+import type { InfoTarget } from './card-info';
 import { el, esc } from './dom';
 
 const reduceMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -10,8 +11,9 @@ export class Hand {
   private ids = '';
   private cardIds: string[] = [];
   private cards: HTMLElement[] = [];
+  private kinds: BuildingKind[] = [];
 
-  constructor(parent: HTMLElement, private thumb: ThumbnailFn, private onPick: (index: number) => void) {
+  constructor(parent: HTMLElement, private thumb: ThumbnailFn, private onPick: (index: number) => void, onHover: (target: InfoTarget | null) => void) {
     this.node.setAttribute('role', 'group');
     this.node.setAttribute('aria-label', 'Your hand');
     parent.appendChild(this.node);
@@ -20,6 +22,16 @@ export class Hand {
       const i = this.indexOf(e.target);
       if (i >= 0) this.onPick(i);
     });
+    const hover = (e: Event): void => {
+      const kind = this.kinds[this.indexOf(e.target)];
+      onHover(kind ? { kind } : null);
+    };
+    this.node.addEventListener('pointerover', hover);
+    this.node.addEventListener('focusin', (e) => {
+      if ((e.target as HTMLElement).matches(':focus-visible')) hover(e);
+    });
+    this.node.addEventListener('pointerleave', () => onHover(null));
+    this.node.addEventListener('focusout', () => onHover(null));
     this.node.addEventListener('keydown', (e) => {
       if (e.key !== 'Enter' && e.key !== ' ') return;
       const i = this.indexOf(e.target);
@@ -88,6 +100,7 @@ export class Hand {
     });
     // Card ids restart at 1 every run, so the kind is part of the key.
     this.cardIds = s.hand.map((c) => `${c.id}:${c.kind}`);
+    this.kinds = s.hand.map((c) => c.kind);
   }
 
   private makeCard(card: Card, i: number, n: number, delay: number): HTMLElement {

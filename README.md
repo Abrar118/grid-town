@@ -30,6 +30,10 @@ npm run desktop        # desktop window (Tauri), same game
 
 **v3:** worn dirt footpaths that form where residents walk often, surface detail textures on High/Ultra, a calmer reworked sea, and an ambient soundscape (sea, wind, birds by day, crickets at night, monsoon rain) with Master/Effects/Ambience sliders. Native hardware ray tracing for the desktop app is planned in `docs/native-rt.md`.
 
+**Free build:** hover any card to see everything it does. Markets, harbors and granted wishes earn coins, which pay for upgrades and putting out fires. Click a building to upgrade or remove it, and undo up to 50 moves with U. Your free town is kept until you choose New free town.
+
+**v4 visuals:** wind in the trees, drifting cloud shadows, rippling ponds, whitecaps, sailboats and gulls (all off on Low), and ambient occlusion on High as well as Ultra.
+
 ## Build
 
 ```sh

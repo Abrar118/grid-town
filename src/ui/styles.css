@@ -1195,3 +1195,22 @@ a.gt-link { cursor: pointer; }
   .gt-map-node { width: 88px; padding: 6px 4px; }
   .gt-objectives { width: 196px; top: 72px; left: 12px; }
 }
+
+/* ---------- Card details ---------- */
+.gt-info {
+  position: absolute; top: var(--top, 250px); right: 16px; width: 312px; padding: 14px 6px 14px 16px; font-size: 13px; line-height: 1.4; pointer-events: auto;
+}
+.gt-info-body { max-height: calc(100vh - var(--top, 250px) - 50px); overflow-y: auto; padding-right: 10px; }
+.gt-info-head { display: grid; grid-template-columns: 78px 1fr; gap: 12px; align-items: center; }
+.gt-info-head .gt-pal-art { height: 62px; --acc-lo: #8a6212; }
+.gt-info-title { font-family: 'Alegreya', Georgia, serif; font-weight: 700; font-size: 20px; line-height: 1.15; }
+.gt-info p { margin: 8px 0; }
+.gt-info ul { margin: 2px 0 8px; padding-left: 17px; }
+.gt-info-acts { display: flex; gap: 8px; margin-top: 12px; }
+.gt-info-acts .gt-chip { flex: 1; white-space: nowrap; }
+.gt-info-x { position: absolute; top: 6px; right: 8px; width: 28px; height: 28px; border: 0; background: none; font-size: 20px; color: inherit; cursor: pointer; }
+.gt-on-title .gt-info { display: none; }
+@media (max-width: 760px) {
+  .gt-info { top: auto; bottom: 190px; right: 12px; width: min(300px, calc(100vw - 24px)); }
+  .gt-info-body { max-height: 30vh; }
+}

@@ -36,7 +36,7 @@ export function placementLines(info: BuildingInfo): string[] {
   if (info.terrains) lines.push(`Only on ${info.terrains.join(' or ')}`);
   if (info.limit === 'mountain') lines.push('Must touch a mountain');
   else if (info.limit === 'coast') lines.push('Must touch water or the sea');
-  else if (info.limit === 'single') lines.push('Only one on the island');
+  else if (info.limit === 'single') lines.push('Only one in the whole town');
   return lines;
 }
 

@@ -1,5 +1,5 @@
 import { generateArchipelago, straightBridgeSea } from './archipelago';
-import { AGES, AGE_TURNS, BASE_KINDS, BUILDINGS, POLICIES, POWERS, SEASONS, SEASON_TARGETS } from './data';
+import { AGES, AGE_TURNS, BASE_KINDS, BUILDINGS, POLICIES, POWERS, SEASONS, SEASON_TARGETS, buildingName } from './data';
 import { resolveGrowth } from './growth';
 import { distance, hexesInRadius, key, neighbors } from './hex';
 import { generateIsland, isBuildable } from './island';
@@ -207,6 +207,10 @@ function drawHand(state: GameState): GameState {
   return { ...s, bag: [...s.bag, ...state.hand.map((c) => c.kind)] };
 }
 
+/** Free build: coins to begin with, and the price per level of upgrading a building by hand. */
+export const FREE_START_COINS = 10;
+export const FREE_UPGRADE_COST = 8;
+
 export interface NewGameOptions {
   unlocked?: UnlockableKind[];
   daily?: boolean;
@@ -290,7 +294,7 @@ export function newGame(seed: number, opts: NewGameOptions = {}): GameState {
     score: 0,
     growthBonus: 0,
     requestBonus: 0,
-    coins: 0,
+    coins: mode === 'free' ? FREE_START_COINS : 0,
     landBought: 0,
     requests: [],
     nextRequestId: 1,
@@ -588,6 +592,8 @@ function runRequests(state: GameState, events: GameEvent[]): GameState {
       };
       events.push({ type: 'requestDone', request: r, bonus: REQUEST_REWARD, coins: REQUEST_COINS });
       events.push({ type: 'coins', amount: REQUEST_COINS, at: r.at });
+    } else if (due && gameMode(s) === 'free') {
+      continue; // free build has no penalties: an unmet wish just fades
     } else if (due) {
       cells = { ...cells };
       const dropped = isHome(cells[key(r.at)]?.building);
@@ -1128,10 +1134,17 @@ export function placeAny(state: GameState, kind: BuildingKind, h: Hex): StepResu
 
   if (kind === 'harbor') s = syncConnectivity(s, 'ship', events);
 
+  const income = turnIncome(s);
+  if (income > 0) {
+    s = { ...s, coins: s.coins + income };
+    events.push({ type: 'coins', amount: income });
+  }
+
   const grown = resolveGrowth(s);
   s = grown.state;
   events.push(...grown.events);
 
+  s = runRequests(s, events);
   if (s.freeHazards !== false) {
     s = runRecovery(s, events);
     s = runFlood(s, events);
@@ -1148,10 +1161,71 @@ export function placeAny(state: GameState, kind: BuildingKind, h: Hex): StepResu
   return { state: s, events };
 }
 
-/** Toggle hazards (flood/fire) on or off in free-build mode. */
+/** Rescores after a building changed outside a turn, reporting each cell's score change. */
+function rescore(state: GameState, next: GameState, events: GameEvent[]): GameState {
+  const before = buildingScores(state);
+  const s: GameState = { ...next, cells: recomputePollution(next.cells) };
+  s.score = totalScore(s);
+  const after = buildingScores(s);
+  for (const ck of new Set([...before.keys(), ...after.keys()])) {
+    const delta = (after.get(ck) ?? 0) - (before.get(ck) ?? 0);
+    if (delta !== 0) events.push({ type: 'scoreDelta', at: { q: s.cells[ck].q, r: s.cells[ck].r }, delta });
+  }
+  return s;
+}
+
+/** Free-build: price of raising the building at `h` one level, or null when it is missing, burning or at its top level. */
+export function upgradeCost(state: GameState, h: Hex): number | null {
+  const c = state.cells[key(h)];
+  if (gameMode(state) !== 'free' || !c?.building || c.burning !== undefined) return null;
+  return c.building.level < BUILDINGS[c.building.kind].maxLevel ? FREE_UPGRADE_COST * c.building.level : null;
+}
+
+/** Free-build: spends coins to raise a building one level, whatever its neighbours. Uses no turn. */
+export function upgradeBuilding(state: GameState, h: Hex): StepResult {
+  const cost = upgradeCost(state, h);
+  if (cost === null) throw new Error(`Cannot upgrade ${key(h)}`);
+  if (state.coins < cost) throw new Error(`Need ${cost} coins`);
+  const k = key(h);
+  const b = state.cells[k].building!;
+  const level = (b.level + 1) as Level;
+  const { hurt: _hurt, ...rest } = b;
+  const at = { q: h.q, r: h.r };
+  const events: GameEvent[] = [{ type: 'grew', at, kind: b.kind, level, name: buildingName(b.kind, level), chainStep: 1 }];
+  const raised: GameState = {
+    ...state,
+    coins: state.coins - cost,
+    cells: { ...state.cells, [k]: { ...state.cells[k], building: { ...rest, level } } },
+  };
+  return { state: rescore(state, raised, events), events };
+}
+
+/** Free-build: clears the building at `h`. Uses no turn and refunds nothing. */
+export function removeBuilding(state: GameState, h: Hex): StepResult {
+  const k = key(h);
+  const c = state.cells[k];
+  if (gameMode(state) !== 'free' || !c?.building) throw new Error(`Nothing to remove at ${k}`);
+  const cleared = { ...state, cells: { ...state.cells, [k]: { ...calm(c), building: null } } };
+  cleared.requests = state.requests.filter((r) => key(r.at) !== k);
+  const events: GameEvent[] = [];
+  const s = rescore(state, cleared, events);
+  return { state: { ...s, connectedIslands: computeConnectedIslands(s) }, events };
+}
+
+/** Free-build twin of previewPlacement: runs the real placeAny() on a copy. */
+export function previewFree(state: GameState, kind: BuildingKind, h: Hex): PlacementPreview | null {
+  return canPlace(state, h, kind) ? toPreview(state, placeAny(state, kind, h)) : null;
+}
+
+/** Toggle hazards (flood/fire) on or off in free-build mode. Turning them off also ends the ones under way. */
 export function setFreeHazards(state: GameState, enabled: boolean): GameState {
   if (gameMode(state) !== 'free') throw new Error('setFreeHazards() is only available in free-build mode');
-  return { ...state, freeHazards: enabled };
+  if (enabled) return { ...state, freeHazards: true };
+  const cells: Record<CellKey, Cell> = {};
+  for (const [k, c] of Object.entries(state.cells)) {
+    cells[k] = c.burning !== undefined || c.fireWarning || c.floodWarning ? { ...calm(c), fireWarning: false, floodWarning: false } : c;
+  }
+  return { ...state, cells, freeHazards: false };
 }
 
 /** Radius of a raised island: 19 hexes. */
@@ -1258,7 +1332,10 @@ export function choosePolicy(state: GameState, id: PolicyId): StepResult {
 export function previewPlacement(state: GameState, handIndex: number, h: Hex): PlacementPreview | null {
   const card = state.hand[handIndex];
   if (!card || !canPlace(state, h, card.kind)) return null;
-  const { state: after, events } = place(state, handIndex, h);
+  return toPreview(state, place(state, handIndex, h));
+}
+
+function toPreview(state: GameState, { state: after, events }: StepResult): PlacementPreview {
   const preview: PlacementPreview = { delta: after.score - state.score, perCell: [], grows: [], chain: 0, requestsDone: [] };
   for (const e of events) {
     if (e.type === 'scoreDelta') preview.perCell.push({ at: e.at, delta: e.delta });

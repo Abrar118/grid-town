@@ -146,7 +146,7 @@ export class Hud {
     this.bridge.setAttribute('aria-pressed', String(active));
   }
 
-  update(s: GameState, muted: boolean): void {
+  update(s: GameState, muted: boolean, freeUndos = 0): void {
     const mode = gameMode(s);
     const isFree = mode === 'free';
     const isArcade = mode === 'arcade';
@@ -184,10 +184,11 @@ export class Hud {
       p.classList.toggle('now', i === banner.seasonIndex);
     });
 
-    this.coinBox.hidden = isFree;
-    this.open.hidden = isFree;
+    this.coinBox.title = isFree
+      ? 'Coins: markets and harbors earn some with every building you place, and so do granted wishes. Spend them on upgrades and putting out fires'
+      : 'Coins: each market level earns 1 a turn; buy wild land with them';
     this.blessing.hidden = isFree;
-    this.row.hidden = isFree;
+    this.reroll.hidden = isFree;
     this.hint.hidden = isFree;
     this.hazardsBtn.hidden = !isFree;
     if (isFree) {
@@ -208,8 +209,9 @@ export class Hud {
     const canReroll = s.phase === 'placing' && s.rerolls > 0;
     this.reroll.disabled = !canReroll;
     this.reroll.innerHTML = `${ICON.dice}<span>Reroll (${s.rerolls})</span><kbd>R</kbd>`;
-    this.undo.disabled = !(s.phase === 'placing' && s.undos > 0);
-    this.undo.innerHTML = `${ICON.undo}<span>Undo (${s.undos})</span><kbd>U</kbd>`;
+    const undos = isFree ? freeUndos : s.undos;
+    this.undo.disabled = !(s.phase === 'placing' && undos > 0);
+    this.undo.innerHTML = `${ICON.undo}<span>Undo (${undos})</span><kbd>U</kbd>`;
     setText(this.coins, String(s.coins));
     setText(this.open, s.requests.length === 1 ? '1 request' : `${s.requests.length} requests`);
     this.open.classList.toggle('some', s.requests.length > 0);

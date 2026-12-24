@@ -1,6 +1,7 @@
 import type { BuildingKind, GameState, PowerId } from '../core/types';
 import { AGES, BUILDINGS, POWERS, gameMode } from '../core';
 import type { ThumbnailFn } from './api';
+import type { InfoTarget } from './card-info';
 import { el, esc } from './dom';
 import { POWER_ICON } from './powers';
 import { FREE_POWER_IDS, type PowerMode } from './powers-logic';
@@ -36,6 +37,7 @@ export class FreePalette {
     private onPickKind: (kind: BuildingKind | null) => void,
     private onPickPower: (id: PowerId | null) => void,
     private onPickIsland: (on: boolean) => void,
+    onHover: (target: InfoTarget | null) => void,
   ) {
     this.root.hidden = true;
     this.root.setAttribute('role', 'region');
@@ -45,11 +47,29 @@ export class FreePalette {
     this.powersBox.setAttribute('aria-label', 'Free powers');
     this.powersBox.innerHTML = FREE_POWER_IDS.map((id) => {
       const p = POWERS[id];
-      return `<button type="button" class="gt-chip gt-free-power" data-free-power="${esc(id)}" title="${esc(p.text)}" aria-pressed="false">${POWER_ICON[id](16)}<span>${esc(p.name)}</span></button>`;
+      return `<button type="button" class="gt-chip gt-free-power" data-free-power="${esc(id)}" aria-pressed="false">${POWER_ICON[id](16)}<span>${esc(p.name)}</span></button>`;
     }).join('');
 
     this.scroll.setAttribute('role', 'group');
     this.scroll.setAttribute('aria-label', 'All buildings');
+
+    const hover = (e: Event): void => {
+      const b = (e.target as HTMLElement).closest<HTMLElement>('[data-pal-kind], [data-free-power], [data-pal-island]');
+      const { palKind, freePower } = b?.dataset ?? {};
+      onHover(!b ? null : palKind ? { kind: palKind as BuildingKind } : freePower ? { power: freePower as PowerId } : { island: true });
+    };
+    this.root.addEventListener('pointerover', hover);
+    this.root.addEventListener('focusin', (e) => {
+      if ((e.target as HTMLElement).matches(':focus-visible')) hover(e);
+    });
+    this.root.addEventListener('pointerleave', () => onHover(null));
+    this.root.addEventListener('focusout', () => onHover(null));
+    // A plain mouse wheel scrolls the row sideways, so every card can be reached without a trackpad.
+    this.scroll.addEventListener('wheel', (e) => {
+      if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+      e.preventDefault();
+      this.scroll.scrollLeft += e.deltaY;
+    }, { passive: false });
 
     this.root.append(this.powersBox, this.scroll);
     parent.appendChild(this.root);
@@ -110,7 +130,6 @@ export class FreePalette {
     isl.type = 'button';
     isl.dataset.palIsland = '1';
     isl.dataset.age = 'modern';
-    isl.title = 'Island: raise a new island from the sea (leave a hex of sea between islands, then bridge them)';
     isl.setAttribute('aria-label', 'Island');
     isl.setAttribute('aria-pressed', 'false');
     isl.innerHTML = `<span class="gt-pal-art">${ISLAND_ICON}</span><span class="gt-pal-name">Island</span>`;
@@ -130,7 +149,6 @@ export class FreePalette {
         b.type = 'button';
         b.dataset.palKind = info.kind;
         b.dataset.age = info.age;
-        b.title = `${info.names[0]}: ${info.blurb}`;
         b.setAttribute('aria-label', info.names[0]);
         b.setAttribute('aria-pressed', 'false');
         b.innerHTML = `<span class="gt-pal-art"><img alt="" draggable="false"></span><span class="gt-pal-name">${esc(info.names[0])}</span>`;
