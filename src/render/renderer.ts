@@ -16,6 +16,7 @@ import { DEFAULT_GRAPHICS, detailConfig, normalizeGraphics, type DetailConfig, t
 import { SIZE, SQRT3, clamp, easeOutBack, easeOutCubic, hash, hexToWorld, keyOf, smoothstep } from './hex';
 import { makeMats, U, type Mats } from './materials';
 import { PostFx } from './postfx';
+import { loadPbrSky } from './pbrtest';
 import { setSurfaceDetail } from './surface';
 import { SeaLife } from './sealife';
 import { SEASONS, cloneParams, mixParams, type SeasonParams } from './seasons';
@@ -251,6 +252,7 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
 
     this.scene.fog = this.fogObj;
     this.scene.background = new THREE.Color(0xcfeaf2);
+    loadPbrSky(this.renderer, this.scene);
 
     // lights
     this.hemi = new THREE.HemisphereLight(0xcde8ff, 0xb5d89a, 1.5);

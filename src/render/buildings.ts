@@ -5,6 +5,7 @@ import type { MeshDetail } from './graphics';
 import { smoothstep } from './hex';
 import { buildExtra } from './buildings2';
 import { U, type Mats } from './materials';
+import { PBR_TEST, pbrMaterial } from './pbrtest';
 
 export interface BuildCtx {
   mats: Mats;
@@ -833,6 +834,11 @@ export function createBuilding(kind: BuildingKind, level: Level, ctx: BuildCtx):
   }
 
   const { group, meshes } = b.build(ctx);
+
+  // ?pbr side-by-side test: cottages use the realistic material, lit by the HDR sky.
+  if (PBR_TEST && kind === 'cottage') {
+    for (const m of meshes) if (m.userData.bucket === 'lit' || m.userData.bucket === 'glass') m.material = pbrMaterial();
+  }
 
   // Window panes get their own material so each building can switch its lights on at a slightly different time.
   const winMesh = meshes.find((m) => m.userData.bucket === 'win');
