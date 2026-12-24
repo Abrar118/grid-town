@@ -2,13 +2,15 @@ import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import type { BuildingKind, Level } from '../src/core/types';
 import { createBuilding } from '../src/render/buildings';
-import { EXTRA_KINDS } from '../src/render/buildings2';
 import type { MeshDetail } from '../src/render/graphics';
 import { makeMats } from '../src/render/materials';
+import { EXTRA } from '../tools/models/layout-extra';
+
+const EXTRA_KINDS = Object.keys(EXTRA);
 
 const TWO_LEVEL = ['fishinghut', 'shrine', 'granary', 'pasture', 'smithy', 'inn', 'chapel', 'factory', 'tenement'];
 
-const tris = (meshes: THREE.Mesh[]): number => meshes.reduce((s, m) => s + (m.geometry.attributes.position?.count ?? 0) / 3, 0);
+const tris = (meshes: THREE.Mesh[]): number => meshes.reduce((s, m) => s + (m.geometry.index?.count ?? m.geometry.attributes.position?.count ?? 0) / 3, 0);
 
 describe('expansion buildings', () => {
   const mats = makeMats();
@@ -23,7 +25,8 @@ describe('expansion buildings', () => {
           expect(m.meshes.length).toBeGreaterThan(0);
           const n = tris(m.meshes);
           expect(n).toBeGreaterThan(40);
-          expect(n).toBeLessThan(detail === 'low' ? 2500 : 9000);
+          // the Blender models have one level of detail; the heaviest (tenement L2) is about 14.5k
+          expect(n).toBeLessThan(16000);
           m.group.updateMatrixWorld(true);
           const box = new THREE.Box3();
           for (const mesh of m.meshes) box.union(new THREE.Box3().setFromObject(mesh));

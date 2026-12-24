@@ -48,7 +48,9 @@ import {
 } from './core';
 import type { BuildingKind, GameEvent, GameMode, GameState, Hex, StepResult, UnlockableKind } from './core/types';
 import type { GraphicsSettings } from './render/graphics';
+import { browserReaders, loadGround, loadModels } from './render/models';
 import { IslandRenderer } from './render/renderer';
+import { loadSky } from './render/sky';
 import { GameUI } from './ui/ui';
 import type { TitleInfo } from './ui/api';
 import type { StoryScene } from './ui/arcade';
@@ -78,6 +80,22 @@ import {
 } from './storage';
 
 const sceneEl = document.getElementById('scene')!;
+// Models, textures and the sky are read once, before the first frame.
+const loading = document.getElementById('loading');
+const readers = browserReaders();
+try {
+  await Promise.all([
+    loadModels(readers.read, readers.texture, (done, total) => {
+      if (loading) loading.textContent = `Building the town… ${Math.round((100 * done) / total)}%`;
+    }),
+    loadGround(),
+    loadSky(),
+  ]);
+} catch (e) {
+  if (loading) loading.textContent = 'The town could not be loaded. Please reload the page.';
+  throw e;
+}
+loading?.remove();
 const uiEl = document.getElementById('ui')!;
 
 const sfx = new Sfx();

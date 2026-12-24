@@ -9,3 +9,4 @@ native/*/target
 .remember
 .venv
 *.log
+__pycache__/

@@ -14,9 +14,9 @@ import { Fireflies } from './fireflies';
 import { beveledHexTopGeom } from './geom';
 import { DEFAULT_GRAPHICS, detailConfig, normalizeGraphics, type DetailConfig, type GraphicsSettings } from './graphics';
 import { SIZE, SQRT3, clamp, easeOutBack, easeOutCubic, hash, hexToWorld, keyOf, smoothstep } from './hex';
-import { makeMats, U, type Mats } from './materials';
+import { LAYER, groundMaterial, makeMats, U, type Mats } from './materials';
 import { PostFx } from './postfx';
-import { loadPbrSky } from './pbrtest';
+import { envIntensity, skyEnvironment } from './sky';
 import { setSurfaceDetail } from './surface';
 import { SeaLife } from './sealife';
 import { SEASONS, cloneParams, mixParams, type SeasonParams } from './seasons';
@@ -26,6 +26,7 @@ import { Footpaths } from './footpaths';
 
 /** Neutral tone mapping keeps colours saturated (ACES greyed them out); a touch less exposure stops greens going neon. */
 const EXPOSURE = 0.88;
+const HEMI_SHARE = 0.55;
 import { buildLandField, createClouds, createSea, type Clouds, type Sea } from './water';
 import './fx.css';
 
@@ -194,11 +195,13 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     ],
   };
   private readonly ghostRoot = new THREE.Group();
+  private readonly ghostMats = new Map<THREE.Material, THREE.MeshStandardMaterial>();
   private readonly ghostCache = new Map<BuildingKind, BuildingModel>();
   private ghostHex: Hex | null = null;
 
   // thumbnails
   private thumbRenderer: THREE.WebGLRenderer | null = null;
+  private thumbSky: THREE.Texture | null = null;
   private readonly thumbCache = new Map<string, string>();
 
   private time = 0;
@@ -252,7 +255,7 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
 
     this.scene.fog = this.fogObj;
     this.scene.background = new THREE.Color(0xcfeaf2);
-    loadPbrSky(this.renderer, this.scene);
+    this.scene.environment = skyEnvironment(this.renderer);
 
     // lights
     this.hemi = new THREE.HemisphereLight(0xcde8ff, 0xb5d89a, 1.5);
@@ -298,7 +301,7 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     this.scene.add(this.islandRoot);
     this.rain.lines.position.set(0, 0, 0);
     this.scene.add(this.seaLife.group, this.stars.points, this.motes.points, this.rain.lines, this.dust.points, this.sparks.points, this.columns.group);
-    this.clouds = createClouds(this.mats.cloud, cfg.cloudCount, cfg.cloudDetail);
+    this.clouds = createClouds(this.mats.cloud, cfg.cloudCount);
     this.scene.add(this.clouds.group);
     this.installSea(buildLandField([]));
 
@@ -465,7 +468,7 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
 
       this.scene.remove(this.clouds.group);
       this.clouds.dispose();
-      this.clouds = createClouds(this.mats.cloud, nextCfg.cloudCount, nextCfg.cloudDetail);
+      this.clouds = createClouds(this.mats.cloud, nextCfg.cloudCount);
       this.scene.add(this.clouds.group);
 
       if (this.lastState) {
@@ -500,20 +503,36 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
         if (!mesh.isMesh) return;
         mesh.castShadow = false;
         mesh.receiveShadow = false;
-        if (mesh.userData.bucket) mesh.material = mesh.userData.bucket === 'glow' || mesh.userData.bucket === 'win' ? this.mats.ghostGlow : this.mats.ghostLit;
+        const bucket = mesh.userData.bucket as string | undefined;
+        if (bucket) mesh.material = bucket === 'glow' || bucket === 'win' ? this.mats.ghostGlow : this.ghostMaterial(mesh.material as THREE.MeshStandardMaterial);
       });
       m.group.scale.setScalar(BUILD_SCALE);
       this.ghostCache.set(kind, m);
     }
     this.ghostRoot.clear();
     this.ghostRoot.add(m.group);
-    this.mats.ghostLit.color.setHex(valid ? 0xffffff : 0xffc4c4);
-    this.mats.ghostLit.emissive.setHex(valid ? 0x0c3016 : 0x7a1515);
+    for (const gm of this.ghostMats.values()) {
+      gm.color.setHex(valid ? 0xffffff : 0xffc4c4);
+      gm.emissive.setHex(valid ? 0x0c3016 : 0x7a1515);
+    }
     this.mats.ghostGlow.color.setHex(valid ? 0xc8ffd2 : 0xffc0c0);
     const { x, z } = hexToWorld(hex.q, hex.r);
     const c = this.terrain.byKey.get(keyOf(hex.q, hex.r));
     this.ghostRoot.position.set(x, c ? c.topY : 0.3, z);
     this.ghostRoot.visible = true;
+  }
+
+  /** See-through copy of a building material for the placement preview. */
+  private ghostMaterial(source: THREE.MeshStandardMaterial): THREE.MeshStandardMaterial {
+    let m = this.ghostMats.get(source);
+    if (!m) {
+      m = source.clone();
+      m.transparent = true;
+      m.opacity = 0.82;
+      m.depthWrite = false;
+      this.ghostMats.set(source, m);
+    }
+    return m;
   }
 
   setHighlights(hexes: { at: Hex; delta: number }[]): void {
@@ -743,6 +762,7 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
       this.thumbRenderer.dispose();
       this.thumbRenderer.forceContextLoss();
       this.thumbRenderer = null;
+      this.thumbSky = null;
     }
     this.renderer.dispose();
     el.remove();
@@ -1361,7 +1381,9 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     this.sun.shadow.radius = L.shadowRadius * (sm >= 4096 ? 1.9 : sm >= 2048 ? 1.25 : 1);
     this.hemi.color.copy(L.hemiSky);
     this.hemi.groundColor.copy(L.hemiGround);
-    this.hemi.intensity = L.hemiIntensity;
+    // the sky image supplies part of the ambient light; the hemisphere light carries the time-of-day colour
+    this.hemi.intensity = L.hemiIntensity * HEMI_SHARE;
+    this.scene.environmentIntensity = envIntensity(L);
     this.fogObj.color.copy(L.fog);
     (this.scene.background as THREE.Color).copy(L.fog);
     this.renderer.toneMappingExposure = L.exposure * EXPOSURE;
@@ -1914,7 +1936,10 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     }
     const r = this.thumbRenderer;
     const scene = new THREE.Scene();
-    scene.add(new THREE.HemisphereLight(0xcde8ff, 0xb5d89a, 1.4));
+    this.thumbSky ??= skyEnvironment(r);
+    scene.environment = this.thumbSky;
+    scene.environmentIntensity = envIntensity({ night: 0, twilight: 0 });
+    scene.add(new THREE.HemisphereLight(0xcde8ff, 0xb5d89a, 1.4 * HEMI_SHARE));
     const sun = new THREE.DirectionalLight(0xfff0d8, 2.8);
     sun.position.set(4, 7, 5);
     sun.castShadow = true;
@@ -1936,8 +1961,8 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     // A thin earth slab, not a tall pedestal, so the building gets most of the card picture.
     const skirtGeo = new THREE.CylinderGeometry(0.92, 0.88, 0.4, 6);
     skirtGeo.translate(0, 0.04, 0);
-    const topMat = new THREE.MeshLambertMaterial({ color: 0x86c955, flatShading: true });
-    const skirtMat = new THREE.MeshLambertMaterial({ color: 0x8a6b4a, flatShading: true });
+    const topMat = groundMaterial({ color: 0x86c955 }, false, 0, LAYER.grass);
+    const skirtMat = groundMaterial({ color: 0x8a6b4a }, false, 0, LAYER.soil);
     const top = new THREE.Mesh(topGeo, topMat);
     top.receiveShadow = true;
     const skirt = new THREE.Mesh(skirtGeo, skirtMat);

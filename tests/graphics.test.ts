@@ -5,7 +5,7 @@ import type { BuildingKind, Level } from '../src/core/types';
 import { SeasonalMotes, Starfield } from '../src/render/ambient';
 import { createBuilding } from '../src/render/buildings';
 import { DEFAULT_GRAPHICS, applyPreset, detailConfig, normalizeGraphics } from '../src/render/graphics';
-import { makeMats } from '../src/render/materials';
+import { GROUND, makeMats } from '../src/render/materials';
 import { buildNoiseData } from '../src/render/surface';
 import { SEASONS } from '../src/render/seasons';
 import { buildTerrain } from '../src/render/terrain';
@@ -63,11 +63,9 @@ describe('graphics presets and normalization', () => {
 });
 
 describe('high-poly geometry upgrades', () => {
-  it('builds every building at low and high detail within bounds, with higher vertex counts on high poly', () => {
+  it('builds every building within bounds at both detail settings', () => {
     const mats = makeMats();
     const puffGeom = new THREE.IcosahedronGeometry(0.06, 2);
-    const higherKinds: BuildingKind[] = ['cottage', 'garden', 'market', 'lighthouse', 'teahouse'];
-
     for (const [kind, levels] of KINDS) {
       for (const level of levels) {
         const lo = createBuilding(kind, level, { mats, puffGeom, detail: 'low' });
@@ -80,9 +78,8 @@ describe('high-poly geometry upgrades', () => {
           expect(Math.max(Math.abs(box.min.x), box.max.x, Math.abs(box.min.z), box.max.z), `${kind} L${level}`).toBeLessThan(0.75);
         }
 
-        if (higherKinds.includes(kind)) {
-          expect(vertCount(hi.meshes), `${kind} L${level}`).toBeGreaterThan(vertCount(lo.meshes));
-        }
+        // one Blender model per building, whatever the geometry setting
+        expect(vertCount(hi.meshes), `${kind} L${level}`).toBe(vertCount(lo.meshes));
         lo.dispose();
         hi.dispose();
       }
@@ -123,7 +120,7 @@ describe('high-poly geometry upgrades', () => {
     const hiVerts = body.geometry.attributes.position.count + head.geometry.attributes.position.count;
     expect(body.castShadow).toBe(true);
     expect(head.castShadow).toBe(true);
-    expect(hiVerts).toBeGreaterThan(loVerts);
+    expect(hiVerts).toBe(loVerts);
 
     w.dispose();
     mats.dispose();
@@ -164,7 +161,7 @@ describe('procedural surface detail', () => {
     expect(detailConfig(applyPreset('ultra')).shadowMapSize).toBe(4096);
   });
 
-  it('builds a tiling noise volume with mean near 0.5 and patches every lit shader', () => {
+  it('builds a tiling noise volume with mean near 0.5 and patches every lit shader (textured ground replaces the noise detail)', () => {
     const data = buildNoiseData(16);
     expect(data.length).toBe(16 * 16 * 16 * 4);
     let sum = 0;
@@ -173,18 +170,27 @@ describe('procedural surface detail', () => {
     expect(sum / data.length / 255).toBeLessThan(0.6);
 
     const mats = makeMats();
-    for (const m of [mats.top, mats.skirt, mats.lit, mats.foliage, mats.rock]) {
+    const patched = (m: THREE.Material) => {
       const shader = {
         uniforms: {} as Record<string, { value: unknown }>,
-        vertexShader: THREE.ShaderLib.lambert.vertexShader,
-        fragmentShader: THREE.ShaderLib.lambert.fragmentShader,
+        vertexShader: THREE.ShaderLib.standard.vertexShader,
+        fragmentShader: THREE.ShaderLib.standard.fragmentShader,
       };
       m.onBeforeCompile(shader as unknown as THREE.WebGLProgramParametersWithUniforms, undefined as unknown as THREE.WebGLRenderer);
+      return shader;
+    };
+    for (const m of [mats.lit, mats.foliage, mats.rock]) {
+      const shader = patched(m);
       expect(shader.fragmentShader).toContain('gtDetail');
       expect(shader.fragmentShader).toContain('diffuseColor.rgb *= gtK');
       expect(shader.vertexShader).toContain('vGtP = gtp.xyz');
       expect(shader.uniforms.uGtDetail).toBeDefined();
     }
+    GROUND.color.value = new THREE.Texture();
+    for (const m of [mats.top, mats.skirt]) {
+      expect(patched(m).fragmentShader).toContain('diffuseColor.rgb *= gtTint');
+    }
+    GROUND.color.value = null;
     mats.dispose();
   });
 });

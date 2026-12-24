@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import type { Bridge, Cell, Hex, ShipRoute } from '../core/types';
-import { colored, merge } from './geom';
 import { DIRS, clamp, easeOutBack, hash, hexToWorld, keyOf } from './hex';
 import type { Mats } from './materials';
+import { materialFor, model } from './models';
 
 /** Plank style by age: wood up to Medieval, stone arches-ish Industrial, steel Modern. */
 export type BridgeStyle = 0 | 1 | 2;
@@ -14,52 +14,6 @@ const DECK_LIFT = 0.07;
 const SEA_Y = -0.25;
 const STEP_DELAY = 0.15;
 const STEP_DUR = 0.4;
-
-const PALETTES: { plank: number; frame: number; post: number; pile: number }[] = [
-  { plank: 0xb98a56, frame: 0x7d5a38, post: 0x8e6a42, pile: 0x5f4630 },
-  { plank: 0xbdb7aa, frame: 0x8d887d, post: 0xa39e92, pile: 0x77736a },
-  { plank: 0x7f8c96, frame: 0x56626b, post: 0x94a2ad, pile: 0x48535b },
-];
-
-function box(w: number, h: number, d: number, x: number, y: number, z: number, color: number, jitter = 0.05): THREE.BufferGeometry {
-  const g = new THREE.BoxGeometry(w, h, d);
-  g.translate(x, y, z);
-  return colored(g, color, jitter);
-}
-
-/** One deck section, local +X along the bridge, top of the deck at y = 0, centred on the origin. */
-function sectionGeometry(style: BridgeStyle): THREE.BufferGeometry {
-  const p = PALETTES[style];
-  const h = SEG / 2;
-  const parts: THREE.BufferGeometry[] = [box(SEG, 0.07, 0.56, 0, -0.035, 0, p.plank), box(SEG, 0.06, 0.07, 0, -0.1, 0.2, p.frame), box(SEG, 0.06, 0.07, 0, -0.1, -0.2, p.frame)];
-  for (const sz of [-1, 1]) {
-    parts.push(box(SEG, 0.04, 0.045, 0, 0.26, 0.3 * sz, p.frame, 0.03));
-    for (const sx of [-1, 1]) parts.push(box(0.07, 0.3, 0.07, h * sx, 0.15, 0.3 * sz, p.post));
-    parts.push(box(0.09, 0.9, 0.09, -h, -0.52, 0.22 * sz, p.pile));
-  }
-  return merge(parts);
-}
-
-function boatGeometry(): THREE.BufferGeometry {
-  const parts: THREE.BufferGeometry[] = [
-    box(0.62, 0.13, 0.3, -0.06, 0.04, 0, 0x8a5a36),
-    box(0.64, 0.03, 0.34, -0.06, 0.12, 0, 0xc9a06a, 0.03),
-    box(0.04, 0.62, 0.04, 0.02, 0.44, 0, 0x6b4a2c),
-  ];
-  const bow = new THREE.ConeGeometry(0.17, 0.3, 4);
-  bow.rotateY(Math.PI / 4);
-  bow.rotateZ(-Math.PI / 2);
-  bow.scale(1, 0.8, 1);
-  bow.translate(0.4, 0.06, 0);
-  parts.push(colored(bow, 0x8a5a36));
-  // sail: one triangle, both faces
-  const sail = new THREE.BufferGeometry();
-  const v = [0.04, 0.12, 0, 0.04, 0.72, 0, 0.42, 0.14, 0];
-  sail.setAttribute('position', new THREE.Float32BufferAttribute([...v, ...v.slice(0, 3), ...v.slice(6, 9), ...v.slice(3, 6)], 3));
-  sail.computeVertexNormals();
-  parts.push(colored(sail, 0xf4ecd8, 0.02));
-  return merge(parts);
-}
 
 /** Hexes strictly between two hexes on the straight line between them (cube lerp). */
 export function hexLineBetween(a: Hex, b: Hex): Hex[] {
@@ -156,7 +110,7 @@ const BOAT_DWELL = 1.2;
 
 const bridgeId = (b: Bridge): string => `${b.from.q},${b.from.r}>${b.to.q},${b.to.r}`;
 
-/** Bridges, ship routes with their boats, and the bridge-targeting preview. All geometry is shared. */
+/** Bridges, ship routes with their boats, and the bridge-targeting preview. Models are shared. */
 export class SeaLinks {
   readonly group = new THREE.Group();
   private readonly bridgeGroup = new THREE.Group();
@@ -164,8 +118,6 @@ export class SeaLinks {
   private readonly bridges = new Map<string, BridgeItem>();
   private readonly deck = new Map<string, { x: number; y: number; z: number }>();
   private readonly boats = new Map<string, Boat>();
-  private readonly secGeo: (THREE.BufferGeometry | null)[] = [null, null, null];
-  private boatGeo: THREE.BufferGeometry | null = null;
   private style: BridgeStyle = 0;
   private bridgeSig = '';
   private shipSig = '';
@@ -181,7 +133,7 @@ export class SeaLinks {
   ];
   private readonly previewSlots: { group: THREE.Group; ring: THREE.Mesh; fill: THREE.Mesh }[] = [];
 
-  constructor(private readonly mats: Mats) {
+  constructor(_mats: Mats) {
     this.group.add(this.bridgeGroup, this.boatGroup);
     const ring = new THREE.RingGeometry(0.62, 0.8, 6, 1, Math.PI / 6, Math.PI * 2);
     ring.rotateX(-Math.PI / 2);
@@ -274,8 +226,8 @@ export class SeaLinks {
     const total = dist - 2 * END_INSET;
     const count = Math.max(2, Math.round(total / SEG));
     const segL = total / count;
-    let geo = this.secGeo[style];
-    if (!geo) geo = this.secGeo[style] = sectionGeometry(style);
+    const name = `bridge${style}`;
+    const geo = model(name).parts.lit;
     const group = new THREE.Group();
     const sections: Section[] = [];
     const yaw = -Math.atan2(dz, dx);
@@ -284,7 +236,7 @@ export class SeaLinks {
       const t = sDist / dist;
       const y = ya + (yb - ya) * t + DECK_LIFT + CAMBER * Math.sin(Math.PI * t);
       const slope = (yb - ya) / dist + ((CAMBER * Math.PI) / dist) * Math.cos(Math.PI * t);
-      const mesh = new THREE.Mesh(geo, this.mats.lit);
+      const mesh = new THREE.Mesh(geo, materialFor(name, 'lit'));
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       mesh.rotation.set(0, yaw, Math.atan(slope), 'YZX');
@@ -310,7 +262,6 @@ export class SeaLinks {
     this.shipSig = sig;
     for (const boat of this.boats.values()) this.boatGroup.remove(boat.mesh);
     this.boats.clear();
-    if (!this.boatGeo) this.boatGeo = boatGeometry();
     for (const r of routes) {
       const id = `${r.from.q},${r.from.r}-${r.to.q},${r.to.r}`;
       if (this.boats.has(id)) continue;
@@ -328,7 +279,7 @@ export class SeaLinks {
       pts.push(raw[raw.length - 1].x, raw[raw.length - 1].z);
       const cum = [0];
       for (let i = 2; i < pts.length; i += 2) cum.push(cum[cum.length - 1] + Math.hypot(pts[i] - pts[i - 2], pts[i + 1] - pts[i - 1]));
-      const mesh = new THREE.Mesh(this.boatGeo, this.mats.lit);
+      const mesh = new THREE.Mesh(model('tradeboat0').parts.lit, materialFor('tradeboat0', 'lit'));
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       mesh.scale.setScalar(1.25);
@@ -424,8 +375,6 @@ export class SeaLinks {
   }
 
   dispose(): void {
-    for (const g of this.secGeo) g?.dispose();
-    this.boatGeo?.dispose();
     this.ringGeo.dispose();
     this.fillGeo.dispose();
     for (const m of this.previewMats) for (const x of m) x.dispose();

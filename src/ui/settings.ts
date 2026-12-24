@@ -26,7 +26,7 @@ const ROWS: readonly Row[] = [
   {
     key: 'meshDetail',
     label: 'Geometry',
-    sub: 'Beveled hexes, sculpted crags, smooth canopies & petals',
+    sub: 'Beveled hexes, smoother sea & denser meadows',
     opts: [
       { value: 'low', label: 'Low' },
       { value: 'medium', label: 'Medium' },

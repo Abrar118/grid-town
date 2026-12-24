@@ -50,7 +50,7 @@ The desktop build makes a `.app` and `.dmg` on macOS, and a `.deb` and AppImage 
 |---|---|
 | Language | TypeScript |
 | Dev server and bundler | Vite |
-| 3D | Three.js (low-poly models built in code, no image or model files) |
+| 3D | Three.js with low-poly models made in Blender (baked lighting, PBR textures) and an HDR sky |
 | UI | HTML and CSS over the canvas, Alegreya and Nunito fonts bundled locally |
 | Sound | Web Audio API, all sounds generated in code |
 | Tests | Vitest |

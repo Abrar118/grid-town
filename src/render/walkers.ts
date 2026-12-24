@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 import type { BuildingKind } from '../core/types';
-import { merge } from './geom';
 import type { MeshDetail } from './graphics';
 import { DIRS, clamp, easeOutCubic, hash, keyOf, smoothstep } from './hex';
 import type { Mats } from './materials';
+import { model } from './models';
 
 export const MAX_WALKERS = 40;
 /** Longest trip (in hexes) a resident will make to a destination. */
@@ -138,7 +138,6 @@ const SKINS = [0xf2c9a0, 0xe0b080, 0xc68a5c, 0x9c6b45, 0xf6d7b8];
 const DOOR = 0.62; // how far from the tile centre a resident steps out / stops
 const VIA = 0.66; // how far from the tile centre the path swings when crossing a tile with a building
 const STEP = 0.09; // spacing of the dense path samples
-const BODY_H = 0.11;
 /** People are drawn a little larger than true scale so they read at the default camera distance. */
 const PERSON_SCALE = 1.35;
 const HEAD_Y = 0.139;
@@ -215,31 +214,20 @@ function catmull(p0: number, p1: number, p2: number, p3: number, u: number): num
   return 0.5 * (2 * p1 + (-p0 + p2) * u + (2 * p0 - 5 * p1 + 4 * p2 - p3) * u * u + (-p0 + 3 * p1 - 3 * p2 + p3) * u * u * u);
 }
 
+/** Own copies, so disposing them leaves the loaded model alone. */
 function makeWalkerGeos(detail: MeshDetail): {
   body: THREE.BufferGeometry;
   head: THREE.BufferGeometry;
   lantern: THREE.BufferGeometry;
 } {
-  const segW = detail === 'high' ? 18 : detail === 'medium' ? 10 : 6;
-  const segH = detail === 'high' ? 12 : detail === 'medium' ? 8 : 5;
-  let body: THREE.BufferGeometry;
-  if (detail === 'high') {
-    const tunic = new THREE.CylinderGeometry(0.022, 0.046, BODY_H, segW).toNonIndexed();
-    tunic.translate(0, BODY_H / 2, 0);
-    tunic.deleteAttribute('uv');
-    const shoulders = new THREE.SphereGeometry(0.032, segW, 8).toNonIndexed();
-    shoulders.scale(1.05, 0.55, 0.85);
-    shoulders.translate(0, BODY_H - 0.015, 0);
-    shoulders.deleteAttribute('uv');
-    body = merge([tunic, shoulders]);
-    body.computeVertexNormals();
-  } else {
-    body = new THREE.CylinderGeometry(0.02, 0.045, BODY_H, segW);
-    body.translate(0, BODY_H / 2, 0);
-  }
-  const head = new THREE.SphereGeometry(0.032, segW, segH);
+  const { body, head } = model('villager0').parts;
+  const own = (g: THREE.BufferGeometry): THREE.BufferGeometry => {
+    const c = g.clone();
+    c.userData = {};
+    return c;
+  };
   const lantern = new THREE.IcosahedronGeometry(0.022, detail === 'high' ? 1 : 0);
-  return { body, head, lantern };
+  return { body: own(body), head: own(head), lantern };
 }
 
 /** Resident people: one InstancedMesh each for bodies, heads and the night lanterns. */

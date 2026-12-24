@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { materialFor, model } from './models';
 import { clamp, smoothstep } from './hex';
 
 const BOATS = 4;
@@ -29,24 +30,19 @@ export class SeaLife {
       this.owned.push(x);
       return x;
     };
-    // boat, bow towards +x
-    const hullShape = new THREE.Shape();
-    hullShape.moveTo(-0.5, -0.17).lineTo(0.15, -0.2).quadraticCurveTo(0.5, -0.12, 0.68, 0).quadraticCurveTo(0.5, 0.12, 0.15, 0.2).lineTo(-0.5, 0.17);
-    const hull = own(new THREE.ExtrudeGeometry(hullShape, { depth: 0.16, bevelEnabled: true, bevelSize: 0.03, bevelThickness: 0.03, bevelSegments: 1 }));
-    hull.rotateX(-Math.PI / 2);
-    const mast = own(new THREE.CylinderGeometry(0.018, 0.024, 1.15, 6).translate(0.08, 0.72, 0));
+    // boat model (bow towards +x) with cloth sails in four colours
+    const hull = model('sailboat0').parts.lit;
     const main = own(tri([0.04, 1.24, 0, 0.04, 0.32, 0, -0.52, 0.34, 0.09]));
     const jib = own(tri([0.12, 1.12, 0, 0.6, 0.27, 0, 0.12, 0.32, 0.07]));
     const wake = own(tri([-0.3, 0.02, 0.1, -0.3, 0.02, -0.1, -2.3, 0.02, 0.42, -0.3, 0.02, -0.1, -2.3, 0.02, -0.42, -2.3, 0.02, 0.42]));
     wake.setAttribute('color', new THREE.Float32BufferAttribute([1, 0.5, 1, 0.5, 1, 0, 1, 0.5, 1, 0, 1, 0].flatMap((v, i) => (i % 2 ? [v * 0.7] : [1, 1, 1])), 4));
-    const wood = own(new THREE.MeshLambertMaterial({ color: 0x9a5f36, flatShading: true }));
     const wakeMat = own(new THREE.MeshBasicMaterial({ color: 0xe8fbff, vertexColors: true, transparent: true, depthWrite: false }));
     const sails = [0xfff6e2, 0xf2b8a0, 0xbfe3e0, 0xf6dc8e].map((c) =>
-      own(new THREE.MeshLambertMaterial({ color: c, side: THREE.DoubleSide, flatShading: true })),
+      own(new THREE.MeshStandardMaterial({ color: c, side: THREE.DoubleSide, flatShading: true, roughness: 0.85 })),
     );
     for (let i = 0; i < BOATS; i++) {
       const g = new THREE.Group();
-      const parts = [new THREE.Mesh(hull, wood), new THREE.Mesh(mast, wood), new THREE.Mesh(main, sails[i % sails.length]), new THREE.Mesh(jib, sails[0])];
+      const parts = [new THREE.Mesh(hull, materialFor('sailboat0', 'lit')), new THREE.Mesh(main, sails[i % sails.length]), new THREE.Mesh(jib, sails[0])];
       for (const m of parts) m.castShadow = true;
       const w = new THREE.Mesh(wake, wakeMat);
       w.renderOrder = 1;
@@ -58,7 +54,7 @@ export class SeaLife {
     const body = own(new THREE.ConeGeometry(0.05, 0.34, 6).rotateZ(-Math.PI / 2));
     const wing = own(tri([0.09, 0, 0, -0.07, 0, 0, -0.08, 0.02, 0.42]));
     const wingR = own(tri([0.09, 0, 0, -0.08, 0.02, -0.42, -0.07, 0, 0]));
-    const white = own(new THREE.MeshLambertMaterial({ color: 0xffffff, emissive: 0x39424c, side: THREE.DoubleSide, flatShading: true }));
+    const white = own(new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0x39424c, side: THREE.DoubleSide, flatShading: true, roughness: 0.7 }));
     for (let i = 0; i < GULLS; i++) {
       const g = new THREE.Group();
       const l = new THREE.Mesh(wing, white);

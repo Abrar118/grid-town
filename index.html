@@ -12,11 +12,13 @@
       #scene, #ui { position: fixed; inset: 0; }
       #scene { z-index: 0; }
       #ui { z-index: 1; pointer-events: none; }
+      #loading { position: fixed; inset: 0; z-index: 2; display: grid; place-items: center; color: #f6ead2; font: 600 20px system-ui, sans-serif; }
     </style>
   </head>
   <body>
     <div id="scene"></div>
     <div id="ui"></div>
+    <div id="loading">Building the town…</div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

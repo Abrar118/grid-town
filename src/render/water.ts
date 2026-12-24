@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { model } from './models';
 import { SIZE, clamp, hash } from './hex';
 import { CLOUD_GLSL, U } from './materials';
 
@@ -323,22 +324,14 @@ export interface Clouds {
 }
 
 /** Billowy clouds drifting in a ring around the island. */
-export function createClouds(mat: THREE.Material, count = 11, detail = 2): Clouds {
+export function createClouds(mat: THREE.Material, count = 11): Clouds {
   const group = new THREE.Group();
-  const geos: THREE.BufferGeometry[] = [];
   const clouds: { g: THREE.Group; ang: number; rad: number; speed: number; baseY: number; phase: number }[] = [];
   for (let i = 0; i < count; i++) {
     const g = new THREE.Group();
-    const n = (detail >= 2 ? 4 : 3) + Math.floor(hash(i, 1) * 3);
-    for (let k = 0; k < n; k++) {
-      const r = 0.85 + hash(i, k, 2) * 0.9;
-      const geo = new THREE.IcosahedronGeometry(r, detail);
-      geos.push(geo);
-      const m = new THREE.Mesh(geo, mat);
-      m.position.set((k - (n - 1) / 2) * 1.05, hash(i, k, 3) * 0.45, (hash(i, k, 4) - 0.5) * 0.85);
-      m.scale.y = 0.62;
-      g.add(m);
-    }
+    const m = new THREE.Mesh(model(`cloud${i % 3}`).parts.cloud, mat);
+    m.scale.setScalar(0.8 + hash(i, 2) * 0.35);
+    g.add(m);
     const baseY = 3.2 + hash(i, 8) * 2.0;
     const c = {
       g,
@@ -368,6 +361,7 @@ export function createClouds(mat: THREE.Material, count = 11, detail = 2): Cloud
       for (const c of clouds) c.ang += dt * c.speed;
       place(time);
     },
-    dispose: () => geos.forEach((g) => g.dispose()),
+    // the cloud models are shared
+    dispose: () => group.clear(),
   };
 }

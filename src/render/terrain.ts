@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 import type { GameState, Terrain } from '../core/types';
-import { applyContactAO, beveledHexTopGeom, colored, merge, peakGeom, xform } from './geom';
+import { beveledHexTopGeom } from './geom';
 import { DEFAULT_GRAPHICS, detailConfig, type GraphicsSettings } from './graphics';
 import { DIRS, clamp, hash, hexToWorld, keyOf, mulberry32 } from './hex';
-import type { Mats } from './materials';
+import { LAYER, type Mats } from './materials';
+import { contactShadow, materialFor, model } from './models';
 import { buildLandField, type LandField } from './water';
 
 export interface CellInfo {
@@ -94,80 +95,14 @@ function skirtColor(t: Terrain, v: number, edge: boolean): THREE.Color {
   }
 }
 
-// ---------- tree / flora geometries ----------
-function pineGeom(layers: number, segs: number): THREE.BufferGeometry {
-  const g: THREE.BufferGeometry[] = [];
-  const trunkSegs = Math.max(5, Math.min(12, Math.round(segs * 0.75)));
-  g.push(colored(xform(new THREE.CylinderGeometry(0.038, 0.06, 0.22, trunkSegs), 0, 0.11, 0), 0x6f4a2e));
-  const palette = [0x3b8443, 0x428f4b, 0x4a9b53, 0x52a65b, 0x5cb164];
-  const jit = segs > 10 ? 0.04 : 0.07;
-  for (let i = 0; i < layers; i++) {
-    const t = layers > 1 ? i / (layers - 1) : 0;
-    const r = 0.33 - t * 0.17;
-    const h = 0.38 - t * 0.1;
-    const y = 0.14 + t * 0.42;
-    const col = palette[Math.min(palette.length - 1, Math.round(t * (palette.length - 1)))];
-    g.push(colored(xform(new THREE.ConeGeometry(r, h, segs), 0, y + h / 2, 0, 0, i * 0.45, 0), col, jit));
-  }
-  return applyContactAO(merge(g), 0.18, 0.24);
-}
+const PINES = ['pine0', 'pine1', 'pine2'];
+const BROADLEAF = ['tree0', 'tree1', 'tree2'];
+const MOUNTAINS = ['mountain0', 'mountain1', 'mountain2'];
+/** Height and radius the mountain models were built at. */
+const PEAK_H = 1.4;
+const PEAK_R = 0.8;
 
-function roundGeom(icoDetail: 0 | 1 | 2, segs: number): THREE.BufferGeometry {
-  const g: THREE.BufferGeometry[] = [];
-  const trunkSegs = Math.max(5, Math.min(12, Math.round(segs * 0.75)));
-  const jit = icoDetail >= 2 ? 0.045 : 0.09;
-  g.push(colored(xform(new THREE.CylinderGeometry(0.04, 0.058, 0.25, trunkSegs), 0, 0.125, 0), 0x7a5132));
-  g.push(colored(xform(new THREE.IcosahedronGeometry(0.27, icoDetail), 0, 0.41, 0, 0, 0.4, 0, 1, 0.92, 1), 0x5eab4c, jit));
-  g.push(colored(xform(new THREE.IcosahedronGeometry(0.17, icoDetail), 0.13, 0.56, 0.04), 0x75bf58, jit));
-  if (icoDetail >= 2) {
-    g.push(colored(xform(new THREE.IcosahedronGeometry(0.16, icoDetail), -0.14, 0.49, -0.07, 0, 0, 0, 1, 0.88, 1), 0x529c45, jit));
-    g.push(colored(xform(new THREE.IcosahedronGeometry(0.13, icoDetail), -0.03, 0.54, 0.13, 0, 0, 0, 1, 0.9, 1), 0x6ab852, jit));
-  }
-  return applyContactAO(merge(g), 0.18, 0.24);
-}
-
-function tuftGeom(icoDetail: 0 | 1 | 2): THREE.BufferGeometry {
-  const g: THREE.BufferGeometry[] = [];
-  const bl: [number, number, number, number, number][] =
-    icoDetail >= 1
-      ? [
-          [0, 0.135, 0.0, 0.0, 0.0],
-          [0.032, 0.11, 0.28, 0.06, 0.015],
-          [-0.032, 0.1, -0.28, 0.14, -0.012],
-          [0.012, 0.095, 0.12, -0.26, -0.025],
-          [-0.018, 0.09, -0.15, -0.22, 0.025],
-        ]
-      : [
-          [0, 0.13, 0.0, 0.0, 0],
-          [0.03, 0.1, 0.25, 0.0, 0],
-          [-0.03, 0.09, -0.25, 0.15, 0],
-        ];
-  for (const [x, h, rz, rx, z] of bl) g.push(colored(xform(new THREE.ConeGeometry(0.017, h, 3), x, h / 2, z, rx, 0, rz), 0x5da843, 0.09));
-  return merge(g);
-}
-
-function flowerParts(petal: boolean): { stem: THREE.BufferGeometry; head: THREE.BufferGeometry } {
-  const stem = colored(xform(new THREE.CylinderGeometry(0.007, 0.009, 0.1, petal ? 6 : 4), 0, 0.05, 0), 0x4f9a44, 0);
-  if (!petal) {
-    return {
-      stem,
-      head: colored(xform(new THREE.IcosahedronGeometry(0.04, 0), 0, 0.11, 0), 0xffffff, 0.04),
-    };
-  }
-  const parts: THREE.BufferGeometry[] = [];
-  for (let i = 0; i < 5; i++) {
-    const a = (i / 5) * Math.PI * 2;
-    parts.push(
-      colored(
-        xform(new THREE.IcosahedronGeometry(0.021, 1), Math.cos(a) * 0.024, 0.108, Math.sin(a) * 0.024, 0, -a, 0.28, 1.15, 0.45, 0.85),
-        0xffffff,
-        0.03,
-      ),
-    );
-  }
-  parts.push(colored(xform(new THREE.IcosahedronGeometry(0.015, 1), 0, 0.115, 0, 0, 0, 0, 1, 0.7, 1), 0xfff0a8, 0.02));
-  return { stem, head: merge(parts) };
-}
+const groundLayer: Record<Terrain, number> = { grass: LAYER.grass, sand: LAYER.sand, forest: LAYER.forest, mountain: LAYER.rock, water: LAYER.sand };
 
 const FLOWER_COLORS = [0xff8fb1, 0xffd84d, 0xffffff, 0xc9a7ff, 0xff9f5a, 0xff6f7a];
 
@@ -190,12 +125,12 @@ class Decor {
     this.tb.push({ x, y, z, rot, s, key });
   }
 
-  finish(mats: Mats, group: THREE.Group, seed: number, petalFlowers: boolean, icoDetail: 0 | 1 | 2, castShadows: boolean): void {
-    const parts = flowerParts(petalFlowers);
+  finish(mats: Mats, group: THREE.Group, seed: number, castShadows: boolean): void {
+    const parts = model('flower0').parts;
     const n = Math.max(1, this.fb.length);
     this.heads = new THREE.InstancedMesh(parts.head, mats.lit, n);
     this.stems = new THREE.InstancedMesh(parts.stem, mats.foliage, n);
-    this.tufts = new THREE.InstancedMesh(tuftGeom(icoDetail), mats.foliage, Math.max(1, this.tb.length));
+    this.tufts = new THREE.InstancedMesh(model('tuft0').parts.tuft, mats.foliage, Math.max(1, this.tb.length));
     const col = new THREE.Color();
     this.fb.forEach((_f, i) => {
       col.set(FLOWER_COLORS[Math.floor(hash(seed, i, 99) * FLOWER_COLORS.length)]);
@@ -358,6 +293,7 @@ export function buildTerrain(state: GameState, mats: Mats, settings: GraphicsSet
     }
     skirtGeo.setAttribute('color', new THREE.BufferAttribute(arr, 3));
   }
+  topGeo.setAttribute('aLayer', new THREE.InstancedBufferAttribute(new Float32Array(list.map((c) => groundLayer[c.terrain])), 1));
   const tops = new THREE.InstancedMesh(topGeo, mats.top, n);
   const skirts = new THREE.InstancedMesh(skirtGeo, mats.skirt, n);
   for (const m of [tops, skirts]) {
@@ -419,7 +355,7 @@ export function buildTerrain(state: GameState, mats: Mats, settings: GraphicsSet
 
   // --- ponds ---
   const pondGeo = new THREE.CylinderGeometry(0.86, 0.86, 0.05, cfg.bevelTiles ? 18 : 6);
-  const rimGeos: THREE.BufferGeometry[] = [];
+  const stones: THREE.Matrix4[] = [];
   for (const c of list) {
     if (c.terrain !== 'water') continue;
     const m = new THREE.Mesh(pondGeo, mats.pond);
@@ -427,20 +363,30 @@ export function buildTerrain(state: GameState, mats: Mats, settings: GraphicsSet
     m.receiveShadow = true;
     group.add(m);
     if (cfg.bevelTiles) {
-      for (let k = 0; k < 8; k++) {
-        const a = (k / 8) * Math.PI * 2 + hash(state.seed, c.q, c.r, k) * 0.35;
+      for (let k = 0; k < 11; k++) {
+        const a = (k / 11) * Math.PI * 2 + hash(state.seed, c.q, c.r, k) * 0.3;
         const rr = 0.78 + hash(state.seed, k, c.q, c.r) * 0.08;
-        const pr = 0.055 + hash(c.q, k, c.r) * 0.04;
-        rimGeos.push(colored(xform(new THREE.IcosahedronGeometry(pr, 1), c.x + Math.cos(a) * rr, c.topY + 0.12, c.z + Math.sin(a) * rr, 0, a, 0, 1.2, 0.55, 0.9), 0xb7aa92, 0.06));
+        const s = 0.55 + hash(c.q, k, c.r) * 0.45;
+        stones.push(
+          new THREE.Matrix4().compose(
+            new THREE.Vector3(c.x + Math.cos(a) * rr, c.topY + 0.11, c.z + Math.sin(a) * rr),
+            new THREE.Quaternion().setFromEuler(new THREE.Euler(0, a * 3, 0)),
+            new THREE.Vector3(s, s, s),
+          ),
+        );
       }
     }
     ponds.push({ x: c.x, z: c.z });
   }
-  if (rimGeos.length) {
-    const rim = new THREE.Mesh(merge(rimGeos), mats.rock);
-    rim.receiveShadow = true;
-    group.add(rim);
-  }
+  const instanced = (geo: THREE.BufferGeometry, mat: THREE.Material, matrices: THREE.Matrix4[]): THREE.InstancedMesh => {
+    const im = new THREE.InstancedMesh(geo, mat, matrices.length);
+    matrices.forEach((mm, i) => im.setMatrixAt(i, mm));
+    im.receiveShadow = true;
+    im.frustumCulled = false;
+    group.add(im);
+    return im;
+  };
+  if (stones.length) instanced(model('rock0').parts.lit, materialFor('rock0', 'lit'), stones);
 
   // --- trees (forest) ---
   const pines: THREE.Matrix4[] = [];
@@ -467,67 +413,64 @@ export function buildTerrain(state: GameState, mats: Mats, settings: GraphicsSet
     }
   }
   const treeCol = new THREE.Color();
-  for (const [geo, mats_] of [
-    [pineGeom(cfg.pineLayers, cfg.pineSegs), pines],
-    [roundGeom(cfg.icoDetail, cfg.pineSegs), rounds],
+  for (const [names, spots] of [
+    [PINES, pines],
+    [BROADLEAF, rounds],
   ] as const) {
-    if (!mats_.length) {
-      geo.dispose();
-      continue;
-    }
-    const im = new THREE.InstancedMesh(geo, mats.foliage, mats_.length);
-    mats_.forEach((mm, i) => {
-      im.setMatrixAt(i, mm);
-      const t = hash(state.seed, i, mats_.length);
-      im.setColorAt(i, treeCol.setRGB(0.88 + t * 0.22, 0.9 + hash(i, 4) * 0.2, 0.86 + t * 0.2));
+    names.forEach((name, variant) => {
+      const mine = spots.filter((_, i) => i % names.length === variant);
+      if (!mine.length) return;
+      const im = instanced(model(name).parts.leaf, materialFor(name, 'leaf'), mine);
+      im.castShadow = true;
+      mine.forEach((_, i) => {
+        const t = hash(state.seed, i, mine.length, variant);
+        im.setColorAt(i, treeCol.setRGB(0.88 + t * 0.22, 0.9 + hash(i, 4) * 0.2, 0.86 + t * 0.2));
+      });
+      // soft shade on the forest floor under each tree
+      const decal = contactShadow(name);
+      if (decal) {
+        const lifted = new THREE.Matrix4().makeTranslation(0, decal.mat.userData.liftY as number, 0);
+        instanced(decal.geo, decal.mat, mine.map((mm) => lifted.clone().multiply(mm))).renderOrder = 1;
+      }
     });
-    im.castShadow = true;
-    im.receiveShadow = true;
-    im.frustumCulled = false;
-    group.add(im);
   }
 
   // --- mountains ---
-  const [mRadSeg, mHSeg] = cfg.mountainSegs;
   const pickMat = new THREE.MeshBasicMaterial({ visible: false });
   const isMtn = (q: number, r: number): boolean => byKey.get(keyOf(q, r))?.terrain === 'mountain';
+  const peak = (c: CellInfo, variant: number): THREE.Mesh => {
+    const name = MOUNTAINS[variant % MOUNTAINS.length];
+    const mesh = new THREE.Mesh(model(name).parts.lit, materialFor(name, 'lit'));
+    mesh.position.set(c.x, c.topY - 0.02, c.z);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    mesh.userData.key = c.key;
+    group.add(mesh);
+    return mesh;
+  };
+  const heightOf = (c: CellInfo, neighbours: number): number => Math.min(2.3, 1.15 + c.variety * 0.45 + neighbours * 0.25);
   for (const c of list) {
     if (c.terrain !== 'mountain') continue;
     const nb = DIRS.filter(([dq, dr]) => isMtn(c.q + dq, c.r + dr)).length;
     const seed = Math.floor(hash(state.seed, c.q, c.r, 11) * 1e6);
-    const H = Math.min(2.3, 1.15 + c.variety * 0.45 + nb * 0.25);
-    const geos: THREE.BufferGeometry[] = [];
-    const main = peakGeom(0.78, H, seed, 0.66, mRadSeg, mHSeg);
-    geos.push(xform(main, (hash(seed, 1) - 0.5) * 0.12, 0, (hash(seed, 2) - 0.5) * 0.12, 0, hash(seed, 3) * 6.28));
-    const minors = 1 + Math.floor(hash(seed, 4) * 2);
-    for (let k = 0; k < minors; k++) {
-      const a = hash(seed, 20 + k) * 6.28;
-      geos.push(
-        xform(
-          peakGeom(0.42, H * (0.45 + hash(seed, 30 + k) * 0.2), seed + k + 1, 0.66, Math.max(7, Math.round(mRadSeg * 0.7)), Math.max(3, Math.round(mHSeg * 0.65))),
-          Math.cos(a) * 0.5,
-          0,
-          Math.sin(a) * 0.5,
-          0,
-          hash(seed, 40 + k) * 6.28,
-        ),
-      );
-    }
+    const H = heightOf(c, nb);
+    const main = peak(c, seed);
+    main.rotation.y = hash(seed, 3) * 6.28;
+    main.scale.y = H / PEAK_H;
+    // a saddle between neighbouring peaks
     DIRS.forEach(([dq, dr], di) => {
       const o = byKey.get(keyOf(c.q + dq, c.r + dr));
       if (!o || o.terrain !== 'mountain' || o.key < c.key) return;
       const dx = o.x - c.x;
       const dz = o.z - c.z;
-      const oh = Math.min(2.3, 1.15 + o.variety * 0.45 + 0.25);
-      const g = peakGeom(0.56, Math.min(H, oh) * 0.72, seed + di + 50, 0.66, Math.max(7, Math.round(mRadSeg * 0.75)), Math.max(3, Math.round(mHSeg * 0.7)));
-      geos.push(xform(g, dx / 2, o.topY - c.topY, dz / 2, 0, -Math.atan2(dz, dx), 0, 1.7, 1, 1));
+      const h = Math.min(H, heightOf(o, 1)) * 0.72;
+      const ridge = peak(c, seed + di + 1);
+      ridge.position.x += dx / 2;
+      ridge.position.z += dz / 2;
+      ridge.position.y += (o.topY - c.topY) / 2;
+      ridge.rotation.y = -Math.atan2(dz, dx);
+      ridge.scale.set((0.56 / PEAK_R) * 1.55, h / PEAK_H, 0.56 / PEAK_R);
     });
-    const mesh = new THREE.Mesh(merge(geos), mats.rock);
-    mesh.position.set(c.x, c.topY, c.z);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    mesh.userData.key = c.key;
-    group.add(mesh);
     // Low-poly invisible pick collider so raycasting stays instant even with high-poly crags.
     const proxyGeo = new THREE.ConeGeometry(0.82, H, 6);
     proxyGeo.translate(0, H / 2, 0);
@@ -562,7 +505,7 @@ export function buildTerrain(state: GameState, mats: Mats, settings: GraphicsSet
       decor.addTuft(c.x + Math.cos(a) * rr, c.topY, c.z + Math.sin(a) * rr, hash(i, c.q, c.r, 8) * 6.28, 0.8 + hash(i, c.q, c.r, 9) * 0.7, c.key);
     }
   }
-  decor.finish(mats, group, state.seed, cfg.petalFlowers, cfg.icoDetail, cfg.decorShadows);
+  decor.finish(mats, group, state.seed, cfg.decorShadows);
 
   const land = buildLandField(list.filter((c) => c.terrain !== 'water'));
   // ensure instance bounds exist for raycasting
@@ -591,7 +534,8 @@ export function buildTerrain(state: GameState, mats: Mats, settings: GraphicsSet
     dispose: () => {
       group.traverse((o) => {
         const m = o as THREE.Mesh;
-        if (m.isMesh) m.geometry.dispose();
+        // model geometry is shared between islands
+        if (m.isMesh && !m.geometry.userData.shared) m.geometry.dispose();
         if ((o as THREE.InstancedMesh).isInstancedMesh) (o as THREE.InstancedMesh).dispose();
       });
       pickMat.dispose();

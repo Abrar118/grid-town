@@ -8,8 +8,6 @@ import * as THREE from 'three';
  */
 export const SURF = {
   detail: { value: 0 },
-  /** 1 on High+: sun sheen, analytic sky/ground reflection and fresnel rim (see materials.ts). */
-  look: { value: 0 },
   noise: { value: null as THREE.Data3DTexture | null },
 };
 
@@ -62,7 +60,6 @@ export function buildNoiseData(res = RES): Uint8Array {
 
 export function setSurfaceDetail(on: boolean): void {
   SURF.detail.value = on ? 1 : 0;
-  SURF.look.value = on ? 1 : 0;
   if (on && !SURF.noise.value) {
     const tex = new THREE.Data3DTexture(buildNoiseData(), RES, RES, RES);
     tex.format = THREE.RGBAFormat;
@@ -130,7 +127,7 @@ const KIND_GLSL: Record<SurfaceKind, string> = {
     }`,
 };
 
-/** Patch a Lambert shader (vertex + fragment) with the procedural detail for `kind`. */
+/** Patch a material shader (vertex + fragment) with the procedural detail for `kind`. */
 export function applySurface(s: { uniforms: Record<string, { value: unknown }>; vertexShader: string; fragmentShader: string }, kind: SurfaceKind): void {
   if (kind === 'none') return;
   s.uniforms.uGtNoise = SURF.noise as { value: unknown };
