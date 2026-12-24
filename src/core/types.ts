@@ -21,7 +21,7 @@ export type BuildingKind =
   | 'lighthouse'
   | NewKind;
 
-/** The 20 age cards (see docs/cards-draft.md). */
+/** The 20 age cards (see docs/design.md). */
 export type NewKind =
   | 'fishinghut'
   | 'well'

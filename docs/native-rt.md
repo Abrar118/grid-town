@@ -108,7 +108,7 @@ Acceleration structures:
 
 ## Anti-aliasing
 
-No MSAA (see Performance). The vertex shader jitters the projection by a 16-point Halton offset per frame and the temporal pass accumulates it, so edges converge to supersampled quality when the camera rests. Reprojection uses the unjittered matrices. Next steps: `docs/HANDOFF-gemini.md`.
+No MSAA (see Performance). The vertex shader jitters the projection by a 16-point Halton offset per frame and the temporal pass accumulates it, so edges converge to supersampled quality when the camera rests. Reprojection uses the unjittered matrices.
 
 ## Windows / RTX setup (working, 2026-12-20)
 
@@ -133,7 +133,7 @@ On the PC:
 
 ## Parity pass (protocol v2, shading, HDR post)
 
-- Wire protocol v2 as described in `docs/HANDOFF-claude.md` (UVs, `rt_tex`, 28-float instances, full/delta frames, point lights). TS tests: `tests/native-rt.test.ts`; shader validation: `cargo test` (naga → MSL for `scene.wgsl` and `post.wgsl`).
+- Wire protocol v2, described below (UVs, `rt_tex`, 28-float instances, full/delta frames, point lights). TS tests: `tests/native-rt.test.ts`; shader validation: `cargo test` (naga → MSL for `scene.wgsl` and `post.wgsl`).
 - `scene.wgsl`: hash-noise port of `surface.ts` detail + snow, linear fog, point lights (≤4 shadow rays), `water.ts` sea port with one reflection ray. Outputs linear HDR.
 - `post.wgsl`: temporal accumulation (0.9 history, 3x3 clamp, reprojection from the scene depth), 4-mip bloom, `postfx.ts` composite, exposure + Khronos Neutral.
 - 1 sun-shadow + 1 AO ray per pixel per frame (accumulated). ~42 FPS at 2x HiDPI on M5 Pro (was ~23).
@@ -164,3 +164,70 @@ Changes kept:
 - **Bloom.** UnrealBloomPass (radius 0.42) weights its 5 levels 0.66 / 0.63 / 0.6 / 0.57 / 0.54, 3.0 in total; 4 levels at gain 0.75 sum to the same. Kept the gain, set the prefilter knee to Unreal's smoothWidth 0.01.
 
 Not tried: a depth-only prepass for opaque geometry. Apple GPUs already shade only the visible opaque fragment, and the fragment cost is no longer the bottleneck. Not verified by eye: AA quality in motion and the night point-light and star look (no screenshots were allowed).
+
+## Wire protocol (`src/render/native.ts` → `src-tauri/src/rt/`)
+
+### 1. `rt_geom`
+- Bytes `0..12`: `u32[3] = [id, verts, indices]`
+- Bytes `12 .. 12 + verts * 44`: `f32[verts * 11]` laid out sequentially:
+  - `pos`: `0 .. 3*verts` (stride 12, slot 0)
+  - `nrm`: `3*verts .. 6*verts` (stride 12, slot 1)
+  - `col`: `6*verts .. 9*verts` (stride 12, slot 2)
+  - `uv`: `9*verts .. 11*verts` (stride 8, slot 3)
+- Bytes `12 + verts * 44 .. 12 + verts * 44 + indices * 4`: `u32[indices]`
+- **Note**: `BlasTriangleGeometry.first_index` must be updated from `verts * 9` to `Some(verts as u32 * 11)`.
+
+### 2. `rt_tex` & `rt_drop_tex` (register both in `src-tauri/src/main.rs`)
+- **`rt_tex`**:
+  - Bytes `0..16`: `u32[4] = [id, width, height, flags]`
+    - `flags`: bit 0 (`1`) = `wrapS == Repeat`, bit 1 (`2`) = `wrapT == Repeat`, bit 2 (`4`) = `srgb` (`Rgba8UnormSrgb` vs `Rgba8Unorm`)
+  - Bytes `16 .. 16 + width * height * 4`: RGBA8 row-major pixels.
+  - `id == 0` is reserved for a built-in 1×1 white opaque `(255, 255, 255, 255)` texture.
+- **`rt_drop_tex`**: packed `u32` texture IDs to remove.
+- Clear `TEXS`, `GEOS`, reflection slab, and delta cache inside `rt_enable(..., false)`.
+
+### 3. Per-Instance Record (`INST_F32 = 28`, `112` bytes = `7 × vec4<f32>`)
+16-byte aligned for both vertex attributes (`@location(4..10)`, slot 4) and `var<storage, read> inst_buf: array<Inst>`:
+- `[0..16)`: `mat4` (`m0..m3`, column-major)
+- `[16..20)`: `tint` `(r, g, b, alpha)` *(foliage tint and footpath `aWear` already folded in)*
+- `[20..24)`: `emis` `(er, eg, eb, snow_weight)`
+- `[24..28)`: `meta` `(geo_id, tex_id, surf_kind, flags)`
+  - `surf_kind`: `0 = none`, `1 = ground`, `2 = rock`, `3 = building`, `4 = foliage`, `5 = water`, `6 = unlit`, `7 = unlit_raw`
+  - `flags` (integer stored as `f32`):
+    - bits `0..1` (`flags & 3`): `pass` (`0 = opaque`, `1 = water`, `2 = translucent`, `3 = additive`)
+    - bit `2` (`4`): `FLAG_TLAS_SHADOW` → TLAS mask `0x01`
+    - bit `3` (`8`): `FLAG_TLAS_REFLECT` → TLAS mask `0x02`
+    - bit `4` (`16`): `FLAG_USE_VCOL` → multiply `v.col` in `vs` (`select(vec3(1.0), v.col, (flags & 16u) != 0u)`)
+
+### 4. `rt_frame`
+- **Bytes `0..16`** (`u32[4]`): `[magic, total_instances, patch_or_inst_count, light_count]`
+  - `MAGIC_FULL = 0x5254_0000`
+  - `MAGIC_DELTA = 0x5254_0001`
+- **Bytes `16..32`** (`f32[4]`): `[clear_r, clear_g, clear_b, 1.0]`
+- **Bytes `32..640`** (`608` bytes = `152` `f32`s = `38 × vec4<f32>` uniform struct `U`):
+  | Float range | Field | Notes |
+  |---|---|---|
+  | `0..16` | `vp: mat4x4<f32>` | Current view-projection (GL clip z `-w..w`) |
+  | `16..32` | `inv_vp: mat4x4<f32>` | Exact inverse of `vp` (handles `camera.setViewOffset`) |
+  | `32..48` | `prev_vp: mat4x4<f32>` | **Filled by Rust** from previous frame's `vp` |
+  | `48..52` | `sun: vec4<f32>` | `(dir.xyz, debug_flag)` — **Rust sets `.w = 1.0` if `GRIDTOWN_RT_DEBUG` set** |
+  | `52..56` | `cam: vec4<f32>` | `(cam_pos.xyz, time_sec)` |
+  | `56..60` | `prev_cam: vec4<f32>` | `(prev_cam.xyz, has_history)` — **Filled by Rust** |
+  | `60..64` | `sun_col: vec4<f32>` | `(sun.color * intensity, sun_spread)` |
+  | `64..68` | `sky: vec4<f32>` | `(hemi.color * intensity, U.snow.value)` |
+  | `68..72` | `ground: vec4<f32>` | `(hemi.groundColor * intensity, SURF.detail.value)` |
+  | `72..76` | `fog: vec4<f32>` | `(fog.rgb, exposure)` |
+  | `76..80` | `post: vec4<f32>` | `(bloom_strength, vignette, saturation, light_count)` |
+  | `80..84` | `tint_frame: vec4<f32>` | `(atmos_tint.rgb, frame_idx)` — **Rust fills `.w`** |
+  | `84..88` | `sea_deep: vec4<f32>` | `(uDeep.rgb, night)` |
+  | `88..92` | `sea_shallow: vec4<f32>` | `(uShallow.rgb, uRich)` |
+  | `92..96` | `sea_foam: vec4<f32>` | `(uFoam.rgb, uExtent=28)` |
+  | `96..100` | `screen: vec4<f32>` | `(w, h, 1/w, 1/h)` — **Filled by Rust** |
+  | `100..104` | `sea_extra: vec4<f32>` | `(uMaxD=6, fog_near=45, fog_far=125, render_scale)` |
+  | `104..152` | `ripples: array<vec4<f32>, 12>` | `(x, z, t0, 0)` monsoon rain ripples |
+- **Bytes `640 .. 640 + light_count * 32`**: `light_count` (`0..=128`) `PtLight { pos_rad: vec4<f32>, col: vec4<f32> }`.
+- **Remainder**:
+  - `MAGIC_FULL`: `total_instances * 112` bytes.
+  - `MAGIC_DELTA`: `patch_count` records of `(u32 slot_idx, [u8; 112])` (`116` bytes each).
+    - If `cpu_instances.len() != total_instances * 112`, return `Err("delta desync")` (`native.ts` catches it, resets `FrameDelta`, and sends a full frame on the next tick).
+    - If `patch_count == 0`, skip `write_buffer(&t.instances)`, `t.runs` rebuild, and `build_tlas`.

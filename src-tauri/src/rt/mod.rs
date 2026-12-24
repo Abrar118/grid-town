@@ -1,6 +1,6 @@
 //! Native ray-traced renderer (docs/native-rt.md). A wgpu surface on the window, under the
 //! transparent webview. JS streams geometry and textures once and per-frame uniforms, lights and
-//! instances (full or delta, see docs/HANDOFF-claude.md); this rasterises them.
+//! instances (full or delta, see docs/native-rt.md); this rasterises them.
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use tauri::{ipc::InvokeBody, AppHandle, Manager, WebviewWindow};
