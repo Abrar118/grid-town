@@ -44,6 +44,14 @@ npm run desktop:build  # desktop app in src-tauri/target/release/bundle/
 
 The desktop build makes a `.app` and `.dmg` on macOS, and a `.deb` and AppImage on Linux. Build each on its own OS.
 
+Android needs the SDK, NDK and a JDK (`ANDROID_HOME`, `NDK_HOME`, `JAVA_HOME`):
+
+```sh
+npm run tauri android build -- --apk --target aarch64 armv7
+```
+
+The APK is signed with the local Android debug key.
+
 ## Stack
 
 | Part | Tool |

@@ -5,6 +5,11 @@ description = "Grid Town, a cozy hex-island city-builder"
 edition = "2021"
 license = "Apache-2.0"
 
+# Android loads the app as a library; desktop links it into main.rs.
+[lib]
+name = "grid_town_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
