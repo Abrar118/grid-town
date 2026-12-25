@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { Look } from './daynight';
-import { U, type GtMatMeta } from './materials';
+import { GROUND, U, type GtMatMeta } from './materials';
+import type { SkyLight } from './sky';
 import { SURF, type SurfaceKind } from './surface';
 import { FIELD_EXTENT } from './water';
 
@@ -44,9 +45,9 @@ export async function setNative(on: boolean): Promise<boolean> {
 /** Per-instance float layout: mat4 (16), tint rgba (4), emis rgb + snow (4), meta (geo, tex, surf, flags) (4). */
 export const INST_F32 = 28;
 export const INST_BYTES = INST_F32 * 4;
-/** Frame header: 16 B meta + 16 B clear + 608 B uniform block `U` (38 vec4s). */
-export const FRAME_HEAD_BYTES = 16 + 16 + 38 * 16;
-export const UNIFORM_F32 = 38 * 4;
+/** Frame header: 16 B meta + 16 B clear + 624 B uniform block `U` (39 vec4s). */
+export const FRAME_HEAD_BYTES = 16 + 16 + 39 * 16;
+export const UNIFORM_F32 = 39 * 4;
 export const MAGIC_FULL = 0x52540000;
 export const MAGIC_DELTA = 0x52540001;
 export const MAX_LIGHTS = 128;
@@ -59,6 +60,12 @@ export const PASS_ADDITIVE = 3;
 export const FLAG_TLAS_SHADOW = 4;
 export const FLAG_TLAS_REFLECT = 8;
 export const FLAG_USE_VCOL = 16;
+export const FLAG_GROUND = 32;
+export const FLAG_NORMAL_MAP = 64;
+export const FLAG_POND = 128;
+export const FLAG_VALPHA = 256;
+/** `rt_tex` flag: a second RGBA8 image, the normal map, follows the colour one. */
+export const TEX_HAS_NORMAL = 8;
 
 const SURF_ID: Record<SurfaceKind, number> = {
   none: 0,
@@ -75,6 +82,8 @@ const WATER = new THREE.Color(0x1f78a8);
 const SHALLOW = new THREE.Color(0x4fd4c8);
 const WHITE = new THREE.Color(1, 1, 1);
 
+const hasVertexAlpha = (geo: THREE.BufferGeometry): boolean => geo.getAttribute('color')?.itemSize === 4 && !geo.getAttribute('uv');
+
 /** Packs a BufferGeometry into the `rt_geom` binary format: [id, verts, indices], pos, nrm, col, uv, indices. */
 export function packGeometry(id: number, geo: THREE.BufferGeometry): ArrayBuffer {
   const pos = geo.getAttribute('position');
@@ -84,6 +93,7 @@ export function packGeometry(id: number, geo: THREE.BufferGeometry): ArrayBuffer
   const n = pos.count;
   const idx = geo.index;
   const ni = idx ? idx.count : n;
+  const vertexAlpha = hasVertexAlpha(geo);
   const buf = new ArrayBuffer(12 + n * 44 + ni * 4);
   new Uint32Array(buf, 0, 3).set([id, n, ni]);
   const f = new Float32Array(buf, 12, n * 11);
@@ -101,7 +111,8 @@ export function packGeometry(id: number, geo: THREE.BufferGeometry): ArrayBuffer
     f[co + 1] = col ? col.getY(i) : 1;
     f[co + 2] = col ? col.getZ(i) : 1;
     const uo = n * 9 + i * 2;
-    f[uo] = uv ? uv.getX(i) : 0;
+    // without a UV set, uv.x carries the vertex alpha
+    f[uo] = vertexAlpha ? col.getW(i) : uv ? uv.getX(i) : 0;
     f[uo + 1] = uv ? uv.getY(i) : 0;
   }
   const ix = new Uint32Array(buf, 12 + n * 44, ni);
@@ -171,11 +182,16 @@ function readTexPixels(tex: THREE.Texture): { width: number; height: number; rgb
   return { width: w, height: h, rgba: new Uint8Array(data.buffer, data.byteOffset, data.byteLength) };
 }
 
+export interface PackedNormal {
+  map: THREE.Texture;
+  flipGreen: boolean;
+}
+
 /**
  * Packs a 2D map and/or alphaMap into `rt_tex` binary format: [id, w, h, flags] + RGBA8 pixels.
  * When only `alphaMap` is provided (e.g. footpaths), RGB stays white (255) and A reads alphaMap.g.
  */
-export function packTexture(id: number, map: THREE.Texture | null, alphaMap: THREE.Texture | null): ArrayBuffer | null {
+export function packTexture(id: number, map: THREE.Texture | null, alphaMap: THREE.Texture | null, normal: PackedNormal | null = null): ArrayBuffer | null {
   const srcTex = map ?? alphaMap;
   if (!srcTex) return null;
   const base = map ? readTexPixels(map) : null;
@@ -184,12 +200,20 @@ export function packTexture(id: number, map: THREE.Texture | null, alphaMap: THR
   const h = base?.height ?? alpha?.height ?? 0;
   if (w < 1 || h < 1) return null;
 
-  const buf = new ArrayBuffer(16 + w * h * 4);
+  const bump = normal ? readTexPixels(normal.map) : null;
+  const hasNormal = bump !== null && bump.width === w && bump.height === h;
+  const buf = new ArrayBuffer(16 + w * h * 4 * (hasNormal ? 2 : 1));
   const repeatS = srcTex.wrapS === THREE.RepeatWrapping ? 1 : 0;
   const repeatT = srcTex.wrapT === THREE.RepeatWrapping ? 2 : 0;
   const srgb = map && map.colorSpace === THREE.SRGBColorSpace ? 4 : 0;
-  new Uint32Array(buf, 0, 4).set([id, w, h, repeatS | repeatT | srgb]);
-  const out = new Uint8Array(buf, 16);
+  new Uint32Array(buf, 0, 4).set([id, w, h, repeatS | repeatT | srgb | (hasNormal ? TEX_HAS_NORMAL : 0)]);
+  const out = new Uint8Array(buf, 16, w * h * 4);
+  if (hasNormal) {
+    const n = new Uint8Array(buf, 16 + w * h * 4);
+    n.set(bump.rgba);
+    // normalScale.y = -1 is baked into the pixels
+    if (normal!.flipGreen) for (let o = 1; o < n.length; o += 4) n[o] = 255 - n[o];
+  }
 
   if (base && !alpha) {
     out.set(base.rgba);
@@ -438,6 +462,7 @@ export class NativeScene {
     postFx = true,
     time = 0,
     renderScale = Infinity,
+    grade = false,
   ): void {
     if (!invoke) return;
     if (this.busy) {
@@ -485,11 +510,17 @@ export class NativeScene {
 
       const geoId = this.geometry(mesh.geometry);
       let texId = 0;
+      let normalFlag = 0;
+      const ground = GROUND.color.value ? (mat.userData?.gtGround as { layer?: number } | undefined) : undefined;
       if (isWater) {
         const landTex = mat.uniforms.uLand.value as THREE.Texture | null;
         if (landTex) texId = this.texture(landTex, null);
+      } else if (ground) {
+        if (ground.layer !== undefined) texId = this.groundTexture(ground.layer);
       } else if (mat.map || mat.alphaMap) {
-        texId = this.texture(mat.map ?? null, mat.alphaMap ?? null);
+        const normal = mat.normalMap ? { map: mat.normalMap, flipGreen: mat.normalScale.y < 0 } : null;
+        texId = this.texture(mat.map ?? null, mat.alphaMap ?? null, normal);
+        if (normal) normalFlag = FLAG_NORMAL_MAP;
       }
 
       const isBasic = Boolean(mat.isMeshBasicMaterial);
@@ -501,7 +532,7 @@ export class NativeScene {
             ? SURF_UNLIT_RAW
             : SURF_UNLIT
           : gt
-            ? SURF_ID[gt.kind]
+            ? SURF_ID[gt.detail]
             : 0;
 
       const baseAlpha = isWater ? 1 : mat.transparent ? mat.opacity : 1;
@@ -509,7 +540,7 @@ export class NativeScene {
         ? PASS_WATER
         : additive
           ? PASS_ADDITIVE
-          : baseAlpha < 0.999 || Boolean(mat.alphaMap)
+          : baseAlpha < 0.999 || Boolean(mat.alphaMap) || (mat.transparent && hasVertexAlpha(mesh.geometry))
             ? PASS_TRANSLUCENT
             : PASS_OPAQUE;
 
@@ -527,7 +558,14 @@ export class NativeScene {
               ? FLAG_TLAS_REFLECT
               : 0;
       const vcolFlag = mat.vertexColors ? FLAG_USE_VCOL : 0;
-      const flags = pass | tlasFlag | vcolFlag;
+      const flags =
+        pass |
+        tlasFlag |
+        vcolFlag |
+        normalFlag |
+        (ground ? FLAG_GROUND : 0) |
+        (mat.userData?.gtPond ? FLAG_POND : 0) |
+        (hasVertexAlpha(mesh.geometry) ? FLAG_VALPHA : 0);
 
       const tint = mat.color ?? (isWater ? WATER : WHITE);
       if (!isBasic && mat.emissive) this.e.copy(mat.emissive).multiplyScalar(mat.emissiveIntensity ?? 1);
@@ -535,12 +573,12 @@ export class NativeScene {
       const snowWeight = gt ? gt.snow : 0;
       const applyFoliage = Boolean(gt?.foliage);
 
-      const key = `${pass}:${geoId}:${texId}`;
-      let run = runs.get(key);
-      if (!run) {
-        run = { pass, geo: geoId, tex: texId, data: [] };
-        runs.set(key, run);
-      }
+      const runFor = (tex: number) => {
+        const key = `${pass}:${geoId}:${tex}`;
+        let run = runs.get(key);
+        if (!run) runs.set(key, (run = { pass, geo: geoId, tex, data: [] }));
+        return run;
+      };
 
       const ptMeta = mesh.userData.pointLight as { kind: 'lantern' | 'fire'; stride?: number } | undefined;
 
@@ -565,7 +603,9 @@ export class NativeScene {
             this.c.multiply(this.k);
           }
           if (applyFoliage) this.c.multiply(U.foliage.value);
-          this.pushInst(run.data, alpha, snowWeight, geoId, texId, surfKind, flags);
+          const layerAttr = ground && ground.layer === undefined ? inst.geometry.getAttribute('aLayer') : undefined;
+          const tex = layerAttr ? this.groundTexture(layerAttr.getX(i)) : texId;
+          this.pushInst(runFor(tex).data, alpha, snowWeight, geoId, tex, surfKind, flags);
 
           if (ptMeta) {
             const we = this.m.elements;
@@ -591,7 +631,7 @@ export class NativeScene {
         this.m.copy(mesh.matrixWorld);
         this.c.copy(tint);
         if (applyFoliage) this.c.multiply(U.foliage.value);
-        this.pushInst(run.data, baseAlpha, snowWeight, geoId, texId, surfKind, flags);
+        this.pushInst(runFor(texId).data, baseAlpha, snowWeight, geoId, texId, surfKind, flags);
 
         // Extract exterior window / plaza lantern / lighthouse glow point lights.
         if (isWin && (mat.emissiveIntensity ?? 0) > 0.08) {
@@ -678,13 +718,18 @@ export class NativeScene {
     u[62] = this.c.b;
     u[63] = 0.032 + 0.035 * night; // sun/moon cone spread
 
+    // The sky image lights the WebGL materials too (scene.environment): its irradiance is PI x mean radiance.
+    const amb = scene.userData.skyLight as SkyLight | null | undefined;
+    const ambK = amb ? Math.PI * scene.environmentIntensity : 0;
     this.c.copy(hemi.color).multiplyScalar(hemi.intensity);
+    if (amb) this.c.add(this.k.copy(amb.up).multiplyScalar(ambK));
     u[64] = this.c.r;
     u[65] = this.c.g;
     u[66] = this.c.b;
     u[67] = U.snow.value;
 
     this.c.copy(hemi.groundColor).multiplyScalar(hemi.intensity);
+    if (amb) this.c.add(this.k.copy(amb.down).multiplyScalar(ambK));
     u[68] = this.c.r;
     u[69] = this.c.g;
     u[70] = this.c.b;
@@ -700,7 +745,7 @@ export class NativeScene {
     // Post-FX settings matching src/render/postfx.ts
     u[76] = postFx ? 0.16 + 0.22 * night + 0.06 * twilight : 0;
     u[77] = postFx ? 0.13 : 0;
-    u[78] = postFx ? 1.05 : 1.0;
+    u[78] = postFx ? (grade ? 1.15 : 1.05) : 1.0; // post.wgsl reads the grade from this
     u[79] = lightCount;
 
     u[80] = postFx ? 1 + 0.02 * twilight - 0.02 * night : 1;
@@ -750,6 +795,8 @@ export class NativeScene {
       u[o + 2] = rp ? rp.z : -100;
       u[o + 3] = 0;
     }
+    // Plain fog colour (Rust pre-inverts the one above) for the sea's sky reflection, and cloud shadow strength.
+    u.set([fogCol.r, fogCol.g, fogCol.b, U.clouds.value], 152);
 
     const packet = this.delta.encode(
       [bg.r, bg.g, bg.b],
@@ -911,16 +958,40 @@ export class NativeScene {
     return id;
   }
 
+  /** Id for one layer of the tiling ground textures (colour + normal). */
+  private groundTexture(layer: number): number {
+    const color = GROUND.color.value as THREE.DataArrayTexture;
+    const key = `ground|${color.uuid}|${layer}`;
+    const known = this.texIds.get(key);
+    if (known) return known;
+    const slice = (t: THREE.DataArrayTexture) => {
+      const { data, width, height } = t.image as { data: Uint8Array; width: number; height: number };
+      const size = width * height * 4;
+      const tex = new THREE.DataTexture(data.subarray(layer * size, (layer + 1) * size), width, height, THREE.RGBAFormat);
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      return tex;
+    };
+    const id = this.nextTex++;
+    const normal = GROUND.normal.value as THREE.DataArrayTexture | null;
+    const buf = packTexture(id, slice(color), null, normal ? { map: slice(normal), flipGreen: false } : null);
+    if (!buf) return 0;
+    this.texIds.set(key, id);
+    this.uploads.push(
+      invoke!('rt_tex', buf as unknown as Record<string, unknown>).catch((e) => console.warn('rt_tex', e)),
+    );
+    return id;
+  }
+
   /** Id for a (map, alphaMap) texture pair, uploading RGBA8 pixels once. */
-  private texture(map: THREE.Texture | null, alphaMap: THREE.Texture | null): number {
-    const key = `${map?.uuid ?? ''}|${alphaMap?.uuid ?? ''}`;
+  private texture(map: THREE.Texture | null, alphaMap: THREE.Texture | null, normal: PackedNormal | null = null): number {
+    const key = `${map?.uuid ?? ''}|${alphaMap?.uuid ?? ''}|${normal?.map.uuid ?? ''}`;
     const known = this.texIds.get(key);
     if (known) return known;
     const id = this.nextTex++;
-    const buf = packTexture(id, map, alphaMap);
+    const buf = packTexture(id, map, alphaMap, normal);
     if (!buf) return 0;
     this.texIds.set(key, id);
-    for (const t of [map, alphaMap]) {
+    for (const t of [map, alphaMap, normal?.map]) {
       if (t && !this.texDisposed.has(t)) {
         this.texDisposed.add(t);
         t.addEventListener('dispose', () => {

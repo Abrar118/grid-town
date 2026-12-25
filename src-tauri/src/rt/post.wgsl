@@ -95,7 +95,13 @@ fn box4(uv: vec2<f32>) -> vec3<f32> {
   let d = i.uv - 0.5;
   let vig = 1.0 - u.post.y * smoothstep(0.18, 0.78, dot(d, d) * 2.1);
   let lum = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
-  var col = max(mix(vec3<f32>(lum), c, u.post.z) * u.tint_frame.rgb * vig, vec3<f32>(0.0));
+  var col = mix(vec3<f32>(lum), c, u.post.z);
+  // High+ colour grade, as postfx.ts: gentle S-curve, warm highlights / cool shadows (saturation 1.15 marks it)
+  let g = clamp((u.post.z - 1.05) * 10.0, 0.0, 1.0);
+  col = mix(col, col * col * (3.0 - 2.0 * min(col, vec3<f32>(1.0))), 0.12 * g);
+  let split = mix(vec3<f32>(0.985, 1.0, 1.015), vec3<f32>(1.015, 1.0, 0.985), smoothstep(0.25, 1.0, lum));
+  col *= mix(vec3<f32>(1.0), split, g);
+  col = max(col * u.tint_frame.rgb * vig, vec3<f32>(0.0));
   if (u.post.x > 0.0) { col += textureSampleLevel(tb, smp, i.uv, 0.0).rgb * (u.post.x * BLOOM_GAIN); }
   return vec4<f32>(neutral(col * u.fog.w), 1.0);
 }

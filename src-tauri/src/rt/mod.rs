@@ -8,8 +8,8 @@ use tauri::{ipc::InvokeBody, AppHandle, Manager, WebviewWindow};
 /// Floats per instance: mat4 (16), tint rgba, emissive rgb + snow, meta (geo id, tex id, surface kind, flags).
 const INST_F32: usize = 28;
 const INST: usize = INST_F32 * 4;
-/// Frame uniforms: 38 vec4s. Frame header: magic, totals, light count, clear colour, then the uniforms.
-const UNIFORM: usize = 38 * 16;
+/// Frame uniforms: 39 vec4s. Frame header: magic, totals, light count, clear colour, then the uniforms.
+const UNIFORM: usize = 39 * 16;
 const HEAD: usize = 32 + UNIFORM;
 const MAX_LIGHTS: usize = 128;
 const LIGHT: usize = 32;
@@ -18,6 +18,8 @@ const MAGIC_DELTA: u32 = 0x5254_0001;
 /// Instance flag bits: low two bits are the pass (0 opaque, 1 water, 2 translucent, 3 additive).
 const FLAG_TLAS_SHADOW: u32 = 4;
 const FLAG_TLAS_REFLECT: u32 = 8;
+/// `rt_tex` flag: a normal map follows the colour image.
+const TEX_HAS_NORMAL: u32 = 8;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// The scene renders to linear HDR; post.wgsl accumulates, blooms and tone maps it into the surface.
 const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -211,6 +213,17 @@ fn gpu() -> Option<&'static Gpu> {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                // normal map (flat when the texture has none)
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let white = make_tex(&device, &queue, &tex_layout, 1, 1, 0, &[255; 4]);
@@ -219,41 +232,85 @@ fn gpu() -> Option<&'static Gpu> {
     .as_ref()
 }
 
-/// Uploads RGBA8 pixels. `flags`: bit 0 / 1 repeat in s / t (else clamp), bit 2 sRGB.
-fn make_tex(d: &wgpu::Device, q: &wgpu::Queue, layout: &wgpu::BindGroupLayout, w: u32, h: u32, flags: u32, px: &[u8]) -> wgpu::BindGroup {
-    let size = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
+/// The mipmap levels below a `w` x `h` RGBA8 image, box filtered down to 1 x 1, as (width, height, pixels).
+/// sRGB colour is averaged as light (gamma 2 is close enough for that).
+fn mip_chain(w: u32, h: u32, px: &[u8], srgb: bool) -> Vec<(u32, u32, Vec<u8>)> {
+    let mut levels: Vec<(u32, u32, Vec<u8>)> = Vec::new();
+    let (mut w, mut h) = (w as usize, h as usize);
+    while w > 1 || h > 1 {
+        let src: &[u8] = levels.last().map_or(px, |l| l.2.as_slice());
+        let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
+        let mut out = vec![0u8; nw * nh * 4];
+        for y in 0..nh {
+            for x in 0..nw {
+                let taps = [(2 * x, 2 * y), (2 * x + 1, 2 * y), (2 * x, 2 * y + 1), (2 * x + 1, 2 * y + 1)];
+                for c in 0..4 {
+                    let light = srgb && c < 3;
+                    let mut sum = 0u32;
+                    for (tx, ty) in taps {
+                        let v = src[(ty.min(h - 1) * w + tx.min(w - 1)) * 4 + c] as u32;
+                        sum += if light { v * v } else { v };
+                    }
+                    let mean = sum as f32 / 4.0;
+                    out[(y * nw + x) * 4 + c] = (if light { mean.sqrt() } else { mean }).round() as u8;
+                }
+            }
+        }
+        (w, h) = (nw, nh);
+        levels.push((w as u32, h as u32, out));
+    }
+    levels
+}
+
+/// One mipmapped RGBA8 texture.
+fn upload(d: &wgpu::Device, q: &wgpu::Queue, w: u32, h: u32, srgb: bool, px: &[u8]) -> wgpu::TextureView {
+    let mips = mip_chain(w, h, px, srgb);
     let tex = d.create_texture(&wgpu::TextureDescriptor {
         label: Some("tex"),
-        size,
-        mip_level_count: 1,
+        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        mip_level_count: 1 + mips.len() as u32,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: if flags & 4 != 0 { wgpu::TextureFormat::Rgba8UnormSrgb } else { wgpu::TextureFormat::Rgba8Unorm },
+        format: if srgb { wgpu::TextureFormat::Rgba8UnormSrgb } else { wgpu::TextureFormat::Rgba8Unorm },
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
         texture_binding_view_dimension: None,
     });
-    q.write_texture(
-        wgpu::TexelCopyTextureInfo { texture: &tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-        px,
-        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
-        size,
-    );
+    let levels = std::iter::once((w, h, px)).chain(mips.iter().map(|(w, h, p)| (*w, *h, p.as_slice())));
+    for (level, (w, h, px)) in levels.enumerate() {
+        q.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &tex, mip_level: level as u32, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            px,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+    }
+    tex.create_view(&Default::default())
+}
+
+/// Uploads RGBA8 pixels. `flags`: bit 0 / 1 repeat in s / t (else clamp), bit 2 sRGB, bit 3 a same-sized
+/// normal map follows the colour image.
+fn make_tex(d: &wgpu::Device, q: &wgpu::Queue, layout: &wgpu::BindGroupLayout, w: u32, h: u32, flags: u32, px: &[u8]) -> wgpu::BindGroup {
+    let n = (w * h * 4) as usize;
+    let view = upload(d, q, w, h, flags & 4 != 0, &px[..n]);
+    let normal = if flags & TEX_HAS_NORMAL != 0 { upload(d, q, w, h, false, &px[n..]) } else { upload(d, q, 1, 1, false, &[128, 128, 255, 255]) };
     let wrap = |bit| if flags & bit != 0 { wgpu::AddressMode::Repeat } else { wgpu::AddressMode::ClampToEdge };
     let sampler = d.create_sampler(&wgpu::SamplerDescriptor {
         address_mode_u: wrap(1),
         address_mode_v: wrap(2),
         mag_filter: wgpu::FilterMode::Linear,
         min_filter: wgpu::FilterMode::Linear,
+        mipmap_filter: wgpu::MipmapFilterMode::Linear,
+        anisotropy_clamp: 4,
         ..Default::default()
     });
-    let view = tex.create_view(&Default::default());
     d.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("tex"),
         layout,
         entries: &[
             wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
             wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) },
+            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&normal) },
         ],
     })
 }
@@ -670,7 +727,7 @@ pub fn rt_drop(request: tauri::ipc::Request<'_>) -> Result<(), String> {
     Ok(())
 }
 
-/// Stores one texture. Body: u32 id, width, height, flags (see `make_tex`), then RGBA8 rows.
+/// Stores one texture. Body: u32 id, width, height, flags (see `make_tex`), then RGBA8 rows (twice with a normal map).
 #[tauri::command]
 pub fn rt_tex(request: tauri::ipc::Request<'_>) -> Result<(), String> {
     let b = raw(&request)?;
@@ -679,7 +736,8 @@ pub fn rt_tex(request: tauri::ipc::Request<'_>) -> Result<(), String> {
         return Err("short texture".into());
     }
     let (id, w, h, flags) = (u32_at(b, 0), u32_at(b, 4), u32_at(b, 8), u32_at(b, 12));
-    if w == 0 || h == 0 || b.len() as u64 != 16 + w as u64 * h as u64 * 4 {
+    let images = if flags & TEX_HAS_NORMAL != 0 { 2 } else { 1 };
+    if w == 0 || h == 0 || b.len() as u64 != 16 + w as u64 * h as u64 * 4 * images {
         return Err("texture size mismatch".into());
     }
     let bind = make_tex(&g.device, &g.queue, &g.tex_layout, w, h, flags, &b[16..]);
@@ -707,7 +765,7 @@ fn put(un: &mut [u8], at: usize, v: &[f32]) {
 }
 
 /// One frame. Body: u32 magic, total instances, patch or instance count, light count; clear rgba;
-/// the 38-vec4 uniform block; lights (pos+radius, colour); then all instances (MAGIC_FULL) or
+/// the 39-vec4 uniform block; lights (pos+radius, colour); then all instances (MAGIC_FULL) or
 /// patches of (u32 slot, instance record) (MAGIC_DELTA).
 #[tauri::command]
 pub fn rt_frame(request: tauri::ipc::Request<'_>) -> Result<(), String> {
@@ -1081,6 +1139,19 @@ fn webview_transparent(window: &WebviewWindow, on: bool) {
 #[cfg(test)]
 mod tests {
     /// scene.wgsl must parse, validate and translate to Metal without opening a GPU.
+    #[test]
+    fn mip_chain_halves_down_to_one_pixel() {
+        // 4x1: two black, two white
+        let px = [0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255];
+        let linear = super::mip_chain(4, 1, &px, false);
+        assert_eq!(linear.len(), 2);
+        assert_eq!((linear[0].0, linear[0].1), (2, 1));
+        assert_eq!(linear[0].2, [0, 0, 0, 255, 255, 255, 255, 255]);
+        assert_eq!(linear[1].2, [128, 128, 128, 255]);
+        // sRGB pixels are averaged as light, not as stored numbers: the grey is brighter
+        assert_eq!(super::mip_chain(4, 1, &px, true)[1].2, [180, 180, 180, 255]);
+    }
+
     #[test]
     fn scene_wgsl_compiles() {
         let module = naga::front::wgsl::parse_str(include_str!("scene.wgsl")).expect("parse");

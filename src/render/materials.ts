@@ -36,11 +36,12 @@ export const CLOUD_GLSL = /* glsl */ `
 export interface GtMatMeta {
   foliage: boolean;
   snow: number;
-  kind: SurfaceKind;
+  /** Procedural surface detail to draw ('none' where textures carry it). */
+  detail: SurfaceKind;
 }
 
 function patch(m: THREE.MeshStandardMaterial, foliage: boolean, snow: number, kind: SurfaceKind, detail: SurfaceKind = kind): void {
-  m.userData.gt = { foliage, snow, kind } satisfies GtMatMeta;
+  m.userData.gt = { foliage, snow, detail } satisfies GtMatMeta;
   m.onBeforeCompile = (s) => {
     s.uniforms.uSnow = U.snow;
     s.uniforms.uFoliage = U.foliage;
@@ -145,6 +146,8 @@ export const LAYER = { grass: 0, sand: 1, forest: 2, rock: 3, soil: 4 } as const
 export function groundMaterial(o: THREE.MeshStandardMaterialParameters, foliage: boolean, snow: number, layer?: number): THREE.MeshStandardMaterial {
   const m = new THREE.MeshStandardMaterial({ roughness: ROUGHNESS.ground, metalness: 0, flatShading: true, ...o });
   patch(m, foliage, snow, 'ground', 'none');
+  // for the ray tracer: the layer is fixed, or read from the aLayer instance attribute
+  m.userData.gtGround = { layer };
   const base = m.onBeforeCompile.bind(m);
   const baseKey = m.customProgramCacheKey();
   m.onBeforeCompile = (s, r) => {
@@ -238,6 +241,7 @@ export function makeMats(): Mats {
     opacity: 0.95,
     flatShading: true,
   });
+  pond.userData.gtPond = true;
   // Ponds: pale shallows into a deep middle, slow ripples that catch the sky and sun, a thin wet edge.
   pond.onBeforeCompile = (s) => {
     s.uniforms.uGtTime = U.time;

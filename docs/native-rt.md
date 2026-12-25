@@ -231,3 +231,14 @@ Not tried: a depth-only prepass for opaque geometry. Apple GPUs already shade on
   - `MAGIC_DELTA`: `patch_count` records of `(u32 slot_idx, [u8; 112])` (`116` bytes each).
     - If `cpu_instances.len() != total_instances * 112`, return `Err("delta desync")` (`native.ts` catches it, resets `FrameDelta`, and sends a full frame on the next tick).
     - If `patch_count == 0`, skip `write_buffer(&t.instances)`, `t.runs` rebuild, and `build_tlas`.
+
+## WebGL parity for the Blender models (2026-12-26)
+
+Added to the protocol; where this differs from the sections above, this is current.
+
+- Uniform block `U` is 39 `vec4`s (header 656 bytes). Floats `152..156`: plain (not pre-inverted) fog rgb for the sea's sky reflection, and cloud shadow strength.
+- Instance flag bits: `32` ground texture projected from world space (one `rt_tex` per layer), `64` normal map, `128` pond shading, `256` `uv.x` is the vertex alpha.
+- `rt_tex` flag `8`: a same-sized normal map follows the colour image. Rust builds mipmaps on upload.
+- The sky HDR's ambient light is averaged in JS (`skyLight` in `sky.ts`) and added to the hemisphere colours.
+- The High+ colour grade is in `post.wgsl`, signalled by saturation 1.15.
+- Not ported: roughness/specular on land and buildings, contact-shadow decals (rays cover them), tilt-shift blur, wind sway on trees.

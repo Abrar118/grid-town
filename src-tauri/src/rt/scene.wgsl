@@ -3,7 +3,7 @@ enable wgpu_ray_query;
 
 // Lights follow three.js: colour x intensity, Lambert = albedo / PI. Output is linear HDR (no exposure or
 // tone map, fog applied here); post.wgsl accumulates, blooms and tone maps. Rust passes fog.rgb pre-inverted.
-// Layout is the 38 vec4s native.ts writes; Rust fills prev_vp, sun.w (debug), prev_cam, tint_frame.w, screen.
+// Layout is the 39 vec4s native.ts writes; Rust fills prev_vp, sun.w (debug), prev_cam, tint_frame.w, screen.
 struct U {
   vp: mat4x4<f32>, inv_vp: mat4x4<f32>, prev_vp: mat4x4<f32>,
   sun: vec4<f32>,         // dir.xyz, debug flag
@@ -19,6 +19,7 @@ struct U {
   screen: vec4<f32>,      // w, h, 1/w, 1/h
   sea_extra: vec4<f32>,   // max depth, fog near, fog far
   ripples: array<vec4<f32>, 12>,
+  plain_sky: vec4<f32>,   // fog rgb as displayed (for sea reflections), cloud shadow strength
 };
 struct PtLight { pos_rad: vec4<f32>, col: vec4<f32> };
 @group(0) @binding(0) var<uniform> u: U;
@@ -26,6 +27,7 @@ struct PtLight { pos_rad: vec4<f32>, col: vec4<f32> };
 @group(0) @binding(2) var<storage, read> lights: array<PtLight>; // first u.post.w entries are valid
 @group(1) @binding(0) var tex: texture_2d<f32>;
 @group(1) @binding(1) var samp: sampler;
+@group(1) @binding(2) var normal_tex: texture_2d<f32>;
 
 // One ray each per frame: post.wgsl's temporal accumulation averages them over time.
 const SHADOW_RAYS: u32 = 1u;
@@ -36,6 +38,10 @@ const MASK_SHADOW: u32 = 1u; // TLAS instance mask of shadow casters (2 = reflec
 const MASK_REFLECT: u32 = 3u; // reflection rays see casters and reflectors
 const PI: f32 = 3.14159265;
 const FLAG_USE_VCOL: u32 = 16u;
+const FLAG_GROUND: u32 = 32u;     // tiling ground texture, projected from world space
+const FLAG_NORMAL_MAP: u32 = 64u; // normal_tex follows the model's UVs
+const FLAG_POND: u32 = 128u;
+const FLAG_VALPHA: u32 = 256u;    // uv.x is the vertex alpha
 
 struct VIn {
   @location(0) pos: vec3<f32>, @location(1) nrm: vec3<f32>, @location(2) col: vec3<f32>, @location(3) uv: vec2<f32>,
@@ -226,6 +232,25 @@ fn vnoise2(p: vec2<f32>) -> f32 {
   return mix(mix(hash21(i), hash21(i + vec2<f32>(1.0, 0.0)), f.x), mix(hash21(i + vec2<f32>(0.0, 1.0)), hash21(i + vec2<f32>(1.0, 1.0)), f.x), f.y);
 }
 
+// Drifting cloud shadows, as CLOUD_GLSL in materials.ts (vnoise2 is the same noise as its gtN).
+fn cloud(xz: vec2<f32>) -> f32 {
+  let p = xz * 0.17 + u.cam.w * vec2<f32>(0.045, 0.024);
+  return smoothstep(0.46, 0.66, vnoise2(p) * 0.68 + vnoise2(p * 2.7 + 7.0) * 0.32) * u.plain_sky.w;
+}
+
+// Pale shallows into a deep middle, slow ripples that catch the sky and sun, a thin wet edge (materials.ts pond).
+fn pond(lit: vec3<f32>, emis: vec3<f32>, world: vec3<f32>, local: vec3<f32>) -> vec3<f32> {
+  let T = u.cam.w;
+  let pr = length(local.xz) / 0.86;
+  let pw = world.xz * 5.0;
+  let rip = vnoise2(pw + vec2<f32>(T * 0.45, T * 0.2)) * 0.6 + vnoise2(pw * 1.7 - vec2<f32>(T * 0.3, T * 0.5)) * 0.4;
+  var col = lit * mix(vec3<f32>(0.42, 0.62, 0.78), vec3<f32>(1.05, 1.05, 0.92), smoothstep(0.15, 1.0, pr + (rip - 0.5) * 0.35)) + emis * 0.6;
+  let line = smoothstep(0.055, 0.0, abs(rip - 0.52)) * 0.16;
+  let glint = smoothstep(0.72, 0.86, rip);
+  col += (vec3<f32>(0.8, 0.95, 1.0) * line + vec3<f32>(1.0, 0.97, 0.88) * glint * 0.55) * (1.0 - 0.6 * u.sea_deep.w);
+  return mix(col, vec3<f32>(0.9, 0.98, 0.96) * (1.0 - 0.65 * u.sea_deep.w), smoothstep(0.9, 0.97, pr + (rip - 0.5) * 0.08) * 0.55);
+}
+
 fn water(i: VOut, depth: f32) -> vec4<f32> {
   let wp = i.world;
   let T = u.cam.w;
@@ -248,6 +273,10 @@ fn water(i: VOut, depth: f32) -> vec4<f32> {
   if (rich) {
     let sand = (1.0 - smoothstep(0.0, 0.65, d)) * (1.0 - 0.7 * night);
     col = mix(col, col * vec3<f32>(1.1, 1.07, 0.92) + vec3<f32>(0.025, 0.025, 0.0), sand * 0.4);
+    // turquoise ridge in the mid shallows, then a cooler, darker deep
+    let ridge = smoothstep(0.35, 1.0, d) * (1.0 - smoothstep(1.6, 3.0, d));
+    col += shallow * ridge * 0.14 * (1.0 - 0.6 * night);
+    col = mix(col, deep * vec3<f32>(0.62, 0.8, 0.96), smoothstep(2.4, 5.6, d) * 0.55);
   }
   let swell = vnoise2(wp.xz * 0.6 + vec2<f32>(T * 0.12, T * 0.08));
   col += (swell - 0.5) * 0.05;
@@ -257,6 +286,16 @@ fn water(i: VOut, depth: f32) -> vec4<f32> {
     let caust = smoothstep(0.5, 0.9, c1 * c2 * 2.0) * (1.0 - smoothstep(0.15, 1.5, d));
     col += caust * 0.13 * (1.0 - 0.65 * night) * vec3<f32>(0.75, 0.95, 1.0);
   }
+  if (rich) {
+    // open-sea texture: fine wind ripples and the odd whitecap riding the swell
+    let wq = wp.xz * mat2x2<f32>(0.8, -0.6, 0.6, 0.8);
+    let chop = vnoise2(wq * vec2<f32>(1.1, 3.4) + vec2<f32>(T * 0.35, T * 0.5)) * 0.6 + vnoise2(wq * vec2<f32>(2.3, 6.5) - vec2<f32>(T * 0.3, -T * 0.7)) * 0.4;
+    let far = 1.0 - smoothstep(18.0, 60.0, length(wp.xz));
+    col *= 1.0 + (chop - 0.5) * 0.24 * t2 * far;
+    let crest_line = smoothstep(0.7, 0.84, chop) * smoothstep(0.52, 0.78, vnoise2(wp.xz * 0.32 + vec2<f32>(T * 0.09, T * 0.05)));
+    col = mix(col, u.sea_foam.rgb, crest_line * 0.24 * t2 * far * (1.0 - 0.5 * night));
+    col *= 1.0 - 0.42 * cloud(wp.xz);
+  }
 
   let lap = 0.5 + 0.5 * sin(T * 0.9 + d * 5.0 + swell * 2.0);
   let edge = 0.13 + 0.07 * lap;
@@ -264,6 +303,12 @@ fn water(i: VOut, depth: f32) -> vec4<f32> {
   let wash = (1.0 - smoothstep(edge, edge + 0.3, d)) * 0.3;
   var band = smoothstep(0.6, 0.96, sin(d * 6.5 - T * 1.1) * 0.5 + 0.5);
   band *= (1.0 - smoothstep(0.25, 0.85, d)) * (0.7 + 0.3 * vnoise2(wp.xz * 1.1 + T * 0.05)) * 0.32;
+  if (rich) {
+    // lacy foam edge plus a thin second wave line trailing the shore
+    let lace = vnoise2(wp.xz * 3.2 + vec2<f32>(T * 0.12, -T * 0.1));
+    foam *= 0.7 + 0.5 * lace;
+    foam += smoothstep(0.05, 0.0, abs(d - (0.38 + 0.2 * lap))) * (0.35 + 0.65 * lace) * 0.5;
+  }
   foam = clamp(foam + wash + band, 0.0, 1.0);
 
   if (rich) {
@@ -283,11 +328,11 @@ fn water(i: VOut, depth: f32) -> vec4<f32> {
     let fres = pow(1.0 - max(0.0, dot(N, V)), 3.2);
     let deepish = 0.55 + 0.45 * t2;
     let k = fres * 0.4 * deepish * (1.0 - foam);
-    var refl = mix(u.fog.rgb, deep, 0.3); // sky
+    var refl = mix(u.plain_sky.rgb, deep, 0.3); // sky
     if (k > 0.02) {
       let r = reflect(-V, N);
       if (trace(wp + vec3<f32>(0.0, 0.03, 0.0), normalize(vec3<f32>(r.x, max(r.y, 0.02), r.z)), 80.0, MASK_REFLECT)) {
-        refl = mix(u.fog.rgb * 0.3, deep, 0.4); // darker mid tone for land, trees, buildings
+        refl = mix(u.plain_sky.rgb * 0.3, deep, 0.4); // darker mid tone for land, trees, buildings
       }
     }
     col = mix(col, refl, k);
@@ -296,8 +341,18 @@ fn water(i: VOut, depth: f32) -> vec4<f32> {
     let spec = pow(nh, 36.0) * 0.22 + pow(nh, 190.0) * 0.5;
     let sc = u.sun_col.rgb / max(max(u.sun_col.r, max(u.sun_col.g, u.sun_col.b)), 0.001);
     col += sc * spec * (0.5 + 0.25 * night) * (1.0 - foam);
+    // sparse sun glints that twinkle where the facets face the light
+    let gn = vnoise2(q * 7.0 + vec2<f32>(T * 0.55, -T * 0.4)) * vnoise2(q * 11.0 - vec2<f32>(T * 0.4, T * 0.3));
+    col += sc * smoothstep(0.56, 0.72, gn) * smoothstep(0.8, 0.97, nh) * 0.25 * (1.0 - foam);
   }
   col = mix(col, u.sea_foam.rgb, foam * 0.93);
+  // Ambient occlusion by the tile walls softens the foam line, as screen-space AO does in WebGL.
+  if (d < 0.7) {
+    let r = rand2((u32(i.clip.x) * 1973u) ^ (u32(i.clip.y) * 9277u) ^ pcg(u32(u.tint_frame.w) + 1u));
+    let phi = 6.2831853 * r.x;
+    let dir = vec3<f32>(cos(phi) * sqrt(r.y), sqrt(1.0 - r.y), sin(phi) * sqrt(r.y)); // cosine-weighted, upwards
+    if (occluded(wp + vec3<f32>(0.0, 0.02, 0.0), dir, AO_RANGE)) { col *= 0.6; }
+  }
 
   let sp = wp.xz * 2.2;
   let spark = smoothstep(0.82, 0.98, vnoise2(sp + T * 0.4) * vnoise2(sp * 1.3 - T * 0.3) * 1.25);
@@ -318,14 +373,30 @@ fn water(i: VOut, depth: f32) -> vec4<f32> {
 
 @fragment fn fs(i: VOut) -> @location(0) vec4<f32> {
   // Derivatives and implicit-LOD sampling stay in uniform control flow, before any branch.
-  let t = textureSample(tex, samp, i.uv);
-  let fw = max(length(dpdx(i.world)), length(dpdy(i.world))); // pixel footprint in world units
   let kind = u32(i.info.z + 0.5);
   let flags = u32(i.info.w + 0.5);
+  let is_ground = (flags & FLAG_GROUND) != 0u;
+  let up_facing = abs(normalize(i.nrm).y) > 0.6;
+  // ground textures are projected from world space: from above on flat faces, sideways on cliffs
+  let guv = select(vec2<f32>(i.world.x + i.world.z, i.world.y), i.world.xz, up_facing) * 0.6;
+  let uv = select(i.uv, guv, is_ground);
+  let t = textureSample(tex, samp, uv);
+  let t_far = textureSample(tex, samp, uv.yx * 0.23); // a second, larger sample hides the ground tiling
+  let nm = textureSample(normal_tex, samp, uv).xyz * 2.0 - 1.0;
+  let dp1 = dpdx(i.world);
+  let dp2 = -dpdy(i.world); // screen y up, as in GLSL
+  let duv1 = dpdx(uv);
+  let duv2 = -dpdy(uv);
+  let fw = max(length(dp1), length(dp2)); // pixel footprint in world units
   let depth = 1.0 / i.clip.w; // view-space depth, as THREE's vFogDepth
   if (kind == 5u) { return water(i, depth); }
   var albedo = i.col * t.rgb;
-  let alpha = i.alpha * t.a;
+  var alpha = i.alpha * t.a;
+  if (is_ground) {
+    albedo *= 2.0 * (0.55 + 0.9 * t_far.g);
+    alpha = i.alpha;
+  }
+  if ((flags & FLAG_VALPHA) != 0u) { alpha *= i.uv.x; }
   if (kind >= 6u) { // unlit: 6 tone mapped, 7 raw
     // Raw glows are stored pre-exposure so the composite's exposure cancels out.
     return finish(select(albedo, albedo / max(u.fog.w, 0.001), kind == 7u), alpha, flags, depth);
@@ -335,15 +406,26 @@ fn water(i: VOut, depth: f32) -> vec4<f32> {
   if (dot(n, u.cam.xyz - i.world) < 0.0) { n = -n; } // double-sided faces
   let o = i.world + n * 0.01;
 
-  if (kind >= 1u && kind <= 4u) {
-    if (u.ground.w > 0.5) {
-      let d = detail(kind, select(i.world, i.local, kind == 3u), n, fw);
-      albedo *= d.k;
-      let amp = select(0.03, 0.05, kind == 2u);
-      if (kind != 3u) { n = normalize(n - amp * (d.g - n * dot(n, d.g))); }
+  if (is_ground && up_facing) { n = normalize(n + vec3<f32>(nm.x, 0.0, -nm.y) * 0.8); }
+  if ((flags & FLAG_NORMAL_MAP) != 0u) {
+    // three.js perturbNormal2Arb: a tangent frame from screen derivatives
+    let q1p = cross(dp2, n);
+    let q0p = cross(n, dp1);
+    let tg = q1p * duv1.x + q0p * duv2.x;
+    let bt = q1p * duv1.y + q0p * duv2.y;
+    let det = max(dot(tg, tg), dot(bt, bt));
+    if (det > 0.0) {
+      let k = inverseSqrt(det);
+      n = normalize(tg * (nm.x * k) + bt * (nm.y * k) + n * nm.z);
     }
-    albedo = mix(albedo, vec3<f32>(0.94, 0.97, 1.0), smoothstep(0.35, 0.7, n.y) * u.sky.w * i.snow);
   }
+  if (kind >= 1u && kind <= 4u && u.ground.w > 0.5) {
+    let d = detail(kind, select(i.world, i.local, kind == 3u), n, fw);
+    albedo *= d.k;
+    let amp = select(0.03, 0.05, kind == 2u);
+    if (kind != 3u) { n = normalize(n - amp * (d.g - n * dot(n, d.g))); }
+  }
+  albedo = mix(albedo, vec3<f32>(0.94, 0.97, 1.0), smoothstep(0.35, 0.7, n.y) * u.sky.w * i.snow);
 
   let seed = (u32(i.clip.x) * 1973u) ^ (u32(i.clip.y) * 9277u) ^ pcg(u32(u.tint_frame.w) + 1u); // new rays every frame
   let tbn = basis(n);
@@ -370,7 +452,8 @@ fn water(i: VOut, depth: f32) -> vec4<f32> {
   }
   if (u.sun.w > 0.5) { return vec4<f32>(1.0 - ao, lit, ndl * 0.3, 1.0); }
   let hemi = mix(u.ground.rgb, u.sky.rgb, 0.5 * n.y + 0.5);
-  var light = hemi * ao + u.sun_col.rgb * ndl * lit;
+  var light = hemi * ao + u.sun_col.rgb * ndl * lit * (1.0 - cloud(i.world.xz));
   if (u.post.w > 0.5) { light += point_lights(i.world, o, n, seed); }
+  if ((flags & FLAG_POND) != 0u) { return finish(pond(albedo * light / PI, i.emis, i.world, i.local), alpha, flags, depth); }
   return finish(albedo * light / PI + i.emis, alpha, flags, depth);
 }

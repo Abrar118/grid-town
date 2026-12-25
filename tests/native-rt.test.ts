@@ -198,3 +198,135 @@ describe('NativeScene frame header', () => {
     new THREE.Matrix4().identity().elements.forEach((v, i) => expect(prod[i]).toBeCloseTo(v, 3));
   });
 });
+
+// ---- parity with the WebGL look ----
+type Frame = { inst: Float32Array[]; uniforms: Float32Array; textures: ArrayBuffer[] };
+
+async function frameOf(scene: THREE.Scene, grade = false): Promise<Frame> {
+  const cam = new THREE.PerspectiveCamera(50, 1.6, 0.1, 200);
+  cam.position.set(5, 8, 12);
+  cam.lookAt(0, 0, 0);
+  const sun = new THREE.DirectionalLight(0xffffff, 1);
+  const hemi = new THREE.HemisphereLight(0x000000, 0x000000, 1);
+  calls.length = 0;
+  new N.NativeScene().frame(scene, cam, sun, hemi, 1, undefined, true, 0, Infinity, grade);
+  await vi.waitFor(() => expect(calls.some((c) => c.cmd === 'rt_frame')).toBe(true));
+  const buf = calls.find((c) => c.cmd === 'rt_frame')!.args;
+  const [, total, , lights] = new Uint32Array(buf, 0, 4);
+  const at = N.FRAME_HEAD_BYTES + lights * 32;
+  return {
+    inst: Array.from({ length: total }, (_, i) => new Float32Array(buf, at + i * N.INST_BYTES, N.INST_F32)),
+    uniforms: new Float32Array(buf, 32, N.UNIFORM_F32),
+    textures: calls.filter((c) => c.cmd === 'rt_tex').map((c) => c.args),
+  };
+}
+const texOf = (inst: Float32Array) => inst[25];
+const surfOf = (inst: Float32Array) => inst[26];
+const flagsOf = (inst: Float32Array) => inst[27];
+const solid = (rgba: number[]) => {
+  const t = new THREE.DataTexture(new Uint8Array(rgba), 1, 1, THREE.RGBAFormat);
+  t.flipY = false;
+  return t;
+};
+
+describe('sky light', () => {
+  it('averages the sky above and below, weighted by angle', async () => {
+    const { hemisphereRadiance } = await import('../src/render/sky');
+    // 8 x 8 equirectangular, top half 2.0 (above the horizon), bottom half black
+    const data = new Float32Array(8 * 8 * 4);
+    for (let y = 0; y < 4; y++) for (let x = 0; x < 8; x++) data.set([2, 1, 0.5, 1], (y * 8 + x) * 4);
+    const { up, down } = hemisphereRadiance(data, 8, 8);
+    expect(up.r).toBeCloseTo(2, 1);
+    expect(up.g).toBeCloseTo(1, 1);
+    expect(down.r).toBeCloseTo(0, 5);
+  });
+
+  it('adds the sky image to the ambient light the ray tracer gets', async () => {
+    const scene = new THREE.Scene();
+    scene.userData.skyLight = { up: new THREE.Color(1, 0.5, 0.25), down: new THREE.Color(0.1, 0.1, 0.1) };
+    scene.environmentIntensity = 0.5;
+    const { uniforms } = await frameOf(scene);
+    expect(uniforms[64]).toBeCloseTo(Math.PI * 0.5, 4);
+    expect(uniforms[65]).toBeCloseTo(Math.PI * 0.25, 4);
+    expect(uniforms[68]).toBeCloseTo(Math.PI * 0.05, 4);
+  });
+});
+
+describe('textured surfaces', () => {
+  it('sends each ground layer as its own texture and picks it per tile', async () => {
+    const M = await import('../src/render/materials');
+    const layers = new THREE.DataArrayTexture(new Uint8Array([10, 10, 10, 255, 20, 20, 20, 255]), 1, 1, 2);
+    M.GROUND.color.value = layers;
+    M.GROUND.normal.value = new THREE.DataArrayTexture(new Uint8Array([128, 128, 255, 255, 128, 200, 255, 255]), 1, 1, 2);
+    const geo = quad();
+    geo.setAttribute('aLayer', new THREE.InstancedBufferAttribute(new Float32Array([1, 0]), 1));
+    const tiles = new THREE.InstancedMesh(geo, M.groundMaterial({}, false, 0.9), 2);
+    tiles.setMatrixAt(0, new THREE.Matrix4());
+    tiles.setMatrixAt(1, new THREE.Matrix4());
+    const scene = new THREE.Scene();
+    scene.add(tiles);
+    const { inst, textures } = await frameOf(scene);
+    M.GROUND.color.value = M.GROUND.normal.value = null;
+
+    expect(textures).toHaveLength(2);
+    const byId = new Map(textures.map((b) => [new Uint32Array(b, 0, 1)[0], b]));
+    const reds = inst.map((i) => new Uint8Array(byId.get(texOf(i))!, 16)[0]).sort();
+    expect(reds).toEqual([10, 20]);
+    for (const i of inst) {
+      expect(flagsOf(i) & N.FLAG_GROUND).toBeTruthy();
+      expect(surfOf(i)).toBe(0); // the texture replaces the procedural ground detail
+    }
+  });
+
+  it('sends a model normal map with its green channel flipped to match normalScale', async () => {
+    const M = await import('../src/render/materials');
+    const mat = M.modelMaterial({ map: solid([200, 100, 50, 255]), normalMap: solid([128, 30, 255, 255]), roughnessMap: solid([255, 255, 255, 255]) }, false);
+    const scene = new THREE.Scene();
+    scene.add(new THREE.Mesh(quad(), mat));
+    const { inst, textures } = await frameOf(scene);
+    expect(flagsOf(inst[0]) & N.FLAG_NORMAL_MAP).toBeTruthy();
+    expect(surfOf(inst[0])).toBe(0); // no procedural brick pattern over baked textures
+    expect(new Uint32Array(textures[0], 0, 4)[3] & N.TEX_HAS_NORMAL).toBeTruthy();
+    expect(Array.from(new Uint8Array(textures[0], 16))).toEqual([200, 100, 50, 255, 128, 225, 255, 255]);
+  });
+
+  it('marks pond water so it gets its ripple shading', async () => {
+    const M = await import('../src/render/materials');
+    const scene = new THREE.Scene();
+    scene.add(new THREE.Mesh(quad(), M.makeMats().pond));
+    const { inst } = await frameOf(scene);
+    expect(flagsOf(inst[0]) & N.FLAG_POND).toBeTruthy();
+  });
+
+  it('keeps per-vertex alpha, so boat wakes fade out', async () => {
+    const g = quad();
+    g.deleteAttribute('uv');
+    g.setAttribute('color', new THREE.Float32BufferAttribute([1, 1, 1, 0.5, 1, 1, 1, 0.25, 1, 1, 1, 0, 1, 1, 1, 0], 4));
+    const uv = new Float32Array(N.packGeometry(1, g), 12 + 36 * 4, 8);
+    expect([uv[0], uv[2], uv[4]]).toEqual([0.5, 0.25, 0]);
+    const scene = new THREE.Scene();
+    scene.add(new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true })));
+    const { inst } = await frameOf(scene);
+    expect(flagsOf(inst[0]) & N.FLAG_VALPHA).toBeTruthy();
+    expect(flagsOf(inst[0]) & 3).toBe(N.PASS_TRANSLUCENT);
+  });
+
+  it('sends cloud shadow strength and the plain sky colour for the sea', async () => {
+    const M = await import('../src/render/materials');
+    M.U.clouds.value = 0.4;
+    const scene = new THREE.Scene();
+    scene.fog = new THREE.Fog(new THREE.Color(0.2, 0.3, 0.4), 45, 125);
+    const { uniforms } = await frameOf(scene);
+    M.U.clouds.value = 0;
+    expect(uniforms[152]).toBeCloseTo(0.2, 5);
+    expect(uniforms[154]).toBeCloseTo(0.4, 5);
+    expect(uniforms[155]).toBeCloseTo(0.4, 5);
+  });
+});
+
+describe('colour grade', () => {
+  it('raises saturation when the High-tier grade is on', async () => {
+    expect((await frameOf(new THREE.Scene())).uniforms[78]).toBeCloseTo(1.05, 5);
+    expect((await frameOf(new THREE.Scene(), true)).uniforms[78]).toBeCloseTo(1.15, 5);
+  });
+});

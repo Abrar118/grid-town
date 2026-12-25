@@ -16,7 +16,7 @@ import { DEFAULT_GRAPHICS, detailConfig, normalizeGraphics, type DetailConfig, t
 import { SIZE, SQRT3, clamp, easeOutBack, easeOutCubic, hash, hexToWorld, keyOf, smoothstep } from './hex';
 import { LAYER, groundMaterial, makeMats, U, type Mats } from './materials';
 import { PostFx } from './postfx';
-import { envIntensity, skyEnvironment } from './sky';
+import { envIntensity, skyEnvironment, skyLight } from './sky';
 import { setSurfaceDetail } from './surface';
 import { SeaLife } from './sealife';
 import { SEASONS, cloneParams, mixParams, type SeasonParams } from './seasons';
@@ -256,6 +256,7 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     this.scene.fog = this.fogObj;
     this.scene.background = new THREE.Color(0xcfeaf2);
     this.scene.environment = skyEnvironment(this.renderer);
+    this.scene.userData.skyLight = skyLight();
 
     // lights
     this.hemi = new THREE.HemisphereLight(0xcde8ff, 0xb5d89a, 1.5);
@@ -1756,7 +1757,7 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     this.controls.update();
     this.update(dt);
     if (this.native) {
-      this.native.frame(this.scene, this.camera, this.sun, this.hemi, this.renderer.toneMappingExposure, this.look, this.graphics.postFx, this.time, this.graphics.renderScale);
+      this.native.frame(this.scene, this.camera, this.sun, this.hemi, this.renderer.toneMappingExposure, this.look, this.graphics.postFx, this.time, this.graphics.renderScale, detailConfig(this.graphics).grade);
     } else {
       this.postFx.updateCamera(this.camera);
       this.renderer.render(this.scene, this.camera);
