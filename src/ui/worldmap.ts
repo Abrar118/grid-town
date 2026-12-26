@@ -5,8 +5,7 @@ import type { Hex } from '../core/types';
 import type { ArcadeProgress } from '../storage';
 import { el, esc, setText } from './dom';
 import { AGE_ICONS, STAT_ICONS, UTIL_ICONS, spriteImg } from './frame/icons';
-import chestClosed from './frame/chest-closed.webp';
-import chestOpen from './frame/chest-open.webp';
+import { CHEST_CLOSED_SVG, CHEST_OPEN_SVG } from './campaign/sprites';
 import { CHESTS, MAX_STARS, chapterAll, chapterMax, chapterStars, chestState, levelOpen, ownedRelics, totalStars } from './journey';
 import { ageName } from './modes-logic';
 import { relicIcon } from './relic-icons';
@@ -22,9 +21,9 @@ export interface MapHandlers {
 
 const svg = (body: string, box = '0 0 24 24'): string => `<svg viewBox="${box}" aria-hidden="true" focusable="false">${body}</svg>`;
 const LOCK = svg('<path d="M7.5 11V8a4.5 4.5 0 0 1 9 0v3" fill="none" stroke="currentColor" stroke-width="2.4"/><rect x="5" y="10.5" width="14" height="10.5" rx="2.5" fill="currentColor"/>');
-const CROWN = svg('<path d="M3 17L2 6l6 4.5L12 3l4 7.5L22 6l-1 11z" fill="#f6d77a" stroke="#7a5210" stroke-width="1.4" stroke-linejoin="round"/>', '0 0 24 20');
-const CHEST = `<img class="gt-pin-chest-img" src="${chestClosed}" width="32" height="32" alt="" draggable="false" aria-hidden="true">`;
-const CHEST_OPEN = `<img class="gt-pin-chest-img" src="${chestOpen}" width="32" height="32" alt="" draggable="false" aria-hidden="true">`;
+const CROWN = svg('<path d="M3 17L2 6l6 4.5L12 3l4 7.5L22 6l-1 11z" fill="#FFD426" stroke="#162E4E" stroke-width="1.8" stroke-linejoin="round"/>', '0 0 24 20');
+const CHEST = `<img class="gt-pin-chest-img" src="${CHEST_CLOSED_SVG}" width="32" height="32" alt="" draggable="false" aria-hidden="true">`;
+const CHEST_OPEN = `<img class="gt-pin-chest-img" src="${CHEST_OPEN_SVG}" width="32" height="32" alt="" draggable="false" aria-hidden="true">`;
 
 export const chapterLocked = (p: ArcadeProgress, chapter: number): boolean => {
   const first = chapterAll(chapter)[0];

@@ -50,7 +50,7 @@ export class Hand {
     this.node.addEventListener('pointerleave', () => onHover(null));
     this.node.addEventListener('focusout', () => onHover(null));
 
-    // Long press reveals the parchment rules tag on touch screens without blocking tap-to-pick.
+    // Long press reveals the rules tag on touch screens without blocking tap-to-pick.
     this.node.addEventListener('pointerdown', (e) => {
       if (e.pointerType !== 'touch') return;
       const card = (e.target as HTMLElement | null)?.closest<HTMLElement>('.gt-card');

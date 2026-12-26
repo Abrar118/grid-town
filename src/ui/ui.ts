@@ -1,10 +1,5 @@
 import './frame.css';
 import './styles.css';
-import '@fontsource/alegreya/400.css';
-import '@fontsource/alegreya/500-italic.css';
-import '@fontsource/alegreya/600.css';
-import '@fontsource/alegreya/700.css';
-import '@fontsource/alegreya/800.css';
 import '@fontsource/nunito/400.css';
 import '@fontsource/nunito/600.css';
 import '@fontsource/nunito/700.css';

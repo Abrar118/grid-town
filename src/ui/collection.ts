@@ -6,7 +6,7 @@ import { el, esc, fitToScreen } from './dom';
 
 const LOCK = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>`;
 
-/** Shared frame: a parchment dialog with a head (label, banner, close), a body slot and a Done foot. */
+/** Shared frame: a dialog with a head (label, banner, close), a body slot and a Done foot. */
 abstract class Page {
   protected layer = el('div', 'gt-layer gt-settings-layer');
   protected card = el('div', 'gt-settings gt-help gt-paper');

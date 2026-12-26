@@ -1,4 +1,4 @@
-/* Title screen: carved ship's sign with inlaid brass hex-island emblem and 9-slice brass plates. */
+/* Title screen — Toybox direction: solid offset logo and navy-outlined block buttons. Zero gradients or blur. */
 
 .gt-root .gt-title-layer {
   display: block;
@@ -20,112 +20,57 @@
   padding:
     calc(env(safe-area-inset-top, 0px) + 28px)
     24px
-    calc(env(safe-area-inset-bottom, 0px) + 28px)
-    calc(env(safe-area-inset-left, 0px) + clamp(24px, 4.5vw, 68px));
-}
-
-/* Soft edge wash only behind the left board so the world stays bright! */
-.gtl::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  background: radial-gradient(ellipse 46% 78% at 18% 50%, rgba(18, 12, 6, 0.36) 0%, transparent 100%);
-  pointer-events: none;
+    calc(env(safe-area-inset-bottom, 0px) + 32px)
+    calc(env(safe-area-inset-left, 0px) + clamp(28px, 5vw, 72px));
 }
 
 .gtl-col {
   display: flex;
   flex-direction: column;
   align-items: center;
-  width: clamp(330px, 34vw, 476px);
+  gap: 28px;
+  width: clamp(320px, 31vw, 410px);
   max-width: 100%;
 }
 
-/* ---------- Carved Ship's Sign with Hex-Island Emblem ---------- */
-.gtl-sign {
-  position: relative;
+/* ---------- Solid Offset Toybox Logo ---------- */
+.gtl-logo {
   margin: 0;
-  width: 100%;
-  min-height: clamp(114px, 14vh, 140px);
-  padding: 16px 26px 14px;
-  background: url('./frame/wood-sign.webp') center / 100% 100% no-repeat;
   display: flex;
+  flex-direction: column;
   align-items: center;
-  justify-content: center;
-  gap: 14px;
-  filter: drop-shadow(0 10px 18px rgba(8, 5, 2, 0.72));
-  z-index: 4;
+  gap: 8px;
 }
 
 .gtl-emblem {
-  flex: none;
-  width: clamp(54px, 5vw, 72px);
-  height: auto;
-  filter: drop-shadow(0 3px 4px rgba(0, 0, 0, 0.85));
+  width: 74px;
+  height: 74px;
+  display: block;
 }
 
-.gtl-title-wrap {
+.gtl-words {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  min-width: 0;
-}
-
-/* Thick carved inlaid brass letters with crisp stacked depth */
-.gtl-title {
-  position: relative;
+  align-items: center;
   font-family: var(--font-display);
-  font-size: clamp(34px, 3.6vw, 50px);
-  font-weight: 900;
-  line-height: 0.98;
-  letter-spacing: 0.03em;
-  color: #f2cf7a;
-  text-shadow:
-    0 1px 0 #c9973e,
-    0 2px 0 #8a5f1c,
-    0 3px 0 #5a3a10,
-    0 4px 0 #331e08,
-    0 6px 10px rgba(0, 0, 0, 0.88),
-    0 -1px 0 rgba(255, 248, 214, 0.65);
-}
-
-.gtl-subline {
-  font-family: var(--font-ui);
-  font-size: 13px;
+  font-size: clamp(54px, 5vw, 68px);
   font-weight: 700;
-  letter-spacing: 0.03em;
-  color: #eedbb2;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.95);
-  margin-top: 5px;
+  line-height: 0.9;
+  letter-spacing: -0.5px;
+  text-align: center;
+  color: var(--tb-white);
+  -webkit-text-stroke: 8px var(--tb-ink);
+  paint-order: stroke fill;
+  text-shadow: 0 7px 0 var(--tb-ink);
 }
 
-/* ---------- Hanging Brass Chains ---------- */
-.gtl-chains {
-  width: 54%;
-  height: 24px;
-  display: flex;
-  justify-content: space-between;
-  margin-top: -6px;
-  margin-bottom: -16px;
-  z-index: 3;
+.gtl-town-word {
+  color: var(--tb-yellow);
 }
 
-.gtl-chains span {
-  width: 10px;
-  height: 24px;
-  border: 3px solid #b5893e;
-  box-shadow: 0 2px 3px rgba(0, 0, 0, 0.8), inset 0 1px 0 rgba(255, 232, 174, 0.55);
-}
-
-/* ---------- Hanging Walnut Plate Board ---------- */
+/* ---------- Menu Grid & Block Buttons ---------- */
 .gtl-board {
-  position: relative;
-  width: 86%;
-  background: url('./frame/hanging-board.webp') center / 100% 100% no-repeat;
-  padding: clamp(34px, 4.8vh, 52px) clamp(18px, 2vw, 28px) clamp(26px, 3.8vh, 38px);
-  filter: drop-shadow(0 12px 20px rgba(8, 5, 2, 0.72));
-  z-index: 2;
+  width: 100%;
 }
 
 .gtl-menus {
@@ -134,9 +79,9 @@
 
 .gtl-menu {
   grid-area: 1 / 1;
-  display: flex;
-  flex-direction: column;
-  gap: clamp(8px, 1.3vh, 12px);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 14px 10px;
   visibility: hidden;
 }
 
@@ -147,18 +92,56 @@
 .gt-root .gtl-item {
   position: relative;
   width: 100%;
-  height: clamp(46px, 6.2vh, 56px);
-  padding: 0 14px;
+  min-width: 0;
+  height: 54px;
+  padding: 0 10px;
+  border: 3px solid var(--tb-ink);
+  border-radius: 16px;
+  display: inline-flex;
+  align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: 6px;
+  font-family: var(--font-display);
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--tb-ink);
+  background: var(--tb-white);
+  box-shadow: 0 5px 0 var(--tb-white-edge), 0 8px 0 var(--tb-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  cursor: pointer;
+  transition: transform 0.08s ease, box-shadow 0.08s ease, background-color 0.08s ease;
 }
 
+.gt-root .gtl-item.hero,
 .gt-root .gtl-item.primary {
-  height: clamp(50px, 6.8vh, 60px);
+  grid-column: 1 / -1;
+  height: 62px;
+  background: var(--tb-yellow);
+  font-size: 24px;
+  box-shadow: 0 5px 0 var(--tb-yellow-edge), 0 8px 0 var(--tb-ink);
+}
+
+.gt-root .gtl-item.green {
+  background: var(--tb-green);
+  box-shadow: 0 5px 0 var(--tb-green-edge), 0 8px 0 var(--tb-ink);
+}
+
+.gt-root .gtl-item.sky {
+  height: 48px;
+  background: var(--tb-sky);
+  font-size: 16px;
+  box-shadow: 0 5px 0 var(--tb-sky-edge), 0 8px 0 var(--tb-ink);
+}
+
+.gt-root .gtl-item[data-back] {
+  grid-column: 1 / -1;
 }
 
 .gt-root .gtl-item.armed {
-  filter: sepia(0.35) hue-rotate(-28deg) saturate(1.7);
+  background: #C42B22;
+  color: var(--tb-white);
+  box-shadow: 0 5px 0 var(--tb-red-edge), 0 8px 0 var(--tb-ink);
 }
 
 .gt-root .gtl-item:hover {
@@ -166,47 +149,61 @@
 }
 
 .gt-root .gtl-item:active {
-  transform: translateY(1px);
+  transform: translateY(4px);
+  box-shadow: 0 1px 0 var(--tb-ink);
+}
+
+.gt-root .gtl-item:focus-visible {
+  outline: 3px solid var(--fr-focus);
+  outline-offset: 3px;
+}
+
+.gtl-ico {
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  display: block;
+}
+
+.gtl-item.hero .gtl-ico,
+.gtl-item.primary .gtl-ico {
+  width: 26px;
+  height: 26px;
 }
 
 .gtl-name {
-  font-family: var(--font-display);
-  font-size: clamp(19px, 2.2vh, 22px);
-  font-weight: 800;
-  color: #1a0f06;
-  letter-spacing: 0.02em;
-  text-shadow: 0 1px 0 rgba(255, 242, 200, 0.75);
-  white-space: nowrap;
-}
-
-.gtl-item.primary .gtl-name {
-  font-size: clamp(20px, 2.4vh, 24px);
+  line-height: 1;
 }
 
 .gtl-badge {
-  position: absolute;
-  right: 12px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--tb-ink);
+  color: var(--tb-white);
   font-family: var(--font-ui);
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 800;
-  color: #241406;
   font-variant-numeric: tabular-nums;
 }
 
-/* ---------- Small Brass Version Plate ---------- */
+/* ---------- Version & Best Score Pill ---------- */
 .gt-root .gtl-foot {
   position: absolute;
   right: calc(env(safe-area-inset-right, 0px) + 18px);
-  bottom: calc(env(safe-area-inset-bottom, 0px) + 14px);
-  min-height: 30px;
-  padding: 0 10px;
-  border-width: 7px 10px;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 16px);
+  min-height: 32px;
+  padding: 0 12px;
+  border: 2.5px solid var(--tb-ink);
+  border-radius: 999px;
+  background: var(--tb-white);
+  box-shadow: 0 3px 0 var(--tb-white-edge), 0 5px 0 var(--tb-ink);
   display: flex;
+  align-items: center;
   gap: 12px;
   font-family: var(--font-ui);
   font-size: 13px;
   font-weight: 800;
-  color: #1a0f06;
+  color: var(--tb-ink);
   cursor: default;
   pointer-events: auto;
 }
@@ -216,19 +213,19 @@
   margin-left: 2px;
 }
 
-/* ---------- Motion ---------- */
+/* ---------- Enter Motion ---------- */
 .gtl-enter .gtl-col {
-  animation: gtl-drop 0.45s ease-out backwards;
+  animation: gtl-drop 0.35s ease-out backwards;
 }
 
 .gtl-return .gtl {
-  animation: gt-fade 0.25s ease;
+  animation: gt-fade 0.2s ease;
 }
 
 @keyframes gtl-drop {
   from {
     opacity: 0;
-    transform: translateY(-18px);
+    transform: translateY(-16px);
   }
   to {
     opacity: 1;
@@ -236,86 +233,120 @@
   }
 }
 
-/* ---------- Upright Phones / Narrow Windows ---------- */
+/* ---------- Upright Phones / Narrow Windows (390x844 matches mock-up!) ---------- */
 @media (max-width: 760px) and (orientation: portrait), (max-aspect-ratio: 4/5) {
   .gtl {
-    justify-content: center;
+    flex-direction: column;
+    justify-content: space-between;
     align-items: center;
     padding:
-      calc(env(safe-area-inset-top, 0px) + 20px)
-      14px
-      calc(env(safe-area-inset-bottom, 0px) + 52px);
-  }
-
-  .gtl::before {
-    background: radial-gradient(ellipse 80% 70% at 50% 50%, rgba(16, 10, 5, 0.38) 0%, transparent 100%);
+      calc(env(safe-area-inset-top, 0px) + 46px)
+      18px
+      calc(env(safe-area-inset-bottom, 0px) + 42px);
   }
 
   .gtl-col {
-    width: min(360px, 100%);
+    flex: 1;
+    width: 100%;
+    max-width: 380px;
+    justify-content: space-between;
+    gap: 16px;
   }
 
-  .gtl-sign {
-    padding: 12px 16px;
-    gap: 10px;
+  .gtl-logo {
+    margin-top: 20px;
+  }
+
+  .gtl-words {
+    font-size: 60px;
   }
 
   .gtl-board {
-    width: 92%;
-    padding: 36px 18px 26px;
+    margin-bottom: 10px;
   }
 
   .gt-root .gtl-item {
+    height: 54px;
+    padding: 0 8px;
+    font-size: 16.5px;
+    gap: 5px;
+  }
+
+  .gt-root .gtl-item.hero,
+  .gt-root .gtl-item.primary {
+    height: 62px;
+    font-size: 24px;
+    gap: 8px;
+  }
+
+  .gt-root .gtl-item.sky {
     height: 48px;
+    font-size: 15.5px;
+  }
+
+  .gtl-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .gt-root .gtl-foot {
-    right: 50%;
-    transform: translateX(50%);
-    bottom: calc(env(safe-area-inset-bottom, 0px) + 10px);
+    position: static;
+    transform: none;
+    margin-top: 10px;
     font-size: 12px;
+    min-height: 28px;
   }
 }
 
-/* ---------- Landscape Phones ---------- */
+/* ---------- Landscape Phones (844x390) ---------- */
 @media (orientation: landscape) and (max-height: 600px) {
   .gtl {
-    justify-content: center;
+    justify-content: flex-start;
     padding:
-      calc(env(safe-area-inset-top, 0px) + 10px)
+      calc(env(safe-area-inset-top, 0px) + 12px)
       20px
-      calc(env(safe-area-inset-bottom, 0px) + 10px);
+      calc(env(safe-area-inset-bottom, 0px) + 12px)
+      calc(env(safe-area-inset-left, 0px) + 24px);
   }
 
   .gtl-col {
-    width: min(380px, 52vw);
+    width: min(360px, 46vw);
+    gap: 12px;
   }
 
-  .gtl-sign {
-    min-height: 82px;
-    padding: 8px 14px;
+  .gtl-logo {
+    flex-direction: row;
+    gap: 10px;
   }
 
-  .gtl-board {
-    width: 96%;
-    padding: 18px 14px 16px;
+  .gtl-emblem {
+    width: 48px;
+    height: 48px;
+  }
+
+  .gtl-words {
+    flex-direction: row;
+    gap: 8px;
+    font-size: 38px;
+    -webkit-text-stroke: 6px var(--tb-ink);
+    text-shadow: 0 5px 0 var(--tb-ink);
   }
 
   .gtl-menu {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 6px;
+    gap: 8px;
   }
 
   .gt-root .gtl-item,
-  .gt-root .gtl-item.primary {
+  .gt-root .gtl-item.sky {
     height: 44px;
-    padding: 0 8px;
+    font-size: 15px;
+    border-radius: 13px;
   }
 
-  .gtl-name,
-  .gtl-item.primary .gtl-name {
-    font-size: 16px;
+  .gt-root .gtl-item.hero,
+  .gt-root .gtl-item.primary {
+    height: 48px;
+    font-size: 19px;
   }
 }
 

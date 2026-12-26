@@ -1,7 +1,7 @@
 {
   "name": "grid-town",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.3.0",
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {
@@ -15,7 +15,6 @@
     "desktop:build": "tauri build"
   },
   "dependencies": {
-    "@fontsource/alegreya": "^5.3.1",
     "@fontsource/nunito": "^5.3.1",
     "three": "^0.187.0"
   },

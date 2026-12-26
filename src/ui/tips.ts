@@ -1,5 +1,5 @@
 import { ICON, el } from './dom';
-import { tutorialById, tutorialPhoto } from './tutorials';
+import { tutorialById, tutorialPhoto, tutorialText } from './tutorials';
 
 const KEY = 'grid-town:tips';
 
@@ -73,7 +73,7 @@ export class Tips {
     x.addEventListener('click', () => this.close());
     const body = el('div', 'gt-hint-text');
     const isPhone = window.matchMedia('(max-width: 760px), (max-height: 480px)').matches;
-    const raw = isPhone ? (t.phoneText ?? t.text.replace(/\s*\([A-Z0-9\u2013-]+\)/g, '').replace(/\bHover\b/g, 'Tap').replace(/\bhover\b/g, 'tap').replace(/\bClick\b/g, 'Tap').replace(/\bclick\b/g, 'tap')) : t.text;
+    const raw = tutorialText(t);
     const link = el('button', 'gt-hint-link', isPhone ? 'More in Help' : 'More in Help (H)');
     link.type = 'button';
     link.addEventListener('click', () => this.onMore(t.id));

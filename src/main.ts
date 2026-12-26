@@ -1,3 +1,5 @@
+import { installCardDrag } from './ui/card-drag';
+import { installHoldTips } from './ui/hold-tip';
 import { NativeScene, probeNative, savedNative, setNative } from './render/native';
 import {
   CHAPTERS,
@@ -188,6 +190,73 @@ let inspect: Hex | null = null;
 /** Cached hover target so moving within the same hex only repositions the tooltip. */
 let hoverCache: { state: GameState; selected: number | null; freeKind: BuildingKind | null; hexKey: string } | null = null;
 
+/** A tap or click on a hex, or a card dropped there. */
+function mapClick(hex: Hex): void {
+  if (campaign.active) return campaign.onClick(hex);
+  if (world) {
+    const node = nodeAt(world, hex);
+    if (node) ui.pickMapNode(node);
+    return;
+  }
+  if (!inRun || state.phase !== 'placing') return;
+  if (islandAim) return islandClick(hex);
+  if (bridgeAim) return bridgeClick(hex);
+  if (wayAim) return void wayClick(hex);
+  if (maglevAim) return maglevClick(hex);
+  if (removeLinkAim) return removeLinkClick(hex);
+  if (power) return powerClick(hex);
+  const mode = gameMode(state);
+  const cell = state.cells[key(hex)];
+  const hasPick = mode === 'free' ? freeKind !== null : selected !== null;
+  // Clicking wild land with no card selected buys it.
+  if (cell?.locked && !hasPick) {
+    if (canBuy(state, hex)) return mode === 'free' ? apply(buyLand(state, hex)) : act(buyLand(state, hex));
+    sfx.invalid();
+    ui.toast(landCost(state) > state.coins ? `Need ${landCost(state)} coins` : 'Buy land next to your town', 'bad');
+    return;
+  }
+  // Clicking a burning cell with no card selected puts it out (no turn used).
+  if (cell?.burning !== undefined && !hasPick) {
+    if (canExtinguish(state, hex)) return apply(extinguish(state, hex));
+    sfx.invalid();
+    ui.toast(`Need ${EXTINGUISH_COST} coins to put it out`, 'bad');
+    return;
+  }
+  if (mode === 'free') {
+    if (!freeKind) {
+      const next = cell?.building ? hex : null;
+      if (next) sfx.select();
+      if (next || inspect) {
+        inspect = next;
+        redraw();
+      }
+      return;
+    }
+    if (!canPlace(state, hex, freeKind)) {
+      sfx.invalid();
+      ui.toast(blockedReason(hex, freeKind), 'bad');
+      return;
+    }
+    apply(placeAny(state, freeKind, hex), true);
+    return;
+  }
+  if (selected === null) {
+    // Touch has no hover: a tap with no card picked shows what the hex scores.
+    if (window.matchMedia('(hover: none)').matches) {
+      const at = renderer.project(hex);
+      const rect = sceneEl.getBoundingClientRect();
+      renderer.aimAt({ x: at.x + rect.left, y: at.y + rect.top });
+    }
+    return;
+  }
+  if (!canPlace(state, hex, state.hand[selected].kind)) {
+    sfx.invalid();
+    ui.toast(blockedReason(hex, state.hand[selected].kind), 'bad');
+    return;
+  }
+  act(place(state, selected, hex));
+}
+
 const renderer = new IslandRenderer(
   sceneEl,
   {
@@ -207,63 +276,7 @@ const renderer = new IslandRenderer(
       else if (kind === 'land') sfx.place();
       else sfx.crackle();
     },
-    onClick(hex) {
-      if (campaign.active) return campaign.onClick(hex);
-      if (world) {
-        const node = nodeAt(world, hex);
-        if (node) ui.pickMapNode(node);
-        return;
-      }
-      if (!inRun || state.phase !== 'placing') return;
-      if (islandAim) return islandClick(hex);
-      if (bridgeAim) return bridgeClick(hex);
-      if (wayAim) return wayClick(hex);
-      if (maglevAim) return maglevClick(hex);
-      if (removeLinkAim) return removeLinkClick(hex);
-      if (power) return powerClick(hex);
-      const mode = gameMode(state);
-      const cell = state.cells[key(hex)];
-      const hasPick = mode === 'free' ? freeKind !== null : selected !== null;
-      // Clicking wild land with no card selected buys it.
-      if (cell?.locked && !hasPick) {
-        if (canBuy(state, hex)) return mode === 'free' ? apply(buyLand(state, hex)) : act(buyLand(state, hex));
-        sfx.invalid();
-        ui.toast(landCost(state) > state.coins ? `Need ${landCost(state)} coins` : 'Buy land next to your town', 'bad');
-        return;
-      }
-      // Clicking a burning cell with no card selected puts it out (no turn used).
-      if (cell?.burning !== undefined && !hasPick) {
-        if (canExtinguish(state, hex)) return apply(extinguish(state, hex));
-        sfx.invalid();
-        ui.toast(`Need ${EXTINGUISH_COST} coins to put it out`, 'bad');
-        return;
-      }
-      if (mode === 'free') {
-        if (!freeKind) {
-          const next = cell?.building ? hex : null;
-          if (next) sfx.select();
-          if (next || inspect) {
-            inspect = next;
-            redraw();
-          }
-          return;
-        }
-        if (!canPlace(state, hex, freeKind)) {
-          sfx.invalid();
-          ui.toast(blockedReason(hex, freeKind), 'bad');
-          return;
-        }
-        apply(placeAny(state, freeKind, hex), true);
-        return;
-      }
-      if (selected === null) return;
-      if (!canPlace(state, hex, state.hand[selected].kind)) {
-        sfx.invalid();
-        ui.toast(blockedReason(hex, state.hand[selected].kind), 'bad');
-        return;
-      }
-      act(place(state, selected, hex));
-    },
+    onClick: mapClick,
     onFps(fps) {
       ui.setFps(fps);
     },
@@ -1733,6 +1746,23 @@ const endWayDrag = (e: PointerEvent): void => {
 };
 window.addEventListener('pointerup', endWayDrag, { capture: true });
 window.addEventListener('pointercancel', endWayDrag, { capture: true });
+
+// Phones select a page's content on a long press; the game has nothing to select.
+document.addEventListener('selectstart', (e) => {
+  if (!(e.target instanceof HTMLInputElement)) e.preventDefault();
+});
+
+// iPhones report a page pinch on its own; the map does its own zoom.
+document.addEventListener('gesturestart', (e) => e.preventDefault());
+
+installHoldTips(document.querySelector<HTMLElement>('.gt-root')!);
+installCardDrag(document.querySelector<HTMLElement>('.gt-root')!, sceneEl, {
+  aim: (at) => renderer.aimAt(at),
+  drop: (at) => {
+    const hex = renderer.hexAt(at.x, at.y);
+    if (hex) mapClick(hex);
+  },
+});
 
 // Right-click (without dragging the camera) cancels an aimed power, island or link tool.
 let rightDown: { x: number; y: number } | null = null;

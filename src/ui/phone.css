@@ -1,5 +1,7 @@
-/* Phone & Tablet responsive layout (same query as PHONE in hud.ts).
- * All phone touch targets >= 44px, safe areas respected, zero right-edge clipping.
+/* Phone, landscape phone & tablet responsive layout (same query as PHONE in hud.ts).
+ * Top bar: Toybox sky blue running through notch safe areas.
+ * Bottom selector: Quiet plain pale sand #F3F2EC running through home-indicator safe area.
+ * All phone touch targets >= 44px, zero gradients, zero blur, map keeps >= 60% height.
  */
 
 @media (max-width: 760px), (max-height: 480px) {
@@ -8,9 +10,9 @@
     --sab: env(safe-area-inset-bottom, 0px);
     --sal: env(safe-area-inset-left, 0px);
     --sar: env(safe-area-inset-right, 0px);
-    --fr-top-h: 56px;
-    --hw: min(92px, calc((100vw - 30px) / 4));
-    --hh: calc(var(--hw) * 0.72 + 46px);
+    --fr-top-h: 64px;
+    --hw: min(88px, calc((100vw - 38px) / 4));
+    --hh: calc(var(--hw) * 0.72 + 44px);
   }
 
   .gt-root .gt-hud kbd,
@@ -18,36 +20,158 @@
     display: none;
   }
 
-  /* ---------- Slim 2-Row Top Strip on Phone (level name gets its own full-width line!) ---------- */
+  /* ---------- Toybox Sky Top Bar on Phone ---------- */
   .gt-root .gt-top {
     height: calc(var(--fr-top-h) + var(--sat) + 12px);
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
     grid-template-rows: auto auto;
     align-items: center;
-    gap: 2px 6px;
-    padding: calc(var(--sat) + 3px) calc(var(--sar) + 6px) 3px calc(var(--sal) + 8px);
+    gap: 4px 6px;
+    padding: calc(var(--sat) + 4px) calc(var(--sar) + 8px) 6px calc(var(--sal) + 8px);
+    background: var(--tb-sky);
+    border-bottom: 3px solid var(--tb-ink);
+    box-shadow: 0 4px 0 var(--tb-sky-edge), 0 6px 0 var(--tb-ink);
   }
 
   .gt-root .gt-top-left {
-    grid-column: 1 / -1;
+    grid-column: 1;
     grid-row: 1;
-    gap: 4px;
+    gap: 5px;
     min-width: 0;
+  }
+
+  .gt-root .gt-turn {
+    height: 28px;
+    padding: 0 8px 0 4px;
+    background: transparent;
+    border: 0;
+    box-shadow: none;
+    gap: 6px;
+  }
+
+  .gt-root .gt-turn-season {
+    font-family: var(--font-display);
+    font-size: 17px;
+    font-weight: 700;
+    color: var(--tb-ink);
+  }
+
+  .gt-root .gt-turn-count {
+    font-size: 12px;
+    padding: 1px 7px;
   }
 
   .gt-root .gt-top-center {
     grid-column: 1;
     grid-row: 2;
     justify-content: flex-start;
-    gap: 7px;
+    gap: 5px;
     overflow: hidden;
   }
 
   .gt-root .gt-top-right {
     grid-column: 2;
-    grid-row: 2;
+    grid-row: 1 / -1;
+    gap: 5px;
+    align-items: center;
+  }
+
+  .gt-root .gt-stat {
+    height: 28px;
+    padding: 0 7px 0 4px;
     gap: 4px;
+    border-width: 2px;
+  }
+
+  .gt-root .gt-stat-goal {
+    flex: 1;
+    min-width: 0;
+    padding: 0 4px;
+  }
+
+  .gt-root .gt-top:not(.free) .gt-stat-score {
+    display: none;
+  }
+
+  .gt-root .gt-top:not(.free) .gt-phone-dist-stat {
+    display: inline-flex;
+    flex: 0 0 auto;
+    height: 28px;
+    padding: 0 8px 0 5px;
+    gap: 4px;
+    background: var(--tb-white);
+    border: 2px solid var(--tb-ink);
+    border-radius: 999px;
+    box-shadow: 0 2px 0 var(--tb-white-edge);
+  }
+
+  .gt-root .gt-stat-val {
+    font-size: 12.5px;
+  }
+
+  .gt-root .gt-stat-ico {
+    width: 17px;
+    height: 17px;
+  }
+
+  .gt-root .gt-goal-gauge,
+  .gt-root .gt-power-gauge {
+    width: 38px;
+    height: 10px;
+  }
+
+  /* Free build phone top bar: ONE clean row! */
+  .gt-root .gt-top.free {
+    height: calc(56px + var(--sat));
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 5px;
+    padding: calc(var(--sat) + 4px) calc(var(--sar) + 8px) 6px calc(var(--sal) + 8px);
+  }
+
+  .gt-root .gt-top.free .gt-top-left {
+    flex: 0 0 auto;
+  }
+
+  .gt-root .gt-top.free .gt-turn {
+    height: 44px;
+    padding: 0 8px 0 5px;
+    background: var(--tb-white);
+    border: 2.5px solid var(--tb-ink);
+    border-radius: 12px;
+    box-shadow: 0 3px 0 var(--tb-white-edge);
+  }
+
+  .gt-root .gt-top.free .gt-turn-season {
+    font-size: 13px;
+  }
+
+  .gt-root .gt-top.free .gt-top-center {
+    flex: 1;
+    gap: 4px;
+    justify-content: center;
+  }
+
+  .gt-root .gt-top.free .gt-stat {
+    height: 44px;
+    padding: 0 6px;
+    border-radius: 12px;
+    border-width: 2.5px;
+    box-shadow: 0 3px 0 var(--tb-white-edge);
+    flex: 0 0 auto;
+    min-width: 48px;
+    justify-content: center;
+  }
+
+  .gt-root .gt-top.free .gt-stat-score {
+    display: none;
+  }
+
+  .gt-root .gt-top.free .gt-power-gauge {
+    display: none;
   }
 
   .gt-root .gt-run-dock {
@@ -60,50 +184,6 @@
 
   .gt-root .gt-phone-slash {
     display: inline;
-  }
-
-  .gt-root .gt-top-center {
-    grid-column: 1;
-    grid-row: 2;
-    justify-content: flex-start;
-    gap: 7px;
-    overflow: hidden;
-  }
-
-  .gt-root .gt-goal-gauge,
-  .gt-root .gt-power-gauge {
-    width: 40px;
-    height: 11px;
-  }
-
-  .gt-root .gt-stat {
-    gap: 4px;
-  }
-
-  .gt-root .gt-stat-val,
-  .gt-root .gt-turn-season,
-  .gt-root .gt-turn-count {
-    font-size: 13px;
-  }
-
-  .gt-root .gt-top.free .gt-top-center {
-    gap: 6px;
-  }
-
-  .gt-root .gt-top.free .gt-stat-bld .gt-stat-ico,
-  .gt-root .gt-top.free .gt-stat-coin .gt-stat-ico,
-  .gt-root .gt-top.free .gt-stat-score .gt-stat-ico,
-  .gt-root .gt-top.free .gt-power-hud > .gt-stat-ico {
-    width: 15px;
-    height: 15px;
-  }
-
-  .gt-root .gt-top.free .gt-power-gauge {
-    width: 34px;
-  }
-
-  .gt-root .gt-top.free .gt-power-hud {
-    gap: 4px;
   }
 
   .gt-root .gt-mode-tag,
@@ -122,32 +202,12 @@
     display: none;
   }
 
-  .gt-root .gt-top-left {
-    grid-column: 1 / -1;
-    grid-row: 1;
-    gap: 4px;
-    min-width: 0;
-  }
-
-  .gt-root .gt-top-center {
-    grid-column: 1;
-    grid-row: 2;
-    justify-content: flex-start;
-    gap: 6px;
-    overflow: hidden;
-  }
-
-  .gt-root .gt-top-right {
-    grid-column: 2;
-    grid-row: 2;
-    gap: 4px;
-  }
-
   .gt-root .gt-util-btn {
     width: 44px;
     height: 44px;
     min-width: 44px;
     min-height: 44px;
+    border-radius: 12px;
   }
 
   .gt-root .gt-util-btn img {
@@ -163,74 +223,84 @@
     transform: rotate(180deg);
   }
 
-  .gt-root .gt-stat-ico {
-    width: 18px;
-    height: 18px;
-  }
-
-  .gt-root .gt-stat-val,
-  .gt-root .gt-turn-season,
-  .gt-root .gt-turn-count {
-    font-size: 12.5px;
-  }
-
-  .gt-root .gt-goal-gauge,
-  .gt-root .gt-power-gauge {
-    width: 34px;
-    height: 11px;
-  }
-
   .gt-root .gt-stat-stack {
     flex-direction: row;
     align-items: center;
-    gap: 4px;
+    gap: 3px;
   }
 
-  /* ---------- Run-mode Foldable Drawer & Quick Row ---------- */
+  /* ---------- Run-mode Drawer (.gt-status.open) ---------- */
   .gt-root .gt-status {
     display: none;
-    top: calc(var(--fr-top-h) + var(--sat) + 4px);
+    top: calc(var(--fr-top-h) + var(--sat) + 18px);
     left: calc(var(--sal) + 8px);
     right: calc(var(--sar) + 8px);
     width: auto;
     z-index: 34;
+    position: fixed;
+    gap: 8px;
+    padding: 12px 14px;
+    background: var(--tb-white);
+    color: var(--tb-ink);
+    border: 3px solid var(--tb-ink);
+    border-radius: 16px;
+    box-shadow: 0 5px 0 var(--tb-white-edge), 0 8px 0 var(--tb-ink);
+    pointer-events: auto;
   }
 
   .gt-root .gt-status.open {
     display: flex;
   }
 
+  .gt-root .gt-status .gt-hud-links,
+  .gt-root .gt-status .gt-bridge-row {
+    display: none;
+  }
+
+  .gt-root .gt-status-row .gt-chip {
+    min-height: 44px;
+    background: var(--tb-ice);
+    border: 2px solid var(--tb-ink);
+    color: var(--tb-ink);
+  }
+
+  /* Floating Reroll / Hint / Bridge thumb row right above Quiet bottom strip */
   .gt-root .gt-quick {
     position: fixed;
-    top: calc(var(--fr-top-h) + var(--sat) + 18px);
-    left: calc(var(--sal) + 8px);
-    right: calc(var(--sar) + 8px);
+    right: calc(var(--sar) + 12px);
+    bottom: calc(146px + var(--sab));
     display: flex;
-    gap: 6px;
+    gap: 8px;
     z-index: 24;
     pointer-events: auto;
   }
 
   .gt-root .gt-quick .gt-chip {
-    min-width: 56px;
+    min-width: 52px;
     min-height: 44px;
     height: 44px;
-    padding: 0 10px;
-    font-size: 13px;
+    padding: 0 13px;
+    font-family: var(--font-display);
+    font-size: 15px;
+    border-radius: 14px;
+    background: var(--tb-yellow);
+    box-shadow: 0 4px 0 var(--tb-yellow-edge), 0 6px 0 var(--tb-ink);
   }
 
-  .gt-root .gt-quick .gt-word {
-    display: none;
+  .gt-root .gt-quick .gt-hint-btn,
+  .gt-root .gt-quick .gt-bridge {
+    background: var(--tb-white);
+    box-shadow: 0 4px 0 var(--tb-white-edge), 0 6px 0 var(--tb-ink);
   }
 
-  /* Nuclear Arcade Quick Links: ALL 4 FIT inside 390px without clipping Maglev! */
+  /* Nuclear Arcade Quick Links */
   .gt-root .gt-quick-links {
     position: fixed;
-    top: calc(var(--fr-top-h) + var(--sat) + 68px);
-    left: calc(var(--sal) + 6px);
-    right: calc(var(--sar) + 6px);
+    top: calc(var(--fr-top-h) + var(--sat) + 20px);
+    left: calc(var(--sal) + 8px);
+    right: calc(var(--sar) + 8px);
     display: grid;
-    gap: 5px;
+    gap: 6px;
     z-index: 24;
     pointer-events: auto;
   }
@@ -238,65 +308,59 @@
   .gt-root .gt-quick-links-row {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 4px;
+    gap: 5px;
   }
 
   .gt-root .gt-quick-links .gt-hud-link {
     min-width: 0;
-    min-height: 52px;
+    min-height: 48px;
     padding: 4px 2px;
-    flex-direction: column;
-    justify-content: center;
-    align-items: center;
-    gap: 2px;
-    font-size: 12px;
+    background: var(--tb-white);
+    border: 2.5px solid var(--tb-ink);
+    border-radius: 12px;
+    box-shadow: 0 3px 0 var(--tb-white-edge), 0 5px 0 var(--tb-ink);
   }
 
-  .gt-root .gt-quick-links .gt-link-label {
-    line-height: 1;
-    white-space: nowrap;
-  }
-
-  .gt-root .gt-quick-links .gt-link-cost {
-    margin: 0;
-    font-size: 12px;
-    line-height: 1;
+  .gt-root .gt-quick-links .gt-hud-link.on {
+    background: var(--tb-yellow);
   }
 
   .gt-root .gt-quick-links .gt-hud-bridge-types {
+    position: static;
+    transform: none;
     display: flex;
     overflow-x: auto;
     gap: 5px;
-    padding: 2px 0;
+    padding: 4px;
   }
 
   .gt-root .gt-quick-links .gt-hud-btype {
-    flex: 0 0 64px;
-    min-height: 52px;
+    flex: 0 0 68px;
+    min-height: 54px;
   }
 
-  /* Objectives & powers clear the quick rows */
+  /* Objectives & powers clear the top bar */
   .gt-root .gt-objectives {
-    top: calc(var(--fr-top-h) + var(--sat) + 68px);
-    left: calc(var(--sal) + 6px);
+    top: calc(var(--fr-top-h) + var(--sat) + 20px);
+    left: calc(var(--sal) + 8px);
     width: auto;
-    max-width: 48vw;
-    max-height: calc(100vh - var(--fr-top-h) - var(--sat) - var(--sab) - var(--hh) - 90px);
+    max-width: 52vw;
+    max-height: calc(100vh - var(--fr-top-h) - var(--sat) - var(--sab) - 210px);
   }
 
   .gt-root:has(.gt-quick-links:not([hidden])) .gt-objectives,
   .gt-root:has(.gt-quick-links:not([hidden])) .gt-powers {
-    top: calc(var(--fr-top-h) + var(--sat) + 132px);
+    top: calc(var(--fr-top-h) + var(--sat) + 82px);
   }
 
   .gt-root .gt-powers {
-    top: calc(var(--fr-top-h) + var(--sat) + 56px);
+    top: calc(var(--fr-top-h) + var(--sat) + 20px);
     bottom: auto;
-    right: calc(var(--sar) + 6px);
+    right: calc(var(--sar) + 8px);
   }
 
   .gt-root .gt-power {
-    width: 68px;
+    width: 72px;
     min-height: 44px;
   }
 
@@ -306,112 +370,139 @@
     display: none;
   }
 
-  /* ---------- Free Build Bottom Command Dock on Phone ---------- */
+  /* ---------- Free Build Quiet Bottom Strip on Phone ---------- */
   .gt-root .gt-palette {
-    height: auto;
-    min-height: calc(214px + var(--sab));
-    display: grid;
-    grid-template-columns: 48px minmax(0, 1fr);
-    grid-template-rows: auto auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100%;
+    transform: none;
+    border-radius: 0;
+    border-left: 0;
+    border-right: 0;
+    border-bottom: 0;
+    border-top: 1px solid var(--qt-line);
+    box-shadow: none;
+    background: var(--qt-sand);
+    grid-template-columns: 1fr;
+    grid-template-rows: 44px 104px 48px;
     grid-template-areas:
-      'mid mid'
-      'chart tools';
-    gap: 5px 6px;
-    padding: 6px calc(var(--sar) + 6px) calc(var(--sab) + 6px) calc(var(--sal) + 6px);
-  }
-
-  .gt-root .gt-cmd-mid {
-    grid-area: mid;
-    gap: 5px;
+      'tabs'
+      'cards'
+      'tools';
+    padding-bottom: var(--sab);
   }
 
   .gt-root .gt-pal-tabs {
-    justify-content: flex-start;
-    height: 46px;
-    gap: 3px;
-    padding: 0 2px;
-  }
-
-  .gt-root .gt-pal-tab {
     height: 44px;
-    padding: 0 2px;
+    padding: 0 8px;
+    border-bottom: 1px solid var(--qt-line);
   }
 
-  .gt-root .gt-med-name,
+  .gt-root .gt-pal-tab.fr-medallion {
+    height: 44px;
+    padding: 0 11px;
+  }
+
+  .gt-root .gt-pal-tab.fr-medallion.active,
+  .gt-root .gt-pal-tab.fr-medallion[aria-selected='true'] {
+    height: 32px;
+    margin: 6px 0;
+    border-radius: 16px;
+  }
+
   .gt-root .gt-tab-sep {
     display: none;
   }
 
-  .gt-root .gt-pal-tab .fr-medallion-disk {
-    width: 42px;
-    height: 42px;
-  }
-
-  .gt-root .gt-pal-tab .fr-medallion-disk img {
-    width: 24px;
-    height: 24px;
-  }
-
   .gt-root .gt-palette-scroll {
     justify-content: flex-start;
-    padding-top: 2px;
+    height: 104px;
+    padding: 4px 8px;
   }
 
   .gt-root .gt-pal-items {
     justify-content: flex-start;
-    gap: 5px;
+    gap: 6px;
     width: auto;
   }
 
-  .gt-root .gt-pal-card {
-    flex: 0 0 80px;
-    min-width: 80px;
-    max-width: 80px;
-    height: 100px;
-  }
-
-  .gt-root .gt-pal-card.selected {
-    height: 104px;
+  .gt-root .gt-pal-card.fr-tray {
+    flex: 0 0 92px;
+    min-width: 92px;
+    max-width: 92px;
+    height: 94px;
+    padding: 3px 2px 9px;
   }
 
   .gt-root .gt-pal-art img {
-    max-height: 58px;
+    max-height: 64px;
   }
 
-  /* Full building names on two lines — never truncated with ellipses! */
+  .gt-root .gt-pal-card.selected .gt-pal-art img {
+    max-height: 68px;
+  }
+
   .gt-root .gt-pal-name.fr-strip {
     white-space: normal;
-    word-break: normal;
-    min-height: 28px;
     font-size: 12px;
     line-height: 1.08;
-    padding: 2px 2px;
   }
 
-  /* Links + Bridge/Island sub-tray inside phone dock */
-  .gt-root .gt-pal-links-wrap {
+  /* Tools row across bottom of phone Quiet strip (5 equal >=44px targets) */
+  .gt-root .gt-cmd-right {
+    grid-area: tools;
+    height: 48px;
+    padding: 0 4px;
+    border-top: 1px solid var(--qt-line);
+    border-bottom: 0;
+    border-left: 0;
+    justify-content: stretch;
+  }
+
+  .gt-root .gt-free-powers {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 2px;
+    width: 100%;
+  }
+
+  .gt-root .gt-free-power.fr-tool-btn {
     flex-direction: column;
-    align-items: stretch;
-    gap: 4px;
+    width: 100%;
+    height: 44px;
+    min-height: 44px;
+    padding: 2px 1px;
+    gap: 2px;
+  }
+
+  .gt-root .gt-free-power span {
+    font-size: 12px;
+    color: var(--qt-muted);
+  }
+
+  .gt-root .gt-free-power.on span {
+    color: #993020;
+  }
+
+  /* Links + Bridge/Island sub-tray on phone */
+  .gt-root .gt-pal-links-wrap {
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    width: auto;
   }
 
   .gt-root .gt-pal-links-grid {
-    display: grid;
-    grid-template-columns: repeat(6, minmax(0, 1fr));
-    grid-template-rows: 46px;
-    gap: 3px;
-    flex: none;
+    grid-template-columns: repeat(6, 62px);
+    grid-template-rows: 48px;
+    gap: 4px;
   }
 
-  .gt-root .gt-pal-link {
-    width: 100%;
-    min-width: 0;
-    height: 46px;
-    padding: 2px 1px;
-  }
-
-  .gt-root .gt-pal-link .gt-pal-name {
-    font-size: 12px;
+  .gt-root .gt-pal-link.fr-tool-btn {
+    width: 62px;
+    height: 48px;
+    min-height: 48px;
   }
 
   .gt-root .gt-links-div {
@@ -419,35 +510,52 @@
   }
 
   .gt-root .gt-pal-subrow {
-    justify-content: flex-start;
-    align-items: flex-end;
-    gap: 5px;
-    padding: 6px 2px 4px;
-    min-height: 88px;
-    overflow-x: auto;
-    overflow-y: visible;
+    overflow: visible;
   }
 
-  .gt-root .gt-sub-opt {
+  .gt-root .gt-sub-opt.fr-tray {
     flex: 0 0 74px;
     min-width: 74px;
-    height: 76px;
-    padding: 3px 3px 3px;
+    height: 82px;
   }
 
-  .gt-root .gt-sub-opt.selected {
-    height: 80px;
-    transform: translateY(-2px);
+  /* ---------- Hand (Run Cards) on Phone — Plain Pale Quiet Strip ---------- */
+  .gt-root .gt-hand {
+    --cw: var(--hw);
+    left: 0;
+    right: 0;
+    bottom: 0;
+    transform: none;
+    height: auto;
+    padding: 6px calc(var(--sar) + 8px) calc(var(--sab) + 8px) calc(var(--sal) + 8px);
+    background: var(--qt-sand);
+    border-top: 1px solid var(--qt-line);
+    justify-content: space-between;
+    gap: 6px;
+    pointer-events: auto;
   }
 
-  .gt-root .gt-sub-ico img {
-    max-height: 46px;
+  .gt-root .gt-card.fr-tray {
+    flex: 1;
+    width: auto;
+    min-width: 0;
+    height: 118px;
+    padding: 4px 2px 10px;
   }
 
+  .gt-root .gt-card-art img {
+    max-height: 70px;
+  }
+
+  .gt-root .gt-card-ribbon {
+    font-size: 12px;
+  }
+
+  /* Touch targets >= 44px on dialogs & banners */
   .gt-root .gt-power-banner {
     max-width: calc(100vw - 20px);
     font-size: 13px;
-    padding: 5px 6px 5px 10px;
+    padding: 6px 8px 6px 12px;
   }
 
   .gt-root .gt-power-x,
@@ -470,112 +578,19 @@
     display: none;
   }
 
-  /* The aiming banner takes the tip's place while it is up. */
   .gt-root:has(.gt-power-banner:not([hidden])) .gt-hint {
     display: none;
-  }
-
-  /* Bottom row on phone: 48px compass dot + all 5 Workshop tools fitting inside 390px! */
-  .gt-root .gt-chart-wrap {
-    grid-area: chart;
-    width: 48px;
-    height: 48px;
-    margin: 0;
-  }
-
-  .gt-root .gt-chart-viewport,
-  .gt-root .gt-chart-glass {
-    inset: 6px;
-  }
-
-  .gt-root .gt-chart-bezel {
-    width: 48px;
-    height: 48px;
-  }
-
-  .gt-root .gt-chart-cap,
-  .gt-root .gt-workshop-head {
-    display: none;
-  }
-
-  .gt-root .gt-cmd-right {
-    grid-area: tools;
-    min-width: 0;
-    justify-content: center;
-    align-items: stretch;
-  }
-
-  .gt-root .gt-free-powers {
-    display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
-    gap: 4px;
-    width: 100%;
-  }
-
-  .gt-root .gt-free-power {
-    width: 100%;
-    min-width: 0;
-    height: 48px;
-    padding: 2px 1px;
-  }
-
-  .gt-root .gt-free-power img {
-    width: 22px;
-    height: 22px;
-  }
-
-  .gt-root .gt-free-power span {
-    font-size: 12px;
-    white-space: nowrap;
-  }
-
-  /* ---------- Hand on Phone ---------- */
-  .gt-root .gt-hand {
-    --cw: var(--hw);
-    left: 0;
-    right: 0;
-    bottom: 0;
-    height: auto;
-    padding: 6px calc(var(--sar) + 6px) calc(var(--sab) + 6px) calc(var(--sal) + 6px);
-    background:
-      linear-gradient(180deg, rgba(64, 42, 24, 0.96) 0%, rgba(43, 30, 20, 0.98) 48%, rgba(26, 17, 10, 0.99) 100%),
-      url('./frame/walnut-tile.webp') center / 256px 256px repeat;
-    border-top: 3px solid var(--brass);
-    flex-wrap: wrap;
-    gap: 6px;
-    pointer-events: auto;
-  }
-
-  .gt-root .gt-card {
-    width: var(--hw);
-    height: auto;
-    padding: 4px;
-  }
-
-  .gt-root .gt-card.selected {
-    height: auto;
-  }
-
-  .gt-root .gt-card-pts {
-    font-size: 12px;
-    padding: 0 4px;
-  }
-
-  .gt-root .gt-card-ribbon {
-    font-size: 12px;
-    white-space: normal;
-    min-height: 24px;
   }
 
   /* ---------- Tips & Info Tag on Phone ---------- */
   .gt-root .gt-hint {
     left: calc(var(--sal) + 8px);
     right: calc(var(--sar) + 8px);
-    top: calc(var(--fr-top-h) + var(--sat) + 8px);
+    top: calc(var(--fr-top-h) + var(--sat) + 18px);
     bottom: auto;
     width: auto;
-    padding: 8px 40px 8px 10px;
-    font-size: 12.5px;
+    padding: 9px 44px 9px 12px;
+    font-size: 13px;
   }
 
   .gt-root .gt-hint-ico,
@@ -593,7 +608,7 @@
   .gt-root .gt-info {
     left: calc(var(--sal) + 10px) !important;
     right: calc(var(--sar) + 10px) !important;
-    bottom: calc(var(--pal-h, 224px) + 8px);
+    bottom: calc(var(--pal-h, 210px) + 10px);
     width: auto;
   }
 
@@ -601,7 +616,6 @@
     display: none;
   }
 
-  /* Dialogs on small screens */
   .gt-root .gt-help-body {
     grid-template-columns: 1fr;
     grid-template-rows: 150px 1fr;
@@ -609,7 +623,7 @@
 
   .gt-root .gt-help-menu {
     border-right: 0;
-    border-bottom: 1px solid rgba(110, 77, 27, 0.45);
+    border-bottom: 2.5px solid var(--tb-ink);
   }
 
   .gt-root .gt-pol-cards,
@@ -618,15 +632,17 @@
   }
 }
 
-/* ---------- Landscape Phone (844x390): ONE compact row, medallions left, trays mid, Tools behind ONE button (<= 34% height) ---------- */
+/* ---------- Landscape Phone (844x390): ultra-slim Toybox top + single-row Quiet bottom strip ---------- */
 @media (max-height: 480px) {
   .gt-root {
-    --fr-top-h: 44px;
+    --fr-top-h: 46px;
   }
 
-  .gt-root .gt-top {
-    height: calc(44px + var(--sat));
+  .gt-root .gt-top,
+  .gt-root .gt-top.free {
+    height: calc(46px + var(--sat));
     display: flex;
+    flex-direction: row;
     align-items: center;
     justify-content: space-between;
     padding: var(--sat) calc(var(--sar) + 8px) 0 calc(var(--sal) + 8px);
@@ -639,7 +655,12 @@
 
   .gt-root .gt-top-center {
     justify-content: center;
-    gap: 12px;
+    gap: 8px;
+  }
+
+  .gt-root .gt-top-right {
+    grid-column: auto;
+    grid-row: auto;
   }
 
   .gt-root .gt-util-btn {
@@ -651,104 +672,82 @@
 
   .gt-root .gt-palette {
     height: calc(96px + var(--sab));
-    min-height: 0;
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) 54px;
+    grid-template-columns: 184px minmax(0, 1fr) 66px;
     grid-template-rows: 1fr;
-    grid-template-areas: 'mid tools';
+    grid-template-areas: 'tabs cards tools';
     align-items: center;
-    gap: 6px;
-    padding: 4px calc(var(--sar) + 8px) calc(var(--sab) + 4px) calc(var(--sal) + 8px);
-  }
-
-  .gt-root .gt-chart-wrap {
-    display: none;
+    gap: 0;
+    padding: 0 calc(var(--sar) + 8px) var(--sab) calc(var(--sal) + 8px);
   }
 
   .gt-root .gt-cmd-mid {
-    grid-area: mid;
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-    height: 100%;
+    display: contents;
   }
 
   .gt-root .gt-pal-tabs {
-    flex: 0 0 auto;
-    max-width: 300px;
-    height: 48px;
-    justify-content: flex-start;
-    gap: 3px;
+    grid-area: tabs;
+    display: flex;
+    width: 100%;
+    height: 100%;
+    align-items: center;
+    border-bottom: 0;
+    border-right: 1px solid var(--qt-line);
+    padding: 0 8px 0 2px;
     overflow-x: auto;
   }
 
-  .gt-root .gt-pal-tab {
-    height: 44px;
-  }
-
-  .gt-root .gt-pal-tab .fr-medallion-disk {
-    width: 40px;
-    height: 40px;
-  }
-
-  .gt-root .gt-pal-tab .fr-medallion-disk img {
-    width: 22px;
-    height: 22px;
-  }
-
   .gt-root .gt-palette-scroll {
-    flex: 1;
+    grid-area: cards;
+    min-width: 0;
+    width: 100%;
     height: 100%;
+    justify-content: flex-start;
     align-items: center;
-    padding-top: 0;
+    padding: 2px 8px;
+    overflow-x: auto;
   }
 
-  .gt-root .gt-pal-card {
+  .gt-root .gt-pal-card.fr-tray {
     flex: 0 0 74px;
     min-width: 74px;
     max-width: 74px;
-    height: 82px;
-    padding: 3px 2px;
-  }
-
-  .gt-root .gt-pal-card.selected {
-    height: 86px;
-    transform: translateY(-2px);
+    height: 84px;
+    padding: 2px 2px 7px;
   }
 
   .gt-root .gt-pal-art img {
-    max-height: 46px;
-  }
-
-  .gt-root .gt-pal-name.fr-strip {
-    min-height: 20px;
-    font-size: 12px;
-    padding: 1px 2px;
+    max-height: 50px;
   }
 
   .gt-root .gt-cmd-right {
     grid-area: tools;
-    position: relative;
-    display: flex;
-    align-items: center;
+    height: 100%;
+    border: 0;
+    border-left: 1px solid var(--qt-line);
+    padding: 0 0 0 8px;
     justify-content: center;
+    align-items: center;
   }
 
   .gt-root .gt-tools-toggle {
+    position: relative;
+    z-index: 2;
     display: inline-flex;
     flex-direction: column;
-    width: 52px;
-    height: 62px;
+    width: 54px;
+    height: 54px;
     padding: 4px 2px;
     font-size: 12px;
     gap: 2px;
+    background: var(--tb-white);
+    border: 2.5px solid var(--tb-ink);
+    border-radius: 12px;
+    box-shadow: 0 3px 0 var(--tb-white-edge);
   }
 
   .gt-root .gt-tools-toggle img {
-    width: 24px;
-    height: 24px;
+    width: 22px;
+    height: 22px;
     object-fit: contain;
   }
 
@@ -759,18 +758,57 @@
   .gt-root .gt-palette.tools-open .gt-free-powers {
     display: flex;
     position: fixed;
-    right: calc(var(--sar) + 8px);
+    right: calc(var(--sar) + 10px);
     bottom: calc(102px + var(--sab));
     gap: 5px;
-    padding: 6px;
-    background: var(--walnut);
-    border: 2px solid var(--brass);
+    padding: 7px;
+    background: var(--tb-white);
+    border: 3px solid var(--tb-ink);
+    border-radius: 14px;
+    box-shadow: 0 4px 0 var(--tb-white-edge), 0 7px 0 var(--tb-ink);
     z-index: 40;
   }
 
-  .gt-root .gt-free-power {
+  .gt-root .gt-free-power.fr-tool-btn {
     width: 56px;
     height: 48px;
+  }
+
+  .gt-root .gt-hand {
+    height: calc(92px + var(--sab));
+    padding: 4px calc(var(--sar) + 12px) calc(var(--sab) + 4px) calc(var(--sal) + 12px);
+    justify-content: center;
+  }
+
+  .gt-root .gt-card.fr-tray {
+    flex: 0 0 94px;
+    height: 84px;
+  }
+
+  .gt-root .gt-card-art img {
+    max-height: 46px;
+  }
+
+  .gt-root .gt-quick {
+    bottom: calc(100px + var(--sab));
+  }
+
+  .gt-root .gt-help-body {
+    grid-template-columns: 190px 1fr;
+    grid-template-rows: 1fr;
+  }
+
+  .gt-root .gt-help-menu {
+    border-right: 2.5px solid var(--tb-ink);
+    border-bottom: 0;
+  }
+
+  .gt-root .gt-settings-head {
+    padding: 8px 14px;
+  }
+
+  .gt-root .gt-settings-foot {
+    padding: 8px 14px;
   }
 }
 
@@ -778,67 +816,42 @@
 @media (min-width: 761px) and (max-width: 1100px) and (min-height: 481px) {
   .gt-root .gt-mode-tag,
   .gt-root .gt-stat-lbl,
-  .gt-root .gt-div-bld,
-  .gt-root .gt-div-coin,
-  .gt-root .gt-div-goal,
-  .gt-root .gt-div-power,
-  .gt-root .gt-med-name,
-  .gt-root .gt-pal-tabs .fr-kbd,
   .gt-root .gt-turn-age {
     display: none;
   }
 
   .gt-root .gt-top {
-    gap: 8px;
+    gap: 6px;
     padding: env(safe-area-inset-top, 0px) 10px 0 10px;
-  }
-
-  .gt-root .gt-top-center {
-    gap: 10px;
   }
 
   .gt-root .gt-goal-gauge,
   .gt-root .gt-power-gauge {
-    width: 66px;
-  }
-
-  .gt-root .gt-stat-val {
-    font-size: 14.5px;
+    width: 56px;
   }
 
   .gt-root .gt-palette {
-    grid-template-columns: 98px minmax(0, 1fr) 160px;
-    gap: 8px;
-  }
-
-  .gt-root .gt-chart-wrap {
-    width: 96px;
-    height: 96px;
-    margin-top: 0;
-  }
-
-  .gt-root .gt-chart-bezel {
-    width: 96px;
-    height: 96px;
-  }
-
-  .gt-root .gt-chart-viewport,
-  .gt-root .gt-chart-glass {
-    inset: 11px;
+    width: calc(100vw - 24px);
   }
 
   .gt-root .gt-pal-tabs {
-    justify-content: center;
-    gap: 4px;
+    gap: 2px;
+    padding: 0 8px;
   }
 
-  .gt-root .gt-pal-card {
-    min-width: 60px;
+  .gt-root .gt-pal-tab.fr-medallion {
+    padding: 0 7px;
+    font-size: 12px;
   }
 
-  .gt-root .gt-pal-name.fr-strip {
-    white-space: normal;
-    min-height: 26px;
-    font-size: 10px;
+  .gt-root .gt-pal-card.fr-tray {
+    min-width: 70px;
+  }
+
+  .gt-root .gt-run-dock {
+    width: calc(100vw - 24px);
+    grid-template-columns: 200px minmax(0, 1fr) 210px;
+    gap: 8px;
+    padding: 6px 10px;
   }
 }

@@ -44,6 +44,11 @@ export class Tooltip {
     let y = screen.y + 18;
     if (x + this.w > vw - pad) x = screen.x - 18 - this.w;
     if (y + this.h > vh - pad) y = screen.y - 18 - this.h;
+    // While a finger drags a card, the note sits above it instead of under the hand.
+    if (this.parent.classList.contains('gt-dragging')) {
+      x = screen.x - this.w / 2;
+      y = screen.y - 44 - this.h;
+    }
     x = Math.max(pad, Math.min(x, vw - this.w - pad));
     y = Math.max(pad, Math.min(y, vh - this.h - pad));
     this.node.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;

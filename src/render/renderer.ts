@@ -2016,6 +2016,14 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     return c && { q: c.q, r: c.r };
   }
 
+  /** Hovers a point of the page as a mouse would (a card dragged by touch); null leaves the island. */
+  aimAt(at: { x: number; y: number } | null): void {
+    if (!at) return this.onLeave();
+    this.pointerX = at.x;
+    this.pointerY = at.y;
+    this.pointerPending = true;
+  }
+
   private pick(clientX: number, clientY: number): CellInfo | null {
     const t = this.terrain;
     if (!t) return null;
@@ -2102,7 +2110,9 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     }
   };
 
-  private readonly onLeave = (): void => {
+  private readonly onLeave = (e?: PointerEvent): void => {
+    // A lifted finger also "leaves"; what its tap shows stays until the map moves.
+    if (e?.pointerType === 'touch') return;
     this.pointerPending = false;
     this.setHover(null);
     this.callbacks.onHover(null, { x: 0, y: 0 });

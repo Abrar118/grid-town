@@ -7,8 +7,7 @@ import { minimapSvg } from './minimap';
 import { ageName, describeLevelObjective, levelSeasons, starText } from './modes-logic';
 import { renderPortrait, SPEAKERS } from './portraits';
 import { relicIcon } from './relic-icons';
-import chestClosed from './frame/chest-closed.webp';
-import chestOpen from './frame/chest-open.webp';
+import { CHEST_CLOSED_SVG, CHEST_OPEN_SVG } from './campaign/sprites';
 import './rewards.css';
 
 export interface StoryScene {
@@ -42,7 +41,7 @@ interface SlotState {
 /**
  * Full-screen click-through character dialogue overlay for chapter openings/closings,
  * level intros/outros, and the finale. Keeps two portrait slots (left/right) and a
- * full-width parchment dialogue bar with a typewriter effect.
+ * full-width dialogue bar with a typewriter effect.
  */
 export class StoryModal {
   private layer = el('div', 'gt-layer gt-story-layer');
@@ -61,7 +60,7 @@ export class StoryModal {
   private roleEl = el('span', 'gt-dlg-role');
   private textEl = el('p', 'gt-dlg-text');
   private footerEl = el('div', 'gt-dlg-footer');
-  private hintEl = el('span', 'gt-dlg-hint', 'Click, Space or Enter');
+  private hintEl = el('span', 'gt-dlg-hint', window.matchMedia?.('(hover: none)')?.matches ? 'Tap to go on' : 'Click, Space or Enter');
   private arrowEl = el('span', 'gt-dlg-arrow', '\u25bc');
   private logLayer = el('div', 'gt-dlg-log');
   private logCard = el('div', 'gt-dlg-log-card fr-dialog');
@@ -530,8 +529,8 @@ export class LevelCardModal {
       `<div class="fr-dialog-foot gt-lv-foot">` +
       `<button type="button" class="fr-plate" data-lv="close">Map</button>` +
       `<div class="gt-lv-btns">` +
-      (hasSavedRun ? `<button type="button" class="fr-plate" data-lv="continue">Continue</button>` : '') +
-      `<button type="button" class="fr-plate primary" data-lv="play">${hasSavedRun ? 'Restart' : 'Play'}</button>` +
+      (hasSavedRun ? `<button type="button" class="fr-plate primary" data-lv="continue">Continue</button>` : '') +
+      `<button type="button" class="fr-plate${hasSavedRun ? '' : ' primary'}" data-lv="play">${hasSavedRun ? 'Restart' : 'Play'}</button>` +
       `</div></div>`;
     this.open = true;
     show(this.layer, true);
@@ -588,7 +587,7 @@ export class RelicModal {
     this.card.innerHTML =
       `<div class="fr-dialog-head gt-chest-head"><h2 class="fr-dialog-title">A chest opens</h2></div>` +
       `<div class="fr-dialog-body gt-chest-body">` +
-      `<div class="gt-chest-stage"><div class="gt-chest-rays"></div><div class="gt-chest-box"><img class="gt-chest-img closed" src="${chestClosed}" width="160" height="160" alt="" draggable="false" aria-hidden="true"><img class="gt-chest-img opened" src="${chestOpen}" width="160" height="160" alt="" draggable="false" aria-hidden="true"></div><div class="gt-chest-relic"><span class="gt-chest-medal">${relicIcon(relic, 68)}</span></div></div>` +
+      `<div class="gt-chest-stage"><div class="gt-chest-rays"></div><div class="gt-chest-box"><img class="gt-chest-img closed" src="${CHEST_CLOSED_SVG}" width="160" height="160" alt="" draggable="false" aria-hidden="true"><img class="gt-chest-img opened" src="${CHEST_OPEN_SVG}" width="160" height="160" alt="" draggable="false" aria-hidden="true"></div><div class="gt-chest-relic"><span class="gt-chest-medal">${relicIcon(relic, 68)}</span></div></div>` +
       `<div class="gt-chest-info">` +
       `<h3 class="gt-chest-name">${esc(RELICS[relic].name)}</h3>` +
       `<p class="gt-chest-text">${esc(RELICS[relic].text)}</p>` +

@@ -16,7 +16,7 @@ export type InfoTarget =
 const ISLAND_TEXT = 'Raise a new island in open sea using one of 4 plans.';
 
 /**
- * Compact aged parchment tag shown when hovering a card/tool/bridge or inspecting a placed building.
+ * Compact tag shown when hovering a card/tool/bridge or inspecting a placed building.
  */
 export class CardInfo {
   private node = el('aside', 'gt-info fr-tag');

@@ -38,7 +38,7 @@ interface Dialog {
 const ICONS = {
   menu: spriteImg(UTIL_ICONS.menu, 20),
   help: spriteImg(UTIL_ICONS.help, 20),
-  settings: '<svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><path d="M12 8.2a3.8 3.8 0 1 0 0 7.6 3.8 3.8 0 0 0 0-7.6z" fill="#c29548" stroke="#22140a" stroke-width="1.6"/><path d="M10.4 2.5h3.2l.5 2.4 1.8.8 2-1.4 2.2 2.2-1.4 2 .8 1.8 2.4.5v3.2l-2.4.5-.8 1.8 1.4 2-2.2 2.2-2-1.4-1.8.8-.5 2.4h-3.2l-.5-2.4-1.8-.8-2 1.4-2.2-2.2 1.4-2-.8-1.8-2.4-.5v-3.2l2.4-.5.8-1.8-1.4-2 2.2-2.2 2 1.4 1.8-.8z" fill="none" stroke="#e8c980" stroke-width="1.9" stroke-linejoin="round"/></svg>',
+  settings: '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M10.2 2.4h3.6l.6 2.5 1.8.8 2.2-1.4 2.5 2.5-1.4 2.2.8 1.8 2.5.6v3.6l-2.5.6-.8 1.8 1.4 2.2-2.5 2.5-2.2-1.4-1.8.8-.6 2.5h-3.6l-.6-2.5-1.8-.8-2.2 1.4-2.5-2.5 1.4-2.2-.8-1.8-2.5-.6v-3.6l2.5-.6.8-1.8-1.4-2.2 2.5-2.5 2.2 1.4 1.8-.8z" fill="#162E4E"/><circle cx="12" cy="12" r="3.6" fill="#FFFFFF" stroke="#162E4E" stroke-width="1.5"/></svg>',
   more: spriteImg(UTIL_ICONS.menu, 20),
 };
 
@@ -56,6 +56,7 @@ export class CampaignUI {
   private turn: HTMLElement;
   private chart: HTMLElement;
   private rail: HTMLElement;
+  private railToggle: HTMLButtonElement;
   private tabs: HTMLElement;
   private cards: HTMLElement;
   private panel: HTMLElement;
@@ -102,7 +103,10 @@ export class CampaignUI {
       `<button type="button" class="fr-tool-btn gt-cp-more" data-cmd="more" aria-label="Menu and help" aria-expanded="false">${ICONS.more}</button>` +
       `<div class="gt-cp-tools">${tool('help', 'Help', ICONS.help)}${tool('settings', 'Settings', ICONS.settings)}${tool('menu', 'Main menu', ICONS.menu)}</div>` +
       `</div></header>` +
+      `<div class="gt-cp-rail-wrap">` +
+      `<button type="button" class="fr-tool-btn gt-cp-rail-btn" data-cmd="rivals" aria-expanded="false" aria-label="Show islands and rivals">Rivals</button>` +
       `<nav class="gt-cp-rail fr-panel" aria-label="Islands"></nav>` +
+      `</div>` +
       `<div class="gt-cp-side">` +
       `<aside class="gt-cp-panel fr-panel" tabindex="-1" hidden><div class="gt-cp-phead fr-panel-head"></div><div class="gt-cp-pbody"></div></aside>` +
       `<div class="gt-cp-notices" role="group" aria-label="Things to look at"></div>` +
@@ -125,6 +129,7 @@ export class CampaignUI {
     this.turn = q('.gt-cp-turn');
     this.chart = q('.gt-cp-chart');
     this.rail = q('.gt-cp-rail');
+    this.railToggle = q<HTMLButtonElement>('.gt-cp-rail-btn');
     this.tabs = q('.gt-cp-tabs');
     this.cards = q('.gt-cp-cards');
     this.panel = q('.gt-cp-panel');
@@ -296,7 +301,9 @@ export class CampaignUI {
   }
 
   placePins(project: (h: Hex) => { x: number; y: number }): void {
-    if (this.shown) this.pins.place(project);
+    if (!this.shown) return;
+    const avoid = window.innerWidth > 760 && window.innerHeight > 480 ? this.rail.getBoundingClientRect() : null;
+    this.pins.place(project, avoid && avoid.width > 0 ? avoid : null);
   }
 
   hoverCell(c: Campaign, key: CellKey | null, kind: BuildingKind | null, screen: { x: number; y: number } | null): void {
@@ -326,6 +333,7 @@ export class CampaignUI {
     if (!b || !c) return;
     const { cmd, arg = '', action: json } = b.dataset;
     if (cmd !== 'more') this.setMore(false);
+    if (cmd !== 'rivals' && cmd !== 'island') this.setRivals(false);
     if (b.getAttribute('aria-disabled') === 'true') {
       // Say why, for people who cannot see the grey or hover.
       if (b.title) setText(this.live, b.title);
@@ -339,6 +347,8 @@ export class CampaignUI {
     switch (cmd) {
       case 'more':
         return this.setMore(!this.tools.classList.contains('open'));
+      case 'rivals':
+        return this.setRivals(!this.rail.classList.contains('open'));
       case 'help':
         return this.handlers.onHelp();
       case 'settings':
@@ -393,6 +403,12 @@ export class CampaignUI {
       case 'age':
         return this.enterAge();
       case 'notice': {
+        const compact = window.innerHeight <= 480;
+        if (compact && !this.notices.classList.contains('open')) {
+          this.notices.classList.add('open');
+          return;
+        }
+        if (compact) this.notices.classList.remove('open');
         const n = noticesOf(c).find((x) => x.id === arg);
         if (!n) return;
         if (n.age) return this.enterAge();
@@ -401,6 +417,11 @@ export class CampaignUI {
         if (n.focus) this.handlers.onFocus(n.focus);
       }
     }
+  }
+
+  private setRivals(open: boolean): void {
+    this.rail.classList.toggle('open', open);
+    this.railToggle.setAttribute('aria-expanded', `${open}`);
   }
 
   private setMore(open: boolean): void {

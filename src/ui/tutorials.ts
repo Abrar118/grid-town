@@ -14,13 +14,27 @@ export interface Tutorial {
  * Every tutorial, in the order a player usually meets them. Each pops up once, the first time its
  * feature appears in play (main.ts decides when); the Help page lists them all.
  */
+/** The tip in the words of the device: phones have no keys and no hover. */
+export function tutorialText(t: Tutorial): string {
+  if (!window.matchMedia?.('(max-width: 760px), (max-height: 480px)')?.matches) return t.text;
+  return (
+    t.phoneText ??
+    t.text
+      .replace(/\s*\([A-Z0-9\u2013-]+\)/g, '')
+      .replace(/\bHover\b/g, 'Tap')
+      .replace(/\bhover\b/g, 'tap')
+      .replace(/\bClick\b/g, 'Tap')
+      .replace(/\bclick\b/g, 'tap')
+  );
+}
+
 export const TUTORIALS: readonly Tutorial[] = [
   {
     id: 'start',
     alt: 'The hand of cards at the bottom of the screen and an empty grass hex on the island ready for building.',
     title: 'Building',
     text: 'Pick a card from your hand at the bottom, then click an empty grass or sand hex to place it.',
-    phoneText: 'Tap a card below, then tap an open grass or sand hex to build.',
+    phoneText: 'Drag a card onto a hex to see its points, and let go to build. Or tap the card, then the hex.',
   },
   {
     id: 'score',
@@ -362,7 +376,7 @@ export class HelpModal {
       if (k === i) b.setAttribute('aria-current', 'true');
       else b.removeAttribute('aria-current');
     });
-    this.main.replaceChildren(el('h3', 'gt-help-title', t.title), tutorialPhoto(t), el('p', 'gt-help-text', t.text));
+    this.main.replaceChildren(el('h3', 'gt-help-title', t.title), tutorialPhoto(t), el('p', 'gt-help-text', tutorialText(t)));
     this.main.scrollTop = 0;
   }
 }

@@ -92,11 +92,18 @@ export class Pins {
     }
   }
 
-  place(project: (h: Hex) => { x: number; y: number }): void {
+  place(project: (h: Hex) => { x: number; y: number }, avoid?: DOMRect | null): void {
     for (const p of this.pins.values()) {
       const at = project(p.at);
-      const x = Math.round(at.x);
-      const y = Math.round(at.y);
+      let x = Math.round(at.x);
+      let y = Math.round(at.y);
+      if (avoid && p.node.classList.contains('isle')) {
+        // Keep island name ribbons clear of the rival rail box.
+        const pad = 12;
+        if (x > avoid.left - 60 && x < avoid.right + 60 && y - 92 < avoid.bottom + pad && y - 40 > avoid.top - pad) {
+          y = Math.round(avoid.bottom + 92 + pad);
+        }
+      }
       if (x === p.x && y === p.y) continue;
       if (p.x === undefined) p.node.classList.add('placed');
       p.x = x;

@@ -26,7 +26,7 @@ const keys = (i: TitleInfo, menu: 'main' | 'quick' | 'collection'): string[] =>
 
 describe('title menu', () => {
   it('lists Continue first only with a saved run', () => {
-    expect(keys(info(), 'main')).toEqual(['campaign', 'arcade', 'quick', 'collection', 'gfx']);
+    expect(keys(info(), 'main')).toEqual(['campaign', 'arcade', 'quick', 'free', 'collection', 'gfx']);
     const saved = info({ canContinue: true, continueLabel: 'Continue (Level 4)' });
     expect(keys(saved, 'main')[0]).toBe('continue');
     expect(title.titleMenus(saved).main[0].sub).toBe('Level 4');

@@ -114,7 +114,7 @@ export function newsHtml(c: Campaign): Panel {
     .reverse()
     .map(
       (e, i) =>
-        `<li class="${e.tone}" data-key="n${c.log.length - i}"><i style="background: ${e.about === undefined ? '#8a7a60' : leaderOf(c, e.about).css}"></i><span class="gt-label">Turn ${e.turn}</span><p>${esc(e.text)}</p></li>`,
+        `<li class="${e.tone}" data-key="n${c.log.length - i}"><i style="background: ${e.about === undefined ? '#355175' : leaderOf(c, e.about).css}"></i><span class="gt-label">Turn ${e.turn}</span><p>${esc(e.text)}</p></li>`,
     )
     .join('');
   return { head, body: section('log', '', items ? `<ul class="gt-cp-news">${items}</ul>` : '<p class="gt-cp-note-text">Nothing has happened yet.</p>') };

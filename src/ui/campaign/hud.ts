@@ -6,7 +6,7 @@ import { AGES, BUILDINGS } from '../../core';
 import { STORAGE } from '../../core/power';
 import type { BuildingKind, Hex, SeasonId } from '../../core/types';
 import { esc } from '../dom';
-import { MINIMAP_BEZEL, SEASON_ICONS, spriteImg } from '../frame/icons';
+import { SEASON_ICONS, spriteImg } from '../frame/icons';
 import { jobIcon, uiIcon } from './icons';
 import { cpResImg, cpStatImg } from './sprites';
 import { renderLeader } from './leaders';
@@ -106,7 +106,7 @@ export function turnHtml(c: Campaign): string {
   );
 }
 
-/** Round brass-bezel island chart in the left end of the bottom dock. */
+/** Round Toybox island chart in the left end of the bottom dock. */
 export function chartHtml(c: Campaign, sel: Selection): string {
   const spots: { f: FactionId; cx: number; cy: number; land: string; hall: string }[] = [];
   let minX = Infinity;
@@ -140,9 +140,9 @@ export function chartHtml(c: Campaign, sel: Selection): string {
     const [hx, hy] = toXY(hexOf(f.hall));
     const cx = mapX(hx);
     const cy = mapY(hy);
-    const land = pts.map(([x, y]) => `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="2.7" fill="${f.id === 0 ? '#7f9a4b' : '#6b7a4a'}"/>`).join('');
+    const land = pts.map(([x, y]) => `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="2.8" fill="${f.id === 0 ? '#57D145' : '#7BC76B'}"/>`).join('');
     const active = sel?.type === 'island' && sel.id === f.id;
-    const hall = `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${active ? 4.8 : 3.8}" fill="${leaderOf(c, f.id).css}" stroke="${active ? '#f4e8ca' : '#1b1108'}" stroke-width="${active ? 1.8 : 1.1}"/>`;
+    const hall = `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${active ? 5 : 4}" fill="${leaderOf(c, f.id).css}" stroke="${active ? '#FFD426' : '#162E4E'}" stroke-width="${active ? 2.2 : 1.5}"/>`;
     spots.push({ f: f.id, cx, cy, land, hall });
   }
   const dots = spots.map((s) => `${s.land}${s.hall}`).join('');
@@ -155,8 +155,7 @@ export function chartHtml(c: Campaign, sel: Selection): string {
     })
     .join('');
   return (
-    `<img class="gt-cp-chart-bezel" src="${MINIMAP_BEZEL}" alt="" draggable="false" aria-hidden="true">` +
-    `<div class="gt-cp-chart-face"><svg viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="49" fill="#1b3a47"/>${dots}</svg>${hits}</div>` +
+    `<div class="gt-cp-chart-face"><svg viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="49" fill="#2BA8FF"/>${dots}</svg>${hits}</div>` +
     `<span class="gt-cp-chart-lbl">Chart</span>`
   );
 }
@@ -166,7 +165,7 @@ export function chartHtml(c: Campaign, sel: Selection): string {
 export type Standing = ReturnType<typeof standing>;
 export const STANDING_TEXT: Record<Standing, string> = { war: 'At war', peace: 'At peace', ally: 'Your ally', vassal: 'Serves you', overlord: 'Rules you' };
 
-const CROWN = '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M3 18L2 7l6 4.5L12 4l4 7.5L22 7l-1 11z" fill="#f6d77a" stroke="#5a3d10" stroke-width="1.6" stroke-linejoin="round"/></svg>';
+const CROWN = '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M3 18L2 7l6 4.5L12 4l4 7.5L22 7l-1 11z" fill="#FFD426" stroke="#162E4E" stroke-width="1.8" stroke-linejoin="round"/></svg>';
 
 export function standingIcon(s: Standing): string {
   if (s === 'war') return uiIcon('sword', 15);
@@ -228,7 +227,7 @@ export function noticesOf(c: Campaign): Notice[] {
   return out;
 }
 
-const FLAME = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 2c1 4 6 6 6 12a6 6 0 0 1-12 0c0-3 2-4 2-7 2 1 3 2 3 4 2-2 2-5 1-9z" fill="#ee7a2b" stroke="#8a2c10" stroke-width="1.6" stroke-linejoin="round"/><path d="M12 13c1 2 3 2.5 3 5a3 3 0 0 1-6 0c0-2 2-3 3-5z" fill="#ffd34d"/></svg>';
+const FLAME = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 2c1 4 6 6 6 12a6 6 0 0 1-12 0c0-3 2-4 2-7 2 1 3 2 3 4 2-2 2-5 1-9z" fill="#E6392E" stroke="#162E4E" stroke-width="1.8" stroke-linejoin="round"/><path d="M12 13c1 2 3 2.5 3 5a3 3 0 0 1-6 0c0-2 2-3 3-5z" fill="#FFD426"/></svg>';
 export { FLAME };
 
 export const noticesHtml = (list: Notice[]): string =>

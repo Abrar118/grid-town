@@ -2,7 +2,7 @@
 import type { Res, Stance } from '../../campaign/types';
 import type { BuildingKind } from '../../core/types';
 
-const INK = '#4d331c';
+const INK = '#162E4E';
 
 const svg = (art: string, size: number) =>
   `<svg viewBox="0 0 32 32" width="${size}" height="${size}" aria-hidden="true" focusable="false"><g stroke="${INK}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">${art}</g></svg>`;

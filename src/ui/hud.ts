@@ -18,7 +18,7 @@ import {
 } from '../core';
 import type { UIHandlers } from './api';
 import { ICON, el, esc, setText, signed } from './dom';
-import { AGE_ICONS, BRIDGE_SPRITES, LINK_ICONS, MINIMAP_BEZEL, SEASON_ICONS, STAT_ICONS, UTIL_ICONS, spriteImg } from './frame/icons';
+import { BRIDGE_SPRITES, LINK_ICONS, MINIMAP_BEZEL, SEASON_ICONS, STAT_ICONS, UTIL_ICONS, spriteImg } from './frame/icons';
 import { stateMinimapSvg } from './minimap';
 import { bridgeAvailable, formatHudBanner, strikeLine } from './modes-logic';
 import {
@@ -95,6 +95,8 @@ export class Hud {
   private score = el('span', 'gt-stat-val gt-score');
   private pipBox = el('div', 'gt-pips');
   private pips = [0, 1, 2, 3].map(() => el('span', 'gt-pip'));
+  private phoneDistStat = el('button', 'gt-stat gt-phone-dist-stat') as HTMLButtonElement;
+  private phoneDistVal = el('span', 'gt-stat-val');
 
   // Right utility buttons
   private topRight = el('div', 'gt-top-right');
@@ -215,6 +217,11 @@ export class Hud {
     this.pipBox.append(...this.pips);
     this.scoreStat.append(scoreStack, this.pipBox);
 
+    this.phoneDistStat.type = 'button';
+    this.phoneDistStat.innerHTML = spriteImg(UTIL_ICONS.districts, 18, 'gt-stat-ico');
+    this.phoneDistStat.append(this.phoneDistVal);
+    this.phoneDistStat.addEventListener('click', onOpenDistricts);
+
     topCenter.append(
       this.bldStat,
       this.divBld,
@@ -225,6 +232,7 @@ export class Hud {
       this.powerRow,
       this.divPower,
       this.scoreStat,
+      this.phoneDistStat,
     );
 
     // Top right: square brass-and-leather utility buttons
@@ -253,7 +261,7 @@ export class Hud {
     this.helpBtn.addEventListener('click', onOpenHelp);
 
     this.gfxBtn.type = 'button';
-    this.gfxBtn.innerHTML = spriteImg(AGE_ICONS.industrial, 20);
+    this.gfxBtn.innerHTML = spriteImg(UTIL_ICONS.settings, 20);
     this.gfxBtn.title = 'Settings (G)';
     this.gfxBtn.setAttribute('aria-label', 'Settings');
     this.gfxBtn.addEventListener('click', onOpenSettings);
@@ -267,6 +275,7 @@ export class Hud {
     this.more.type = 'button';
     this.more.innerHTML = CHEVRON;
     this.more.setAttribute('aria-label', 'More');
+    this.more.title = 'Show or hide wishes, blessing and undo';
     this.more.setAttribute('aria-expanded', 'false');
     this.more.addEventListener('click', () => moreToggle());
     const moreToggle = (): void => {
@@ -277,7 +286,7 @@ export class Hud {
     this.topRight.append(this.undo, this.districtsBtn, this.hazardsBtn, this.mute, this.helpBtn, this.gfxBtn, this.menuBtn, this.more);
     this.topBar.append(topLeft, topCenter, this.topRight);
 
-    // Run-mode side walnut control box (hidden in Free build)
+    // Run-mode side control box (hidden in Free build)
     this.reroll.type = 'button';
     this.reroll.addEventListener('click', () => (this.riddle ? handlers.onRetryLevel() : handlers.onReroll()));
     this.hintBtn.type = 'button';
@@ -357,7 +366,12 @@ export class Hud {
       if (phone.matches) {
         quick.append(this.hintBtn, this.reroll, this.bridge);
         this.nuclearLinksQuick.append(this.bridgeTypesBox);
+        // The bottom dock is hidden on phones: its panel becomes the drawer under the top bar (the arrow button).
+        this.sideCard.prepend(runMeta);
+        hud.append(this.sideCard);
       } else {
+        runLeft.append(runMeta);
+        this.runDock.append(this.sideCard);
         this.row.append(this.reroll, this.hintBtn, this.runUndo, this.buy, this.runDist);
         this.bridgeWrap.append(this.bridge);
         this.sideCard.append(this.bridgeTypesBox);
@@ -367,7 +381,7 @@ export class Hud {
     phone.addEventListener('change', arrange);
     arrange();
 
-    // Objectives & storm walnut board (top-left under top bar)
+    // Objectives & storm board (top-left under top bar)
     this.objBox.hidden = true;
     this.objBox.setAttribute('aria-label', 'Level objectives');
     this.stormBar.setAttribute('role', 'progressbar');
@@ -428,7 +442,10 @@ export class Hud {
     // Buildings count (free build)
     this.bldStat.hidden = !isFree;
     this.divBld.hidden = !isFree;
+    this.bldStat.title = 'Buildings you have placed';
     if (isFree) setText(this.bldVal, String(countBuildings(s)));
+    this.banner.title = isFree ? `Season: ${season.name}` : `${banner.primary}, ${banner.secondary}`;
+    this.scoreStat.title = 'Score';
 
     // Coins
     this.coinStat.hidden = riddle;
@@ -450,6 +467,7 @@ export class Hud {
       this.bar.setAttribute('aria-valuemax', String(target));
       setText(this.barText, `${s.score} / ${target}`);
       setText(this.goalLabel, banner.goalLabel);
+      this.goalStat.title = `Score ${s.score}. Reach ${target} before the season ends`;
     }
 
     // Power tube gauge & leak countdown
@@ -491,6 +509,10 @@ export class Hud {
     const formed = s.districts?.length ?? 0;
     this.districtsBtn.title = `District Book: ${formed} formed (D)`;
     this.districtsBtn.setAttribute('aria-label', `District Book, ${formed} formed`);
+    this.phoneDistStat.hidden = isFree || this.districtsBtn.hidden;
+    setText(this.phoneDistVal, String(formed));
+    this.phoneDistStat.title = `District Book: ${formed} formed (D)`;
+    this.phoneDistStat.setAttribute('aria-label', `District Book, ${formed} formed`);
 
     if (this.lastMuted !== muted) {
       this.lastMuted = muted;
@@ -531,6 +553,7 @@ export class Hud {
     if (riddle) setHtml(this.reroll, 'restart', `${RESTART}<span>${word('Restart')}</span>`);
     else setHtml(this.reroll, `${s.rerolls}`, `${ICON.dice}<span>${word('Reroll ')}${s.rerolls}</span><kbd class="fr-kbd">R</kbd>`);
     this.reroll.setAttribute('aria-label', riddle ? 'Restart' : `Reroll, ${s.rerolls} left`);
+    this.reroll.title = riddle ? 'Start this riddle again' : `Reroll: swap your cards for new ones, ${s.rerolls} left (R)`;
 
     this.hintBtn.hidden = !isArcade;
     const hints = s.hints ?? 0;
@@ -544,7 +567,7 @@ export class Hud {
     this.runUndo.setAttribute('aria-label', undoAria);
 
     this.runDist.hidden = this.districtsBtn.hidden;
-    setHtml(this.runDist, `rd:${formed}`, `${spriteImg(UTIL_ICONS.districts, 18)}<span>Dist ${formed}</span><kbd class="fr-kbd">D</kbd>`);
+    setHtml(this.runDist, `rd:${formed}`, `${spriteImg(UTIL_ICONS.districts, 18)}<span>Districts ${formed}</span><kbd class="fr-kbd">D</kbd>`);
     this.runDist.setAttribute('aria-label', `District Book, ${formed} formed`);
 
     setText(this.open, s.requests.length === 1 ? '1 wish' : `${s.requests.length} wishes`);

@@ -1,21 +1,27 @@
-/* Borrowed time, storms, relics, tooltip extras, District Book — Harbour Master's Desk style. */
+/* Borrowed time, storms, relics, tooltip extras, District Book — Toybox style (zero gradients, zero blur). */
 
-/* ---------- Borrowed time: rust-brass warning plate ---------- */
+/* ---------- Borrowed time: tomato red warning plate ---------- */
+.gt-turn.overtime {
+  background: var(--tb-red);
+  color: var(--tb-white);
+  border-color: var(--tb-ink);
+  box-shadow: 0 3px 0 var(--tb-red-edge);
+}
 .gt-turn.overtime::before {
-  background: linear-gradient(180deg, #8c2e20, #4e170e);
-  border-color: var(--brass-hi);
+  background: var(--tb-red);
+  border-color: var(--tb-ink);
 }
 .gt-turn.overtime::after {
   content: '';
   position: absolute;
-  inset: -4px -8px;
+  inset: -4px;
   z-index: -1;
   pointer-events: none;
-  border: 2px solid #e08860;
-  opacity: 0.7;
+  border: 2.5px solid var(--tb-yellow);
+  border-radius: 12px;
   animation: gt-overtime 1.6s ease-in-out infinite;
 }
-@keyframes gt-overtime { 50% { opacity: 0.2; } }
+@keyframes gt-overtime { 50% { opacity: 0.25; } }
 
 /* ---------- Hint and Districts buttons ---------- */
 .gt-tools-row { margin-top: 8px; gap: 6px; }
@@ -25,107 +31,169 @@
 /* ---------- Storm panel ---------- */
 .gt-storm {
   margin-bottom: 9px;
-  padding: 8px 10px 9px;
-  border-radius: 2px;
-  border: 1.5px solid var(--rust-hi);
-  background: rgba(94, 29, 19, 0.22);
+  padding: 9px 11px 10px;
+  border-radius: 12px;
+  border: 2.5px solid var(--tb-ink);
+  background: #FFF0EE;
+  box-shadow: 0 3px 0 var(--tb-red-edge);
+  color: var(--tb-ink);
   display: grid;
-  gap: 4px;
+  gap: 5px;
 }
 .gt-storm-name {
   font-family: var(--font-display);
-  font-weight: 800;
+  font-weight: 700;
   font-size: 16px;
   line-height: 1.15;
-  color: #f4e8ca;
+  color: var(--tb-red-edge);
 }
 .gt-storm-bar {
   position: relative;
-  height: 11px;
-  border-radius: 1px;
+  height: 12px;
+  border-radius: 999px;
   overflow: hidden;
-  background: #141c20;
-  border: 2px solid var(--brass-dk);
-  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.8);
+  background: var(--tb-white);
+  border: 2px solid var(--tb-ink);
 }
 .gt-storm-fill {
   position: absolute;
   inset: 0;
   transform-origin: left center;
-  background: linear-gradient(180deg, #d8644c 0%, #a63d2b 55%, #6e2216 100%);
-  transition: transform 0.45s ease;
+  background: var(--tb-red);
+  transition: transform 0.35s ease;
 }
-.gt-storm-hp { font-size: 13px; font-weight: 700; color: var(--ink-muted); font-variant-numeric: tabular-nums; }
-.gt-storm-line { font-size: 13px; font-weight: 700; line-height: 1.25; color: var(--ink-light); }
-.gt-storm-line.wither { color: #e8c980; }
-.gt-storm-line.ignite { color: #ffad96; }
-.gt-storm-line.freeze { color: #b8e0f0; }
+.gt-storm-hp {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--tb-ink);
+  font-variant-numeric: tabular-nums;
+}
+.gt-storm-line {
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--tb-ink);
+}
+.gt-storm-line.wither { color: #7C4F00; }
+.gt-storm-line.ignite { color: var(--tb-red-edge); }
+.gt-storm-line.freeze { color: var(--tb-sky-deep); }
 
 /* ---------- Carried relics ---------- */
-.gt-relics { display: flex; gap: 6px; margin-top: 8px; }
+.gt-relics { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .gt-relic { display: block; line-height: 0; }
 
-/* ---------- Tooltip extras (aged parchment tags) ---------- */
+/* ---------- Tooltip extras ---------- */
 .gt-tip-marvel {
-  margin: 4px 0;
-  padding: 4px 8px;
-  border-radius: 2px;
-  font-size: 13px;
+  margin: 5px 0;
+  padding: 5px 9px;
+  border-radius: 10px;
+  font-size: 12.5px;
   line-height: 1.3;
-  color: var(--ink-dark);
-  background: rgba(235, 204, 134, 0.5);
-  border: 1px solid var(--brass-dk);
+  color: var(--tb-ink);
+  background: var(--tb-ice);
+  border: 2px solid var(--tb-sky-edge);
 }
-.gt-tip-marvel b { display: block; font-family: var(--font-display); font-size: 14.5px; color: var(--ink-dark); }
-.gt-tip-forms {
-  margin: 4px 0;
-  padding: 3px 9px;
-  border-radius: 2px;
+.gt-tip-marvel b {
+  display: block;
   font-family: var(--font-display);
-  font-weight: 800;
-  font-size: 15px;
-  line-height: 1.2;
-  color: var(--ink-dark);
-  background: linear-gradient(180deg, #ebd08c, #c29548);
-  border: 1.5px solid #261608;
+  font-size: 14px;
+  color: var(--tb-ink);
 }
-.gt-tip-frozen { margin-top: 4px; font-weight: 700; font-size: 13px; color: #1c4d66; }
-.gt-tip-needs { margin-top: 6px; padding-top: 5px; border-top: 1px dashed rgba(78, 52, 22, 0.45); font-size: 13px; line-height: 1.35; color: var(--ink-dark); }
-.gt-tip-needs-h { font-weight: 800; color: #8c2818; }
+.gt-tip-forms {
+  margin: 5px 0;
+  padding: 4px 10px;
+  border-radius: 10px;
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 14px;
+  line-height: 1.2;
+  color: var(--tb-ink);
+  background: var(--tb-yellow);
+  border: 2px solid var(--tb-ink);
+  box-shadow: 0 2px 0 var(--tb-yellow-edge);
+}
+.gt-tip-frozen {
+  margin-top: 4px;
+  font-weight: 800;
+  font-size: 12.5px;
+  color: var(--tb-sky-deep);
+}
+.gt-tip-needs {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 2px solid var(--tb-ice-edge);
+  font-size: 12.5px;
+  line-height: 1.35;
+  color: var(--tb-ink);
+}
+.gt-tip-needs-h { font-weight: 800; color: var(--tb-red-edge); }
 .gt-tip-need { display: flex; gap: 5px; }
 .gt-tip-need i { flex: none; width: 12px; font-style: normal; text-align: center; }
 .gt-tip-need span { flex: 1; }
-.gt-tip-need.ok { color: #2f5e1e; }
+.gt-tip-need.ok { color: #1E6B16; }
 
 /* ---------- District Book ---------- */
-.gt-districts .gt-help-body { display: block; overflow-y: auto; margin: 0; padding: 16px 20px; }
-.gt-dist-grid { list-style: none; margin: 6px 0 14px; padding: 2px; display: grid; grid-template-columns: repeat(auto-fill, minmax(196px, 1fr)); gap: 10px; }
+.gt-districts .gt-help-body {
+  display: block;
+  overflow-y: auto;
+  margin: 0;
+  padding: 16px 20px;
+}
+.gt-dist-grid {
+  list-style: none;
+  margin: 6px 0 14px;
+  padding: 2px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(196px, 1fr));
+  gap: 10px;
+}
 .gt-dist {
-  padding: 8px 10px;
-  border-radius: 2px;
-  background: rgba(255, 248, 228, 0.62);
-  border: 1.5px solid var(--brass-dk);
-  color: var(--ink-dark);
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--tb-white);
+  border: 2.5px solid var(--tb-ink);
+  box-shadow: 0 3px 0 var(--tb-white-edge);
+  color: var(--tb-ink);
 }
 .gt-dist.unfound {
-  background: rgba(110, 77, 27, 0.1);
-  border: 1.5px dashed rgba(110, 77, 27, 0.5);
-  color: var(--ink-soft);
+  background: var(--qt-sand);
+  border: 2px dashed var(--tb-slate);
+  box-shadow: none;
+  color: var(--tb-slate);
 }
-.gt-dist-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-.gt-dist-head b { font-family: var(--font-display); font-size: 16px; line-height: 1.15; color: var(--ink-dark); }
-.gt-dist-bonus { flex: none; font-weight: 800; font-size: 13px; color: #2f5e1e; }
-.gt-dist-pics { display: flex; gap: 5px; margin: 6px 0; }
+.gt-dist-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.gt-dist-head b {
+  font-family: var(--font-display);
+  font-size: 16px;
+  line-height: 1.15;
+  color: var(--tb-ink);
+}
+.gt-dist-bonus {
+  flex: none;
+  font-weight: 800;
+  font-size: 12.5px;
+  color: #1E6B16;
+}
+.gt-dist-pics { display: flex; gap: 6px; margin: 7px 0; }
 .gt-dist-pics img {
   width: 44px;
   height: 44px;
   object-fit: contain;
-  border-radius: 2px;
-  border: 2px solid var(--walnut);
-  background: radial-gradient(ellipse at 50% 38%, #544028, #2b1e14);
+  border-radius: 10px;
+  border: 2px solid var(--tb-ink);
+  background: var(--tb-ice);
 }
-.gt-dist.unfound img { opacity: 0.65; filter: sepia(0.55) saturate(0.75); }
-.gt-dist p { margin: 0; font-size: 13px; line-height: 1.3; }
+.gt-dist.unfound img {
+  opacity: 0.5;
+  filter: grayscale(0.85);
+  background: var(--qt-sand-deep);
+}
+.gt-dist p { margin: 0; font-size: 12.5px; line-height: 1.3; }
 
 @media (prefers-reduced-motion: reduce) {
   .gt-turn.overtime::after { animation: none; }
