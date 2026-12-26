@@ -2,19 +2,23 @@ import { findBridgeBetween } from './archipelago';
 import { buildingName } from './data';
 import { districtSpots } from './districts';
 import {
-  canBuildBridge, canExtinguish, canPlace, evaluateCondition, gameMode, isIslandConnected, isRiddle, islandIds, neededKinds, newGame,
-  objectiveProgress, place, shipRoutes,
+  canExtinguish, canPlace, evaluateCondition, gameMode, isIslandConnected, isRiddle, islandIds, neededKinds, newGame,
+  nuclearTools, objectiveProgress, place, shipRoutes,
 } from './game';
 import { growthNeeds } from './growth';
-import { key } from './hex';
+import { distance, key, neighbors } from './hex';
 import { getLevel } from './levels';
-import { SMOKE_RADIUS } from './scoring';
-import type { BuildingKind, GameEvent, GameState, Hex } from './types';
+import { POWER, powerNets, wasteShort } from './power';
+import { SMOKE_RADIUS, maglevsAt } from './scoring';
+import { canBuildBridge, maglevCost, maglevError, wayCost, wayError } from './transit';
+import type { BuildingKind, GameEvent, GameState, Hex, Way } from './types';
 
 /** A good next step, for the Hint button and for the bot that proves every level can be won. */
 export type Advice =
   | { type: 'place'; handIndex: number; at: Hex; why: string }
   | { type: 'bridge'; from: Hex; to: Hex; why: string }
+  | { type: 'maglev'; from: Hex; to: Hex; why: string }
+  | { type: 'way'; at: Hex; way: Way; why: string }
   | { type: 'extinguish'; at: Hex; why: string }
   | { type: 'reroll'; why: string }
   /** Riddles only: the last move left the stored answer. */
@@ -46,6 +50,11 @@ function goalLevels(state: GameState): Map<BuildingKind, number> {
     // A Mill needs a Bazaar, a Guildhouse needs a Bazaar, a Cathedral needs Houses.
     if (c.kind === 'workshop' || c.kind === 'inn') goal.set('market', Math.max(2, goal.get('market') ?? 0));
     if (c.kind === 'chapel' || c.kind === 'market' || c.kind === 'garden') goal.set('cottage', Math.max(2, goal.get('cottage') ?? 0));
+    if (c.kind === 'habspire') {
+      goal.set('exchange', Math.max(1, goal.get('exchange') ?? 0));
+      goal.set('market', Math.max(1, goal.get('market') ?? 0));
+      if (c.minLevel! >= 3) goal.set('maglevhub', Math.max(1, goal.get('maglevhub') ?? 0));
+    }
   }
   return goal;
 }
@@ -86,6 +95,99 @@ function bridgeAdvice(state: GameState): Advice | null {
   return wanted || full ? { type: 'bridge', from: best.from, to: best.to, why: 'You can afford a bridge to the next island.' } : null;
 }
 
+function maglevAdvice(state: GameState): Advice | null {
+  if (!nuclearTools(state)) return null;
+  const obj = getLevel(state.levelId!)?.objective ?? [];
+  const cells = Object.values(state.cells);
+  const built = cells.filter((c) => c.building);
+  if (built.length < 2) return null;
+
+  // 1. Connect an unconnected island that already has a building.
+  const apart = islandIds(state).filter((id) => !isIslandConnected(state, id));
+  const wantLink = apart.length > 0 && (
+    obj.some((c) => c.type === 'connectAll' || c.type === 'connectN' || c.type === 'maglevs') ||
+    !cells.some((c) => isIslandConnected(state, c.islandId ?? 0) && canPlace(state, c))
+  );
+  if (wantLink) {
+    let best: { from: Hex; to: Hex; cost: number; score: number } | null = null;
+    for (const a of built.filter((c) => isIslandConnected(state, c.islandId ?? 0))) {
+      for (const b of built.filter((c) => !isIslandConnected(state, c.islandId ?? 0))) {
+        if (maglevError(state, a, b) !== null) continue;
+        const cost = maglevCost(state, a, b);
+        const hubBonus = (a.building!.kind === 'maglevhub' ? 10 : 0) + (b.building!.kind === 'maglevhub' ? 10 : 0);
+        const score = hubBonus - cost;
+        if (!best || score > best.score) best = { from: { q: a.q, r: a.r }, to: { q: b.q, r: b.r }, cost, score };
+      }
+    }
+    if (best) return { type: 'maglev', from: best.from, to: best.to, why: 'Run a maglev to link this island.' };
+  }
+
+  // 2. Grow a Hab Tower into a Hab Spire when the level asks for one.
+  const spireCond = obj.find((c) => c.type === 'buildCount' && c.kind === 'habspire' && (c.minLevel ?? 1) >= 3);
+  if (spireCond && !evaluateCondition(state, spireCond).done) {
+    const tower = built.find((c) => c.building!.kind === 'habspire' && c.building!.level === 2 && maglevsAt(state, c) === 0);
+    if (tower) {
+      let best: { to: Hex; cost: number } | null = null;
+      for (const other of built) {
+        if (other === tower || maglevError(state, tower, other) !== null) continue;
+        const cost = maglevCost(state, tower, other);
+        if (!best || cost < best.cost) best = { to: { q: other.q, r: other.r }, cost };
+      }
+      if (best) return { type: 'maglev', from: { q: tower.q, r: tower.r }, to: best.to, why: 'Run a maglev to the Hab Tower to grow a Hab Spire.' };
+    }
+  }
+
+  // 3. Satisfy a maglevs objective once islands are already linked (or on a single island).
+  const magCond = obj.find((c) => c.type === 'maglevs');
+  if (magCond && !evaluateCondition(state, magCond).done) {
+    // Wait until a far island exists or we'd prefer connecting an unconnected island first.
+    const canWaitForIsland = apart.length > 0 && built.every((c) => isIslandConnected(state, c.islandId ?? 0)) && state.turn < state.turnsPerSeason * 2 - 4;
+    if (!canWaitForIsland) {
+      let best: { from: Hex; to: Hex; cost: number } | null = null;
+      for (let i = 0; i < built.length; i++) {
+        for (let j = i + 1; j < built.length; j++) {
+          const a = built[i];
+          const b = built[j];
+          if (maglevError(state, a, b) !== null) continue;
+          const cost = maglevCost(state, a, b);
+          if (!best || cost < best.cost) best = { from: { q: a.q, r: a.r }, to: { q: b.q, r: b.r }, cost };
+        }
+      }
+      if (best) return { type: 'maglev', from: best.from, to: best.to, why: 'Run a maglev between these buildings.' };
+    }
+  }
+  return null;
+}
+
+function wayAdvice(state: GameState): Advice | null {
+  if (!nuclearTools(state)) return null;
+  const obj = getLevel(state.levelId!)?.objective ?? [];
+  const wayCond = obj.find((c) => c.type === 'ways' && !evaluateCondition(state, c).done);
+  if (!wayCond || wayCond.type !== 'ways') return null;
+  // Don't spend down the last coins while an island still needs a bridge or maglev.
+  const apart = islandIds(state).some((id) => !isIslandConnected(state, id));
+  const needLink = apart && obj.some((c) => c.type === 'connectAll' || c.type === 'connectN' || c.type === 'maglevs' || c.type === 'minBridges');
+  const reserve = needLink && state.turn < state.turnsPerSeason * 2 - 4 ? 10 : 0;
+  if (state.coins < wayCost(state) + reserve) return null;
+
+  const way = wayCond.way;
+  const spots = Object.values(state.cells).filter((c) => wayError(state, c, way) === null);
+  if (spots.length === 0) return null;
+  const score = (h: Hex): number => {
+    let v = 0;
+    for (const n of neighbors(h)) {
+      const nc = state.cells[key(n)];
+      if (!nc) continue;
+      if (nc.way === way) v += 3;
+      if (way === 'road' && (nc.building?.kind === 'market' || nc.building?.kind === 'exchange')) v += 5;
+      if (way === 'rail' && nc.building?.kind === 'railstation') v += 6;
+    }
+    return v - distance({ q: 0, r: 0 }, h) * 0.05;
+  };
+  const best = spots.sort((a, b) => score(b) - score(a))[0];
+  return { type: 'way', at: { q: best.q, r: best.r }, way, why: `Lay a ${way === 'road' ? 'road' : 'railway'} here.` };
+}
+
 /** The next step of a riddle's stored answer, or "take the last one back" once the player has left it. */
 function riddleAdvice(state: GameState): Advice | null {
   const riddle = getLevel(state.levelId!)!.riddle!;
@@ -117,6 +219,10 @@ export function suggestMove(state: GameState): Advice | null {
   if (fire) return { type: 'extinguish', at: { q: fire.q, r: fire.r }, why: 'Put this fire out before the building is lost.' };
   const bridge = arcade ? bridgeAdvice(state) : null;
   if (bridge) return bridge;
+  const maglev = arcade ? maglevAdvice(state) : null;
+  if (maglev) return maglev;
+  const way = arcade ? wayAdvice(state) : null;
+  if (way) return way;
 
   const wanted = neededKinds(state);
   const allDone = objectiveProgress(state).every((c) => c.done);
@@ -134,6 +240,17 @@ export function suggestMove(state: GameState): Advice | null {
   const bridges = obj.some((c) => c.type === 'connectAll' || c.type === 'connectN' || c.type === 'minBridges');
   const apart = islandIds(state).some((id) => !isIslandConnected(state, id));
   const marks = new Set((state.storm?.marks ?? []).map(key));
+  const nuclear = nuclearTools(state);
+  const nets = nuclear ? powerNets(state) : [];
+  const shortPower = nets.some((n) => n.short);
+  const wantPower = obj.some((c) => c.type === 'poweredAtEnd');
+  const wantNoLeak = obj.some((c) => c.type === 'noLeak');
+  const leakRisk = nuclear && wasteShort(state);
+  const urgentLeak = leakRisk && state.leakIn !== undefined && state.leakIn <= 3;
+  const wantSpire3 = obj.some((c) => c.type === 'buildCount' && c.kind === 'habspire' && (c.minLevel ?? 1) >= 3 && !evaluateCondition(state, c).done);
+  const wantMaglev = obj.some((c) => (c.type === 'maglevs' || c.type === 'connectAll' || c.type === 'connectN') && !evaluateCondition(state, c).done);
+  const totalTurns = state.turnsPerSeason * (lvl?.seasonTargets.length ?? 2);
+  const lateGame = totalTurns - state.turn <= 4;
 
   let best: { handIndex: number; at: Hex; value: number; why: string } | null = null;
   const seen = new Set<string>();
@@ -151,6 +268,27 @@ export function suggestMove(state: GameState): Advice | null {
       if (bridges && apart && card.kind === 'market') value += 15;
       if (card.kind === 'harbor' && shipRoutes(after).length > routes) value += 200;
       if (card.kind === 'harbor' && wanted.has('harbor') && !has('harbor')) value += 120;
+      if (nuclear) {
+        const island = c.islandId ?? 0;
+        const connected = isIslandConnected(state, island);
+        const islandHasBuilding = Object.values(state.cells).some((x) => (x.islandId ?? 0) === island && x.building);
+        if (card.kind === 'maglevhub' && wantMaglev && !connected && !islandHasBuilding) value += 220;
+        if (card.kind === 'maglevhub' && wantSpire3 && !Object.values(state.cells).some((x) => x.building?.kind === 'maglevhub')) value += 25;
+        if ((card.kind === 'caskyard' || card.kind === 'vault') && leakRisk) value += urgentLeak ? 400 : wantNoLeak ? 240 : 120;
+        if (card.kind === 'reactor' && wantNoLeak && leakRisk && !state.hand.some((h) => h.kind === 'caskyard' || h.kind === 'vault')) value -= urgentLeak ? 300 : 120;
+        const p = POWER[card.kind];
+        if (p?.makes && (shortPower || (wantPower && lateGame))) {
+          const net = nets.find((n) => n.islands.includes(island));
+          if (net?.short) value += 180 + (net.used - net.made) * 15;
+          else if (wantPower && shortPower) value += 40;
+        }
+        if (p?.uses && wantPower && shortPower && !wanted.has(card.kind) && lateGame) value -= 60;
+        if (card.kind === 'habspire' && wantSpire3) value += 35;
+        if ((card.kind === 'exchange' || card.kind === 'market') && wantSpire3) {
+          const nearHab1 = Object.values(state.cells).some((x) => x.building?.kind === 'habspire' && x.building.level === 1 && distance(x, c) <= 2);
+          if (nearHab1) value += 60;
+        }
+      }
       if (noSmoke) value += SMOKE_RADIUS[card.kind] !== undefined ? -25 : card.kind === 'park' ? 25 : 0;
       if (spread?.type === 'kindOnEachIsland' && card.kind === spread.kind && !has(card.kind)) value += 60;
       if (marks.has(key(c))) value -= 6;

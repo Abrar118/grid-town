@@ -5,7 +5,7 @@ import { recomputePollution } from '../core/scoring';
 import type { Cell, CellKey } from '../core/types';
 import { BEACON_PARTS, JOBS, LEADERS, RES_VALUE, SOLDIERS_PER_SHIP } from './data';
 import {
-  armyPower, costOf, giftWarmth, guardOf, incomeOf, islandName, isDamaged, joyOf, landOf, buildingsOf, capOf, giftSize, makesPer, offerCost, raidTurns, routeTurns, skillOf, slotsAt, spotBonus, standing, unity, whyNot, workersAt,
+  armyPower, costOf, giftWarmth, guardOf, incomeOf, islandName, isDamaged, joyOf, landOf, buildingsOf, capOf, giftSize, makesPer, offerCost, powerOf, raidTurns, routeTurns, skillOf, slotsAt, spotBonus, standing, unity, whyNot, workersAt,
 } from './rules';
 import type { ActResult, Action, Campaign, CampaignEvent, Faction, FactionId, LogEntry, Offer, Outcome, Person, Res, Store } from './types';
 import { endWar, sendHome, shift, startWar } from './war';
@@ -128,6 +128,9 @@ export function perform(d: Campaign, f: FactionId, a: Action, ev: CampaignEvent[
       d.cells[key(a.at)] = { ...d.cells[key(a.at)], building: { kind: a.kind, level: 1, placedTurn: d.turn } };
       resmoke(d, f);
       ev.push({ type: 'built', at: a.at, kind: a.kind, faction: f });
+      if (mine && a.kind === 'reactor' && powerOf(d, f).unserved > 0) {
+        news(d, ev, 'Your reactor has no place for its waste. Build a Cask Yard or Deep Vault.', 'bad', 0);
+      }
       break;
     case 'improve': {
       const b = d.cells[key(a.at)].building!;

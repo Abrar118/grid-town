@@ -117,6 +117,18 @@ def material(key):
     elif kind == "thatch":
         straw = g.noise(g.vec(g.math("MULTIPLY", px, 10.0), g.math("MULTIPLY", py, 10.0), g.math("MULTIPLY", pz, 1.5)), 14.0, 3.0)
         rough, bump, strength, var = 0.95, straw, 0.007, [(straw, 0.9)]
+    elif kind == "ashlar":  # large dressed sandstone blocks
+        base, h = brick(0.15, 0.075, 0.004, shade(color, 0.76))
+        rough, strength = 0.86, 0.0025
+        bump = g.math("ADD", h, g.math("MULTIPLY", g.noise(pos, 30.0), 0.35))
+        var = [(g.noise(pos, 6.0), 0.14), (fine, 0.06)]
+    elif kind == "ceramic":  # smooth white panels with faint seams
+        base, h = brick(0.17, 0.12, 0.0028, shade(color, 0.8))
+        rough, strength, bump = 0.38, 0.0008, h
+        var = [(g.noise(pos, 5.0), 0.05)]
+    elif kind == "concrete":
+        rough, bump, strength = 0.9, g.noise(pos, 40.0, 4.0), 0.0018
+        var = [(g.noise(pos, 6.0), 0.2), (fine, 0.1)]
     elif kind == "metal":
         rough, var = 0.42, [(g.noise(pos, 30.0), 0.18)]
     elif kind == "gold":
@@ -299,7 +311,7 @@ def resize(a, size):
                      for c in range(a.shape[2])], axis=-1)
 
 
-def baked_maps(ob, out, name, color_size, light_size, normal_size, ground=True, samples=96):
+def baked_maps(ob, out, name, color_size, light_size, normal_size, ground=True, samples=96, quality=88):
     """Bake albedo x (soft sky shadows + corner darkening + bounce light), plus normal and roughness maps."""
     mats = list(ob.data.materials)
     ground_ob = None
@@ -328,7 +340,7 @@ def baked_maps(ob, out, name, color_size, light_size, normal_size, ground=True, 
     shadow = 0.28 + 0.72 * np.power(np.clip(lum, 0, 1.12), 0.85)
     factor = shadow[..., None] * (1 + (np.clip(tint, 0.7, 1.35) - 1) * 0.7)
     color = albedo * resize(factor, color_size)
-    to_img(srgb(color)).save(f"{out}/{name}_c.webp", quality=88, method=5)
+    to_img(srgb(color)).save(f"{out}/{name}_c.webp", quality=quality, method=5)
     to_img(normal).save(f"{out}/{name}_n.webp", quality=88, method=5)
     to_img(rough).save(f"{out}/{name}_r.webp", quality=80, method=5)
     if ground_ob:

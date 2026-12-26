@@ -175,6 +175,34 @@ describe('nobody gets stuck', () => {
     expect(suggestMove(newGame(1, { mode: 'arcade', levelId: 3 }))).not.toBeNull();
     expect(suggestMove(newGame(1))).not.toBeNull();
   });
+
+  it('suggests nuclear goals: maglev to unconnected island, cask yard for reactor, and power when short', () => {
+    // Maglev to unconnected island on level 32
+    let s32 = newGame(1, { mode: 'arcade', levelId: 32 });
+    const home = Object.values(s32.cells).find((c) => c.islandId === 0 && canPlace(s32, c, 'cottage'))!;
+    const far = Object.values(s32.cells).find((c) => c.islandId === 1 && canPlace(s32, c, 'maglevhub'))!;
+    s32 = place({ ...s32, coins: 20, hand: [{ id: 1, kind: 'cottage' }, ...s32.hand.slice(1)] }, 0, home).state;
+    s32 = place({ ...s32, coins: 20, hand: [{ id: 2, kind: 'maglevhub' }, ...s32.hand.slice(1)] }, 0, far).state;
+    expect(suggestMove(s32)?.type).toBe('maglev');
+
+    // Cask Yard when Reactor has no waste storage on level 33
+    let s33 = newGame(1, { mode: 'arcade', levelId: 33 });
+    const coast = Object.values(s33.cells).find((c) => canPlace(s33, c, 'reactor'))!;
+    s33 = place({ ...s33, hand: [{ id: 1, kind: 'reactor' }, ...s33.hand.slice(1)] }, 0, coast).state;
+    s33 = { ...s33, hand: [{ id: 2, kind: 'cottage' }, { id: 3, kind: 'caskyard' }, { id: 4, kind: 'garden' }, { id: 5, kind: 'farm' }] };
+    const caskTip = suggestMove(s33);
+    expect(caskTip?.type).toBe('place');
+    if (caskTip?.type === 'place') expect(s33.hand[caskTip.handIndex].kind).toBe('caskyard');
+
+    // More power when short on level 31
+    let s31 = newGame(1, { mode: 'arcade', levelId: 31 });
+    const spot = Object.values(s31.cells).find((c) => canPlace(s31, c, 'habspire'))!;
+    s31 = place({ ...s31, hand: [{ id: 1, kind: 'habspire' }, ...s31.hand.slice(1)] }, 0, spot).state;
+    s31 = { ...s31, hand: [{ id: 2, kind: 'cottage' }, { id: 3, kind: 'solar' }, { id: 4, kind: 'garden' }, { id: 5, kind: 'farm' }] };
+    const powerTip = suggestMove(s31);
+    expect(powerTip?.type).toBe('place');
+    if (powerTip?.type === 'place') expect(s31.hand[powerTip.handIndex].kind).toBe('solar');
+  });
 });
 
 describe('relics', () => {
@@ -194,7 +222,7 @@ describe('relics', () => {
 
   it('are all handed out by chests, two per chapter, and never change a riddle', () => {
     expect([...RELIC_ORDER, 'helping-hand'].sort()).toEqual(Object.keys(RELICS).sort());
-    expect(RELIC_ORDER).toHaveLength(12);
+    expect(RELIC_ORDER).toHaveLength(14);
     expect(with_(101, 'purse', 'loaded-die')).toEqual(plain(101));
   });
 });

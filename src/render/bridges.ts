@@ -1,41 +1,63 @@
 import * as THREE from 'three';
-import type { Bridge, Cell, Hex, ShipRoute } from '../core/types';
+import { hexLineBetween } from '../core/hex';
+import type { Bridge, BridgeType, Cell, Hex, ShipRoute } from '../core/types';
 import { DIRS, clamp, easeOutBack, hash, hexToWorld, keyOf } from './hex';
 import type { Mats } from './materials';
-import { materialFor, model } from './models';
+import { materialFor, model, partMaterial } from './models';
 
-/** Plank style by age: wood up to Medieval, stone arches-ish Industrial, steel Modern. */
-export type BridgeStyle = 0 | 1 | 2;
-
-const SEG = 0.8; // length of one deck section
-const END_INSET = 0.55; // how far from the land hex centre the deck starts
+/** Length of one deck section. */
+const SEG = 0.8;
+/** How far from the land hex centre the deck starts. */
+export const END_INSET = 0.55;
 const CAMBER = 0.12;
 const DECK_LIFT = 0.07;
+/** The rail deck of a double bridge sits this far above its road deck. */
+export const UPPER_DECK = 0.42;
 const SEA_Y = -0.25;
 const STEP_DELAY = 0.15;
 const STEP_DUR = 0.4;
+/** A bridge builds itself in at most this long, however long it is. */
+const BUILD_MAX = 3;
+/** One pier under every this many sections. */
+const PIER_EVERY = 3;
 
-/** Hexes strictly between two hexes on the straight line between them (cube lerp). */
-export function hexLineBetween(a: Hex, b: Hex): Hex[] {
-  const d = Math.max(Math.abs(a.q - b.q), Math.abs(a.r - b.r), Math.abs(a.q + a.r - b.q - b.r));
-  const out: Hex[] = [];
-  for (let i = 1; i < d; i++) {
-    const t = i / d;
-    const fq = a.q + (b.q - a.q) * t + 1e-6;
-    const fr = a.r + (b.r - a.r) * t + 1e-6;
-    const fs = -fq - fr;
-    let rq = Math.round(fq);
-    let rr = Math.round(fr);
-    const rs = Math.round(fs);
-    const dq = Math.abs(rq - fq);
-    const dr = Math.abs(rr - fr);
-    const ds = Math.abs(rs - fs);
-    if (dq > dr && dq > ds) rq = -rr - rs;
-    else if (dr > ds) rr = -rq - rs;
-    out.push({ q: rq, r: rr });
-  }
-  return out;
+const BRIDGE_MODEL: Record<BridgeType, string> = { timber: 'bridge0', stone: 'bridge1', steel: 'bridge2', road: 'bridge3', rail: 'bridge4', double: 'bridge5' };
+
+/** The straight line a bridge's deck follows, from the centre of one land hex to the other. */
+export interface DeckLine {
+  ax: number;
+  az: number;
+  /** Unit direction from `from` to `to`. */
+  ux: number;
+  uz: number;
+  dist: number;
+  ya: number;
+  yb: number;
 }
+
+export function deckLine(from: Hex, to: Hex, ya: number, yb: number): DeckLine {
+  const a = hexToWorld(from.q, from.r);
+  const b = hexToWorld(to.q, to.r);
+  const dist = Math.hypot(b.x - a.x, b.z - a.z);
+  return { ax: a.x, az: a.z, ux: (b.x - a.x) / dist, uz: (b.z - a.z) / dist, dist, ya, yb };
+}
+
+/** Deck top at distance `s` from the `from` hex centre. */
+export function deckPoint(l: DeckLine, s: number): { x: number; y: number; z: number } {
+  const t = s / l.dist;
+  return { x: l.ax + l.ux * s, y: l.ya + (l.yb - l.ya) * t + DECK_LIFT + CAMBER * Math.sin(Math.PI * t), z: l.az + l.uz * s };
+}
+
+/** Where a crossed hex lies along the deck: its centre projected onto the line, kept on the deck. */
+export function deckDistance(l: DeckLine, h: Hex): number {
+  const p = hexToWorld(h.q, h.r);
+  return clamp((p.x - l.ax) * l.ux + (p.z - l.az) * l.uz, END_INSET, l.dist - END_INSET);
+}
+
+/** Seconds between two sections appearing. */
+export const stepDelay = (count: number): number => Math.min(STEP_DELAY, (BUILD_MAX - STEP_DUR) / Math.max(1, count - 1));
+
+export { hexLineBetween };
 
 /** Shortest hex path through open water between the sea hexes next to two harbor cells, or null when blocked. */
 export function seaPath(cells: Record<string, Cell>, a: Hex, b: Hex, limit = 9): Hex[] | null {
@@ -76,22 +98,33 @@ export function seaPath(cells: Record<string, Cell>, a: Hex, b: Hex, limit = 9):
   return null;
 }
 
-interface Section {
-  mesh: THREE.Mesh;
+interface Piece {
   x: number;
   y: number;
   z: number;
+  /** Stretch along the deck. */
   sx: number;
+  slope: number;
   start: number;
+}
+
+interface PieceSet {
+  meshes: THREE.InstancedMesh[];
+  pieces: Piece[];
 }
 
 interface BridgeItem {
   id: string;
+  type: BridgeType;
   group: THREE.Group;
-  sections: Section[];
+  sets: PieceSet[];
+  yaw: number;
   /** Time the build animation started; -1 once finished. */
   t0: number;
-  sea: string[];
+  /** Seconds until the last piece has landed. */
+  dur: number;
+  line: DeckLine;
+  sea: Hex[];
 }
 
 interface Boat {
@@ -110,6 +143,12 @@ const BOAT_DWELL = 1.2;
 
 const bridgeId = (b: Bridge): string => `${b.from.q},${b.from.r}>${b.to.q},${b.to.r}`;
 
+const _m = new THREE.Matrix4();
+const _q = new THREE.Quaternion();
+const _e = new THREE.Euler();
+const _p = new THREE.Vector3();
+const _s = new THREE.Vector3();
+
 /** Bridges, ship routes with their boats, and the bridge-targeting preview. Models are shared. */
 export class SeaLinks {
   readonly group = new THREE.Group();
@@ -118,7 +157,6 @@ export class SeaLinks {
   private readonly bridges = new Map<string, BridgeItem>();
   private readonly deck = new Map<string, { x: number; y: number; z: number }>();
   private readonly boats = new Map<string, Boat>();
-  private style: BridgeStyle = 0;
   private bridgeSig = '';
   private shipSig = '';
 
@@ -133,7 +171,7 @@ export class SeaLinks {
   ];
   private readonly previewSlots: { group: THREE.Group; ring: THREE.Mesh; fill: THREE.Mesh }[] = [];
 
-  constructor(_mats: Mats) {
+  constructor(private readonly mats: Mats) {
     this.group.add(this.bridgeGroup, this.boatGroup);
     const ring = new THREE.RingGeometry(0.62, 0.8, 6, 1, Math.PI / 6, Math.PI * 2);
     ring.rotateX(-Math.PI / 2);
@@ -145,7 +183,7 @@ export class SeaLinks {
 
   /** Drop everything (the map was rebuilt); the next setBridges / setShips starts from scratch. */
   reset(): void {
-    for (const b of this.bridges.values()) this.bridgeGroup.remove(b.group);
+    for (const b of this.bridges.values()) this.removeBridge(b);
     for (const b of this.boats.values()) this.boatGroup.remove(b.mesh);
     this.bridges.clear();
     this.boats.clear();
@@ -156,9 +194,14 @@ export class SeaLinks {
 
   // ------------------------------------------------------------ bridges
 
-  /** Deck foot position over a bridge sea hex (only once its bridge is fully built), for residents. */
+  /** Deck foot position over a crossed hex (only once its bridge is built; never on a rail bridge), for residents. */
   deckAt(key: string): { x: number; y: number; z: number } | undefined {
     return this.deck.get(key);
+  }
+
+  /** True while the bridge's build animation runs. */
+  isBuilding(b: Bridge): boolean {
+    return (this.bridges.get(bridgeId(b))?.t0 ?? -1) >= 0;
   }
 
   get animating(): boolean {
@@ -167,90 +210,115 @@ export class SeaLinks {
   }
 
   /**
-   * Sync with state.bridges. `topY(key)` is the land tile top of a hex. New bridges animate in section by section
-   * (instant: appear at once, used on the first sync of a map). A changed `style` restyles all bridges instantly.
+   * Sync with state.bridges. `topY(key)` is the land tile top of a hex and `look` the type each bridge is drawn as.
+   * New bridges animate in section by section (instant: appear at once, used on the first sync of a map).
+   * A bridge whose type changed is swapped at once.
    */
-  setBridges(bridges: readonly Bridge[], topY: (key: string) => number | undefined, style: BridgeStyle, instant: boolean, time: number): void {
-    const sig = style + '|' + bridges.map(bridgeId).join(';');
+  setBridges(bridges: readonly Bridge[], topY: (key: string) => number | undefined, look: (b: Bridge) => BridgeType, instant: boolean, time: number): void {
+    const types = bridges.map(look);
+    const sig = bridges.map((b, i) => `${bridgeId(b)}:${types[i]}`).join(';');
     if (sig === this.bridgeSig) return;
     this.bridgeSig = sig;
-    const restyle = style !== this.style;
-    this.style = style;
     const want = new Set(bridges.map(bridgeId));
     for (const [id, item] of this.bridges) {
-      if (want.has(id) && !restyle) continue;
-      this.bridgeGroup.remove(item.group);
+      if (want.has(id)) continue;
+      this.removeBridge(item);
       this.bridges.delete(id);
     }
-    for (const b of bridges) {
+    bridges.forEach((b, i) => {
       const id = bridgeId(b);
-      if (this.bridges.has(id)) continue;
-      const item = this.makeBridge(b, id, topY, style);
-      if (!item) continue;
-      const anim = !instant && !restyle;
-      item.t0 = anim ? time : -1;
-      if (anim) for (const s of item.sections) s.mesh.visible = false;
-      else for (const s of item.sections) this.placeSection(s, 1);
+      const old = this.bridges.get(id);
+      if (old && old.type === types[i]) return;
+      if (old) {
+        this.removeBridge(old);
+        this.bridges.delete(id);
+      }
+      const item = this.makeBridge(b, id, topY, types[i]);
+      if (!item) return;
+      if (!instant && !old) {
+        item.t0 = time;
+        this.placeBridge(item, 0);
+      }
       this.bridges.set(id, item);
       this.bridgeGroup.add(item.group);
-    }
+    });
     this.rebuildDeck();
+  }
+
+  private removeBridge(item: BridgeItem): void {
+    this.bridgeGroup.remove(item.group);
+    for (const set of item.sets) for (const m of set.meshes) m.dispose();
   }
 
   private rebuildDeck(): void {
     this.deck.clear();
     for (const item of this.bridges.values()) {
-      if (item.t0 >= 0) continue;
-      const n = item.sea.length;
-      const secs = item.sections;
-      for (let i = 0; i < n; i++) {
-        // the section nearest to the centre of sea hex i
-        const f = ((i + 1) * Math.sqrt(3) - END_INSET) / (secs.length * SEG) ;
-        const s = secs[clamp(Math.floor(f * secs.length), 0, secs.length - 1)];
-        this.deck.set(item.sea[i], { x: s.x, y: s.y, z: s.z });
-      }
+      if (item.t0 >= 0 || item.type === 'rail') continue;
+      for (const h of item.sea) this.deck.set(keyOf(h.q, h.r), deckPoint(item.line, deckDistance(item.line, h)));
     }
   }
 
-  private makeBridge(b: Bridge, id: string, topY: (key: string) => number | undefined, style: BridgeStyle): BridgeItem | null {
+  private makeBridge(b: Bridge, id: string, topY: (key: string) => number | undefined, type: BridgeType): BridgeItem | null {
     const ya = topY(keyOf(b.from.q, b.from.r));
     const yb = topY(keyOf(b.to.q, b.to.r));
     if (ya === undefined || yb === undefined) return null;
-    const A = hexToWorld(b.from.q, b.from.r);
-    const B = hexToWorld(b.to.q, b.to.r);
-    const dx = B.x - A.x;
-    const dz = B.z - A.z;
-    const dist = Math.hypot(dx, dz);
-    const ux = dx / dist;
-    const uz = dz / dist;
-    const total = dist - 2 * END_INSET;
+    const line = deckLine(b.from, b.to, ya, yb);
+    const total = line.dist - 2 * END_INSET;
     const count = Math.max(2, Math.round(total / SEG));
     const segL = total / count;
-    const name = `bridge${style}`;
-    const geo = model(name).parts.lit;
-    const group = new THREE.Group();
-    const sections: Section[] = [];
-    const yaw = -Math.atan2(dz, dx);
+    const delay = stepDelay(count);
+    const name = BRIDGE_MODEL[type];
+    const slopeAt = (s: number): number => (yb - ya) / line.dist + ((CAMBER * Math.PI) / line.dist) * Math.cos((Math.PI * s) / line.dist);
+    const decks: Piece[] = [];
     for (let i = 0; i < count; i++) {
-      const sDist = END_INSET + (i + 0.5) * segL;
-      const t = sDist / dist;
-      const y = ya + (yb - ya) * t + DECK_LIFT + CAMBER * Math.sin(Math.PI * t);
-      const slope = (yb - ya) / dist + ((CAMBER * Math.PI) / dist) * Math.cos(Math.PI * t);
-      const mesh = new THREE.Mesh(geo, materialFor(name, 'lit'));
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      mesh.rotation.set(0, yaw, Math.atan(slope), 'YZX');
-      sections.push({ mesh, x: A.x + ux * sDist, y, z: A.z + uz * sDist, sx: segL / SEG, start: i * STEP_DELAY });
-      group.add(mesh);
+      const s = END_INSET + (i + 0.5) * segL;
+      decks.push({ ...deckPoint(line, s), sx: segL / SEG, slope: Math.atan(slopeAt(s)), start: i * delay });
     }
-    return { id, group, sections, t0: -1, sea: b.sea.map((h) => keyOf(h.q, h.r)) };
+    const group = new THREE.Group();
+    const item: BridgeItem = { id, type, group, sets: [], yaw: -Math.atan2(line.uz, line.ux), t0: -1, dur: (count - 1) * delay + STEP_DUR, line, sea: b.sea };
+    item.sets.push(this.pieceSet(name, decks, group));
+    if (count > PIER_EVERY) {
+      // a pier's cap meets the lowest part of the section it carries
+      const geo = model(name).parts.lit;
+      if (!geo.boundingBox) geo.computeBoundingBox();
+      const under = Math.min(-0.02, geo.boundingBox!.min.y + 0.02);
+      const piers: Piece[] = [];
+      for (let i = PIER_EVERY; i < count; i += PIER_EVERY) {
+        const p = deckPoint(line, END_INSET + i * segL);
+        piers.push({ x: p.x, y: p.y + under, z: p.z, sx: 1, slope: 0, start: i * delay });
+      }
+      item.sets.push(this.pieceSet('pier0', piers, group));
+    }
+    this.placeBridge(item, item.dur);
+    // bounds of the finished bridge, so culling stays right while it builds
+    for (const set of item.sets) for (const m of set.meshes) m.computeBoundingSphere();
+    return item;
   }
 
-  private placeSection(s: Section, u: number): void {
-    const k = u <= 0 ? 0.001 : u >= 1 ? 1 : easeOutBack(u);
-    s.mesh.visible = u > 0;
-    s.mesh.position.set(s.x, s.y + (1 - clamp(u)) * 0.45, s.z);
-    s.mesh.scale.set(s.sx * k, k, k);
+  private pieceSet(name: string, pieces: Piece[], group: THREE.Group): PieceSet {
+    const meshes = Object.entries(model(name).parts).map(([part, geo]) => {
+      const m = new THREE.InstancedMesh(geo, partMaterial(name, part, this.mats), pieces.length);
+      m.castShadow = part !== 'glow' && part !== 'glass' && part !== 'win';
+      m.receiveShadow = true;
+      group.add(m);
+      return m;
+    });
+    return { meshes, pieces };
+  }
+
+  /** Poses every piece as it is `age` seconds into the build animation. */
+  private placeBridge(item: BridgeItem, age: number): void {
+    for (const set of item.sets) {
+      for (let i = 0; i < set.pieces.length; i++) {
+        const s = set.pieces[i];
+        const u = age >= item.dur ? 1 : (age - s.start) / STEP_DUR;
+        const k = u <= 0 ? 0 : u >= 1 ? 1 : easeOutBack(u);
+        _e.set(0, item.yaw, s.slope, 'YZX');
+        _m.compose(_p.set(s.x, s.y + (1 - clamp(u)) * 0.45, s.z), _q.setFromEuler(_e), _s.set(s.sx * k, k, k));
+        for (const m of set.meshes) m.setMatrixAt(i, _m);
+      }
+      for (const m of set.meshes) m.instanceMatrix.needsUpdate = true;
+    }
   }
 
   // ------------------------------------------------------------ ships
@@ -293,7 +361,7 @@ export class SeaLinks {
   /** Green (valid) or red (invalid) hexes over the endpoints and the sea between. `from` or `to` null clears. */
   setPreview(from: Hex | null, to: Hex | null, valid: boolean, topY: (key: string) => number | undefined): void {
     if (!from || !to) return this.setPreviewHexes([], valid, topY);
-    this.setPreviewHexes([from, ...hexLineBetween(from, to).slice(0, 6), to], valid, topY);
+    this.setPreviewHexes([from, ...hexLineBetween(from, to), to], valid, topY);
   }
 
   /** Highlights any set of hexes (green when valid, red when not); an empty list clears. Used for island footprints. */
@@ -325,17 +393,16 @@ export class SeaLinks {
 
   // ------------------------------------------------------------ per frame (no allocations)
 
-  update(dt: number, time: number): void {
+  /** Returns true in the frame a bridge is finished. */
+  update(dt: number, time: number): boolean {
+    let finished = false;
     for (const b of this.bridges.values()) {
       if (b.t0 < 0) continue;
-      let done = true;
-      for (const s of b.sections) {
-        const u = (time - b.t0 - s.start) / STEP_DUR;
-        if (u < 1) done = false;
-        this.placeSection(s, u);
-      }
-      if (done) {
+      const age = time - b.t0;
+      this.placeBridge(b, age);
+      if (age >= b.dur) {
         b.t0 = -1;
+        finished = true;
         this.rebuildDeck();
       }
     }
@@ -372,9 +439,11 @@ export class SeaLinks {
       boat.mesh.position.set(x0 + (x1 - x0) * u, SEA_Y + 0.07 + bob, z0 + (z1 - z0) * u);
       boat.mesh.rotation.set(Math.sin(time * 1.3 + boat.phase) * 0.04, boat.yaw, Math.sin(time * 1.1 + boat.phase * 2) * 0.03);
     }
+    return finished;
   }
 
   dispose(): void {
+    this.reset();
     this.ringGeo.dispose();
     this.fillGeo.dispose();
     for (const m of this.previewMats) for (const x of m) x.dispose();

@@ -121,9 +121,14 @@ export class Powers {
     this.mode = mode;
     if (mode) this.customBanner = false;
     this.banner.hidden = !mode && !this.customBanner;
-    if (mode) this.bannerText.textContent = powerPrompt(mode);
+    if (mode) this.setBannerText(powerPrompt(mode));
     else if (!this.customBanner) this.showTip(null);
     if (this.lastState) this.update(this.lastState);
+  }
+
+  private setBannerText(text: string): void {
+    const touch = window.matchMedia?.('(pointer: coarse)').matches;
+    this.bannerText.textContent = touch ? text.replace(/click or drag/g, 'tap').replace(/\bclick\b/g, 'tap').replace(/\bClick\b/g, 'Tap') : text;
   }
 
   /** Reuses the aiming banner for Bridge building. Pass null to hide. */
@@ -131,8 +136,8 @@ export class Powers {
     this.customBanner = text !== null;
     this.onCancelOverride = text !== null ? (onCancel ?? null) : null;
     this.banner.hidden = !text && !this.mode;
-    if (text) this.bannerText.textContent = text;
-    else if (this.mode) this.bannerText.textContent = powerPrompt(this.mode);
+    if (text) this.setBannerText(text);
+    else if (this.mode) this.setBannerText(powerPrompt(this.mode));
     else this.showTip(null);
   }
 

@@ -33,6 +33,10 @@ describe('world map', () => {
     expect([chapterLocked(p, 1), chapterLocked(p, 2)]).toEqual([false, true]);
     expect(chapterReady(p, 1)).toBe(true);
     expect(chapterReady({ ...p, chests: [0] }, 1)).toBe(false);
+    const oldDone = progress({ highestUnlocked: 30, bestStars: { 30: 1 } });
+    expect(chapterLocked(oldDone, 7)).toBe(false);
+    expect(isCurrent(node({ id: 31 }), oldDone)).toBe(true);
+    expect(isCurrent(node({ id: 30, stars: 1 }), oldDone)).toBe(false);
   });
 
   it('pops on unlock or more stars, and walks the pins without running off', () => {

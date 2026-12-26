@@ -16,16 +16,16 @@ const DAWN_SUN = hex(0xff9d8c);
 const DUSK_SUN = hex(0xff9a3a);
 const DAWN_SKY = hex(0xf4b4a6);
 const DUSK_SKY = hex(0xf1a65f);
-const MOON = hex(0x9db6ff);
-const MOON_PALE = hex(0xc4d4ff);
-const NIGHT_FOG = hex(0x1f2f59);
+const MOON = hex(0xb5cbff);
+const MOON_PALE = hex(0xd6e2ff);
+const NIGHT_FOG = hex(0x243b66);
 const NIGHT_FOG_PALE = hex(0x6d86b4);
-const NIGHT_FOG_RAIN = hex(0x141c2c);
-const NIGHT_HEMI_SKY = hex(0x7088cc);
-const NIGHT_HEMI_GND = hex(0x3a4c78);
-const NIGHT_SEA_DEEP = hex(0x103a68);
-const NIGHT_SEA_SHALLOW = hex(0x2a7d9c);
-const NIGHT_FOAM = hex(0xbcd2f0);
+const NIGHT_FOG_RAIN = hex(0x182338);
+const NIGHT_HEMI_SKY = hex(0x9cb8f2);
+const NIGHT_HEMI_GND = hex(0x4e658e);
+const NIGHT_SEA_DEEP = hex(0x1c3d59);
+const NIGHT_SEA_SHALLOW = hex(0x2f647a);
+const NIGHT_FOAM = hex(0x9bb2c9);
 const NIGHT_CLOUD = hex(0x5d6c92);
 
 const _a = new THREE.Color();
@@ -119,15 +119,15 @@ export function computeLook(out: Look, p: SeasonParams, tod: number): void {
   } else {
     out.lightPos.set(-c * 13, Math.max(-s, 0) * 13 + 4.5, -6);
     out.lightColor.copy(MOON).lerp(MOON_PALE, snowK * 0.5);
-    out.lightIntensity = 0.95 * (1 - 0.55 * rain) * smoothstep(-0.08, -0.4, s);
+    out.lightIntensity = 1.45 * (1 - 0.5 * rain) * smoothstep(-0.08, -0.4, s);
   }
   out.shadowRadius = 3 + 4 * night;
 
-  // hemisphere fill stays fairly strong at night
+  // hemisphere fill stays strong enough at night that hexes, roads and roofs stay readable
   out.hemiSky.copy(p.hemiSky).lerp(twiSky, twi * 0.45).lerp(NIGHT_HEMI_SKY, night * 0.92);
   out.hemiGround.copy(p.hemiGround).lerp(NIGHT_HEMI_GND, night * 0.9);
-  out.hemiIntensity = p.hemiIntensity * (1 - 0.18 * night);
-  out.exposure = p.exposure * (1 - 0.35 * night) * (1 - 0.12 * rain * night);
+  out.hemiIntensity = p.hemiIntensity * (1 - 0.04 * night);
+  out.exposure = p.exposure * (1 - 0.31 * night) * (1 - 0.1 * rain * night);
 
   // sky / fog
   _a.copy(NIGHT_FOG).lerp(NIGHT_FOG_PALE, snowK * 0.75).lerp(NIGHT_FOG_RAIN, rain * 0.6);

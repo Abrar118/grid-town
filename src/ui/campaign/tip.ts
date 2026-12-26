@@ -1,14 +1,15 @@
 // The small tooltip for the hex or the villager under the pointer.
-import { homesOf, outputAt, slotsAt, spotBonus, whyNot, workersAt } from '../../campaign';
+import { homesOf, outputAt, powerOf, slotsAt, spotBonus, unservedReactors, whyNot, workersAt } from '../../campaign';
 import { JOBS, RES_NAMES } from '../../campaign/data';
 import type { Campaign, Person, Store } from '../../campaign/types';
 import { BUILDINGS } from '../../core';
+import { POWER } from '../../core/power';
 import type { BuildingKind, CellKey } from '../../core/types';
 import { esc } from '../dom';
 import { buildingName, dutyText, findPerson, hexOf, leaderOf, resChips, stars } from './util';
 
 const row = (text: string, cls = ''): string => `<p class="${cls}">${text}</p>`;
-const title = (text: string): string => `<b class="gt-cp-tiptitle">${esc(text)}</b>`;
+const title = (text: string): string => `<b class="fr-tag-title gt-cp-tiptitle">${esc(text)}</b>`;
 
 export function cellTip(c: Campaign, key: CellKey, kind: BuildingKind | null): string {
   const cell = c.cells[key];
@@ -34,7 +35,9 @@ export function cellTip(c: Campaign, key: CellKey, kind: BuildingKind | null): s
   if (cell.building) {
     let out = title(buildingName(c, key));
     if (isle !== 0) out += row(esc(leaderOf(c, isle).island), 'soft');
-    if (c.damaged.includes(key)) return out + row('Burnt. It needs repair.', 'bad');
+    if (c.damaged.includes(key)) return out + row('Damaged. It needs repair.', 'bad');
+    if (isle === 0 && POWER[cell.building.kind]?.uses && powerOf(c, 0).short) out += row('Not enough power', 'bad');
+    if (isle === 0 && cell.building.kind === 'reactor' && unservedReactors(c, 0).some((x) => x.q === at.q && x.r === at.r)) out += row('Needs waste storage', 'bad');
     const total = slotsAt(c, key);
     if (total) out += row(`Workers ${workersAt(c, key).length} of ${total}`);
     const made = resChips(outputAt(c, key), true);

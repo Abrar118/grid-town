@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { BUILDINGS, POLICIES, SEASONS, SEASON_TARGETS, buildingName } from '../src/core';
 
 describe('data', () => {
-  it('has 28 buildings with consistent info', () => {
-    expect(Object.keys(BUILDINGS)).toHaveLength(28);
+  it('has 40 buildings with consistent info', () => {
+    expect(Object.keys(BUILDINGS)).toHaveLength(40);
     for (const [kind, b] of Object.entries(BUILDINGS)) {
       expect(b.kind).toBe(kind);
       expect(b.names).toHaveLength(b.maxLevel);

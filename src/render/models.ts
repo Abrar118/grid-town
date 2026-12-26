@@ -4,11 +4,13 @@
  */
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { GROUND, modelMaterial, type ModelMaps } from './materials';
+import { GROUND, harborMaterial, modelMaterial, roadMaterial, type Mats, type ModelMaps } from './materials';
 
-const TWO_LEVEL = ['fishinghut', 'shrine', 'granary', 'pasture', 'smithy', 'inn', 'chapel', 'factory', 'tenement'];
-const THREE_LEVEL = ['cottage', 'garden', 'market', 'farm', 'workshop'];
-const ONE_LEVEL = ['teahouse', 'school', 'lighthouse', 'well', 'potter', 'quarry', 'watchtower', 'windmill', 'castle', 'harbor', 'railstation', 'park', 'hospital', 'solar'];
+const TWO_LEVEL = ['fishinghut', 'shrine', 'granary', 'pasture', 'smithy', 'inn', 'chapel', 'factory', 'tenement', 'reactor', 'exchange'];
+const THREE_LEVEL = ['cottage', 'garden', 'market', 'farm', 'workshop', 'habspire'];
+const ONE_LEVEL = ['teahouse', 'school', 'lighthouse', 'well', 'potter', 'quarry', 'watchtower', 'windmill', 'castle', 'harbor', 'railstation', 'park', 'hospital', 'solar',
+  // the Nuclear Age
+  'coalplant', 'hydro', 'caskyard', 'vault', 'isotopelab', 'shelter', 'skyfarm', 'maglevhub', 'megacity'];
 
 export const BUILDING_MODELS: readonly string[] = [
   ...THREE_LEVEL.flatMap((k) => [`${k}1`, `${k}2`, `${k}3`]),
@@ -17,11 +19,16 @@ export const BUILDING_MODELS: readonly string[] = [
 ];
 
 /** Models with baked textures that are not buildings. */
-const SCENERY = ['pine0', 'pine1', 'pine2', 'tree0', 'tree1', 'tree2', 'mountain0', 'mountain1', 'mountain2', 'rock0', 'bridge0', 'bridge1', 'bridge2', 'tradeboat0', 'sailboat0'];
+const SCENERY = [
+  'pine0', 'pine1', 'pine2', 'tree0', 'tree1', 'tree2', 'mountain0', 'mountain1', 'mountain2', 'rock0', 'tradeboat0', 'sailboat0',
+  'bridge0', 'bridge1', 'bridge2', 'bridge3', 'bridge4', 'bridge5', 'pier0', 'hotground0',
+  'roadstub0', 'roadhub0', 'railstub0', 'railhub0', 'maglevtrack0', 'maglevpylon0', 'maglevstop0',
+];
 /** Vertex-coloured models (no textures). */
-const PLAIN = ['villager0', 'tuft0', 'flower0', 'cloud0', 'cloud1', 'cloud2'];
+const PLAIN = ['villager0', 'tuft0', 'flower0', 'cloud0', 'cloud1', 'cloud2', 'maglevnose0', 'maglevcar0', 'train0', 'traincar0', 'trainwagon0', 'car0', 'car1', 'truck0'];
 /** These also have a baked contact shadow for the ground around them. */
-const SHADOWED = new Set([...BUILDING_MODELS, 'pine0', 'pine1', 'pine2', 'tree0', 'tree1', 'tree2']);
+// the Megacity covers its island: there is no ground around it to shade
+const SHADOWED = new Set([...BUILDING_MODELS.filter((n) => n !== 'megacity1'), 'pine0', 'pine1', 'pine2', 'tree0', 'tree1', 'tree2']);
 
 export interface ModelAsset {
   /** Geometry per part: lit, leaf, win, glow, glass, sails, body, head, ... */
@@ -59,6 +66,14 @@ export async function loadModels(read: ReadFile, texture?: ReadTexture, onProgre
       mesh.geometry.userData.shared = true;
       parts[mesh.name] = mesh.geometry;
     });
+    // maglevstop0's dark-blue canopy skylights are packed inside its `win` mesh; move them to `pane` so they never glow orange at night.
+    if (name === 'maglevstop0' && parts.win) {
+      const split = splitCanopySkylights(parts.win);
+      if (split) {
+        parts.win = split.lamps;
+        parts.pane = split.skylights;
+      }
+    }
     const maps = map && normalMap && roughnessMap ? { map, normalMap, roughnessMap } : undefined;
     assets.set(name, { parts, maps, shadow });
     onProgress?.(++done, names.length);
@@ -102,9 +117,55 @@ export function model(name: string): ModelAsset {
   return a;
 }
 
+const ROAD_MODELS = new Set(['roadstub0', 'roadhub0', 'railstub0', 'railhub0']);
+
 /** The textured material of a model (tests run without textures and get a plain one). */
 export function materialFor(name: string, part: 'lit' | 'leaf'): THREE.MeshStandardMaterial {
+  if (part === 'lit' && ROAD_MODELS.has(name)) return roadMaterial(model(name).maps);
+  if (part === 'lit' && name === 'harbor1') return harborMaterial(model(name).maps);
   return modelMaterial(model(name).maps, part === 'leaf');
+}
+
+/** Split dark-blue upward-facing canopy skylights out of a `win` mesh so only real warm lamps emit at night. */
+function splitCanopySkylights(src: THREE.BufferGeometry): { lamps: THREE.BufferGeometry; skylights: THREE.BufferGeometry } | null {
+  const pos = src.getAttribute('position');
+  const col = src.getAttribute('color');
+  const nrm = src.getAttribute('normal');
+  if (!pos || !col) return null;
+  const idx = src.getIndex();
+  const count = idx ? idx.count : pos.count;
+  const lampIdx: number[] = [];
+  const skyIdx: number[] = [];
+  for (let i = 0; i < count; i += 3) {
+    const a = idx ? idx.getX(i) : i;
+    const b = idx ? idx.getX(i + 1) : i + 1;
+    const c = idx ? idx.getX(i + 2) : i + 2;
+    const isCool = col.getX(a) < col.getZ(a);
+    const isUp = !nrm || nrm.getY(a) > 0.6;
+    if (isCool && isUp) skyIdx.push(a, b, c);
+    else lampIdx.push(a, b, c);
+  }
+  if (!skyIdx.length) return null;
+  const sub = (list: number[]): THREE.BufferGeometry => {
+    const g = src.clone();
+    g.setIndex(list);
+    g.userData.shared = true;
+    return g;
+  };
+  return { lamps: sub(lampIdx), skylights: sub(skyIdx) };
+}
+
+/** Material of one part of a model, for meshes built outside the building factory (bridges, ways, trains). */
+export function partMaterial(name: string, part: string, mats: Mats): THREE.Material {
+  if (part === 'glow') return model(name).parts.glow.getAttribute('color') ? mats.neon : mats.glow;
+  if (part === 'glass') return mats.glass;
+  if (part === 'pane') return mats.lit;
+  // vehicles are vertex-coloured; 'body' is their tintable paint
+  if (part === 'body') return mats.walker;
+  // lit up after dusk by the renderer
+  if (part === 'win') return mats.win;
+  if (PLAIN.includes(name)) return mats.lit;
+  return materialFor(name, part === 'leaf' ? 'leaf' : 'lit');
 }
 
 // ---------- contact shadows ----------

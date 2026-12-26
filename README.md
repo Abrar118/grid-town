@@ -5,7 +5,7 @@ A cozy puzzle city-builder on a low-poly hex island. Play one card a turn, let b
 ![Grid Town gameplay](docs/media/gameplay.jpg)
 
 <p>
-  <img src="docs/media/town.jpg" width="49%" alt="A lit cottage at night">
+  <img src="docs/media/town.jpg" width="49%" alt="A Nuclear Age town at night with lit towers">
   <img src="docs/media/story.jpg" width="49%" alt="Story dialogue with the Archivist">
 </p>
 
@@ -29,7 +29,7 @@ npm run desktop        # desktop window (Tauri), same game
 
 ![The Campaign: five islands, trade ships and rival towns](docs/media/campaign.jpg)
 
-**Arcade:** 30 levels in 6 chapters on a 3D world map, with 1 to 3 stars each. Some levels span several islands joined by bridges or ships. Six storm bosses, 12 card riddles with no luck in them, and chests with 12 relics. Every level is played on islands proven to allow 3 stars. If you get stuck: hints, borrowed time, a Helping Hand, or sail past.
+**Arcade:** 35 levels in 7 chapters on a 3D world map, with 1 to 3 stars each. Some levels span several islands joined by bridges, ships or maglevs. Seven storm bosses, 12 card riddles with no luck in them, and chests with 14 relics. Every level is played on islands proven to allow 3 stars. If you get stuck: hints, borrowed time, a Helping Hand, or sail past.
 
 **Districts and special hexes:** three buildings that all touch can form one of 20 districts. Hot springs, old ruins, treasure and moonstones hide on the islands.
 
@@ -37,7 +37,9 @@ npm run desktop        # desktop window (Tauri), same game
 
 **v3:** worn dirt footpaths that form where residents walk often, surface detail textures on High/Ultra, a calmer reworked sea, and an ambient soundscape (sea, wind, birds by day, crickets at night, monsoon rain) with Master/Effects/Ambience sliders. Native hardware ray tracing for the desktop app is planned in `docs/native-rt.md`.
 
-**Free build:** the Campaign took its place on the title screen. A free town you already have is still there under Quick play.
+**Free build:** build a town with no limits, under Quick play. Raise power islands, city islands and whole Megacities, and join them with bridges of any length, roads, railways and maglevs.
+
+**Nuclear Age:** Hab towers, reactors and their waste, dams and maglevs, in Free build, Arcade chapter 7, Endless and the Campaign. See `docs/nuclear-age.md`.
 
 **v4 visuals:** wind in the trees, drifting cloud shadows, rippling ponds, whitecaps, sailboats and gulls (all off on Low), and ambient occlusion on High as well as Ultra.
 
@@ -97,7 +99,7 @@ grid-town/
 │   ├── storage.ts     localStorage
 │   ├── core/          game rules only: no DOM, no Three.js, fully tested
 │   ├── render/        Three.js island, buildings, sea, effects
-│   ├── ui/            parchment HUD, cards, tooltip, menus
+│   ├── ui/            walnut and brass HUD, cards, tooltip, menus
 │   └── audio/         synthesised sound effects
 ├── tests/             Vitest tests
 ├── public/            app icon

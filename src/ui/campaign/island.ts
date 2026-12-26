@@ -73,7 +73,7 @@ function raidForm(c: Campaign, f: FactionId, forms: Forms): string {
   return section(
     'raid',
     'Plan a raid',
-    `<label class="gt-cp-range" data-key="range"><span>Soldiers <b>${n}</b> of ${max}</span><input type="range" min="1" max="${max}" step="1" value="${n}" data-key="count" data-input="count"></label>` +
+    `<label class="gt-cp-range" data-key="range"><span>Soldiers <b>${n}</b> of ${max}</span><input type="range" class="fr-slider" min="1" max="${max}" step="1" value="${n}" data-key="count" data-input="count" style="--fill:${Math.round(((n - 1) / Math.max(1, max - 1)) * 100)}%"></label>` +
       `<div class="gt-cp-seg three" data-key="stances">${stanceButtons}</div><p class="gt-cp-note-text" data-key="stext">${esc(STANCES[stance].text)}</p>` +
       `<div class="gt-cp-seg two" data-key="aims">${aims}</div>` +
       `<p class="gt-cp-chance ${chance >= 60 ? 'good' : chance >= 40 ? '' : 'bad'}" data-key="chance"><b>${chance}%</b> chance to win<small>There in ${plural(raidTurns(c, 0, f), 'turn')}</small></p>` +

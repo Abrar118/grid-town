@@ -1,12 +1,16 @@
 import { NativeScene, probeNative, savedNative, setNative } from './render/native';
 import {
+  CHAPTERS,
+  LEVELS,
   ACHIEVEMENTS,
   AGES,
   BLESSING_COST,
   BUILDINGS,
   arcadeStars,
   bridgeError,
+  bridgeLook,
   buildBridge,
+  buildMaglev,
   buyBlessing,
   buyLand,
   canBuy,
@@ -23,12 +27,21 @@ import {
   gameMode,
   getChapter,
   getLevel,
+  isFuture,
   islandError,
   islandFootprint,
   islandIds,
   districtSpots,
   growthNeeds,
+  hexLineBetween,
   isRiddle,
+  layWay,
+  linkAt,
+  maglevCost,
+  maglevError,
+  maglevPath,
+  nuclearTools,
+  parseKey,
   stormStrike,
   suggestMove,
   STORMS,
@@ -40,10 +53,12 @@ import {
   place,
   placeAny,
   raiseIsland,
+  POWER,
   POWERS,
   previewFree,
   previewPlacement,
   removeBuilding,
+  removeLink,
   upgradeBuilding,
   upgradeCost,
   reroll,
@@ -52,8 +67,10 @@ import {
   spendUndo,
   useFreePower,
   usePower,
+  wayCost,
+  wayError,
 } from './core';
-import type { BuildingKind, GameEvent, GameMode, GameState, Hex, RelicId, StepResult, UnlockableKind } from './core/types';
+import type { BridgeType, BuildingKind, GameEvent, GameMode, GameState, Hex, IslandPlan, RelicId, StepResult, UnlockableKind, Way } from './core/types';
 import type { GraphicsSettings } from './render/graphics';
 import { browserReaders, loadGround, loadModels } from './render/models';
 import { IslandRenderer } from './render/renderer';
@@ -67,6 +84,7 @@ import type { StoryScene } from './ui/arcade';
 import { CHESTS, MAX_EQUIPPED, chapterStars, islandSeed } from './ui/journey';
 import { buildWorld, nodeAt, type World } from './ui/world';
 import { bridgeAvailable, bridgeCostBetween, continueLabel } from './ui/modes-logic';
+import { bridgeTypeInfo, islandPlanInfo, type LinkTool } from './ui/nuclear-ui';
 import { isInstant, kindOptions, needsKind, targetError, validTargets, type PowerMode } from './ui/powers-logic';
 import { Sfx } from './audio/sfx';
 import {
@@ -131,12 +149,24 @@ let freeKind: BuildingKind | null = null;
 let hover: { hex: Hex; screen: { x: number; y: number } } | null = null;
 /** Free build: aiming a new island over the sea (the Island card is selected). */
 let islandAim = false;
+let islandPlan: IslandPlan = 'natural';
 let inRun = false;
 /** The held or free power being aimed (a power card was clicked), or null. */
 let power: PowerMode | null = null;
 let powerHl: { state: GameState; mode: PowerMode } | null = null;
 /** Active bridge aiming state, or null. */
-let bridgeAim: { from: Hex | null } | null = null;
+let bridgeAim: { from: Hex | null; type: BridgeType } | null = null;
+let bridgeType: BridgeType = 'timber';
+let bridgeTypePicked = false;
+/** Active way (road / railway), maglev, and remove-link aiming modes. */
+let wayAim: Way | null = null;
+let maglevAim: { from: Hex | null } | null = null;
+let removeLinkAim = false;
+let wayDragging = false;
+let wayDragKey: string | null = null;
+let wayDragUndo: GameState | null = null;
+let wayDragMoved = false;
+let lastMaglevCost = 0;
 /** State before the last placement or land purchase, for undo. */
 let undoPrev: GameState | null = null;
 /** Free build: earlier states, newest last. Undo is not rationed there. */
@@ -187,6 +217,9 @@ const renderer = new IslandRenderer(
       if (!inRun || state.phase !== 'placing') return;
       if (islandAim) return islandClick(hex);
       if (bridgeAim) return bridgeClick(hex);
+      if (wayAim) return wayClick(hex);
+      if (maglevAim) return maglevClick(hex);
+      if (removeLinkAim) return removeLinkClick(hex);
       if (power) return powerClick(hex);
       const mode = gameMode(state);
       const cell = state.cells[key(hex)];
@@ -334,7 +367,7 @@ const ui = new GameUI(
       ];
       if ((prog.bestStars[bossId] ?? 0) >= 1) {
         scenes.push({
-          label: chapterId === 6 ? 'Finale' : `Chapter ${ch.id} \u00b7 Closing`,
+          label: chapterId === CHAPTERS.length ? 'Finale' : `Chapter ${ch.id} \u00b7 Closing`,
           title: ch.name,
           lines: ch.closing,
         });
@@ -350,7 +383,7 @@ const ui = new GameUI(
       if (!inRun || state.phase !== 'placing' || gameMode(state) === 'free') return;
       if (index !== null) {
         setPower(null);
-        setBridgeAim(null);
+        clearLinkAims();
       }
       selected = index !== null && index < state.hand.length ? index : null;
       if (selected !== null) sfx.select();
@@ -360,7 +393,7 @@ const ui = new GameUI(
       if (!inRun || gameMode(state) !== 'free' || state.phase !== 'placing') return;
       if (kind !== null) {
         setPower(null);
-        setBridgeAim(null);
+        clearLinkAims();
         setIslandAim(false);
         sfx.select();
       }
@@ -381,18 +414,60 @@ const ui = new GameUI(
     },
     onRemove(hex) {
       if (!inRun || gameMode(state) !== 'free' || !state.cells[key(hex)]?.building) return;
-      sfx.collapse();
-      apply(removeBuilding(state, hex));
+      try {
+        const res = removeBuilding(state, hex);
+        sfx.collapse();
+        apply(res);
+      } catch (e) {
+        sfx.invalid();
+        ui.toast((e as Error).message.replace(/^Cannot remove at [^:]+:\s*/, ''), 'bad');
+      }
     },
     onSelectFreeIsland(on) {
       if (!inRun || gameMode(state) !== 'free' || state.phase !== 'placing') return;
       if (on) {
         setPower(null);
-        setBridgeAim(null);
+        clearLinkAims();
         freeKind = null;
+        inspect = null;
         sfx.select();
+        ui.tip('islands-special');
       }
       setIslandAim(on);
+      redraw();
+    },
+    onSelectIslandPlan(plan) {
+      if (!inRun || gameMode(state) !== 'free' || state.phase !== 'placing') return;
+      islandPlan = plan;
+      if (!islandAim) {
+        setPower(null);
+        clearLinkAims();
+        freeKind = null;
+        inspect = null;
+        setIslandAim(true);
+      }
+      sfx.select();
+      redraw();
+    },
+    onSelectLinkTool(tool) {
+      if (!inRun || state.phase !== 'placing') return;
+      selectLinkTool(tool);
+    },
+    onSelectBridgeType(type) {
+      if (!inRun || state.phase !== 'placing') return;
+      bridgeType = type;
+      bridgeTypePicked = true;
+      if (bridgeAim) setBridgeAim({ from: bridgeAim.from, type });
+      else if (bridgeAvailable(state)) {
+        selected = null;
+        freeKind = null;
+        inspect = null;
+        setPower(null);
+        setIslandAim(false);
+        clearLinkAims();
+        setBridgeAim({ from: null, type });
+      }
+      sfx.select();
       redraw();
     },
     onReroll() {
@@ -408,7 +483,7 @@ const ui = new GameUI(
         state = setFreeHazards(prev, state.freeHazards !== false);
         inspect = null;
         setPower(null);
-        setBridgeAim(null);
+        clearLinkAims();
         renderer.setState(state);
         renderer.setSeason(currentSeason(state).id);
         saveCurrentRun(state);
@@ -426,7 +501,7 @@ const ui = new GameUI(
       undoPrev = null;
       selected = null;
       setPower(null);
-      setBridgeAim(null);
+      clearLinkAims();
       renderer.setState(state);
       saveCurrentRun(state);
       redraw();
@@ -451,7 +526,7 @@ const ui = new GameUI(
         setPower(null);
         redraw();
       } else if ((state.powers ?? []).includes(id)) {
-        setBridgeAim(null);
+        clearLinkAims();
         if (isInstant(id)) return act(usePower(state, id));
         selected = null;
         setPower({ id, step: 'target' });
@@ -465,7 +540,7 @@ const ui = new GameUI(
         setPower(null);
         redraw();
       } else {
-        setBridgeAim(null);
+        clearLinkAims();
         setIslandAim(false);
         freeKind = null;
         setPower({ id, step: 'target', free: true });
@@ -475,18 +550,7 @@ const ui = new GameUI(
     },
     onToggleBridge() {
       if (!inRun || state.phase !== 'placing' || !bridgeAvailable(state)) return;
-      if (bridgeAim) {
-        setBridgeAim(null);
-      } else {
-        selected = null;
-        freeKind = null;
-        setPower(null);
-        setIslandAim(false);
-        setBridgeAim({ from: null });
-        sfx.select();
-        ui.tip('bridges');
-      }
-      redraw();
+      selectLinkTool(bridgeAim ? null : 'bridge');
     },
     onToggleFreeHazards() {
       if (!inRun || gameMode(state) !== 'free') return;
@@ -606,7 +670,7 @@ function showMenu(): void {
   freeKind = null;
   setIslandAim(false);
   setPower(null);
-  setBridgeAim(null);
+  clearLinkAims();
   ui.setOverSuppressed(false);
   campaign.close();
   redraw();
@@ -655,7 +719,7 @@ function openMap(chapterId?: number): void {
   if (opening) {
     selected = null;
     setPower(null);
-    setBridgeAim(null);
+    clearLinkAims();
     setIslandAim(false);
     renderer.setGhost(null, null, false);
     renderer.setHighlights([]);
@@ -733,9 +797,9 @@ function showHint(): void {
   if (!tip) return ui.toast('No good move left. Try a new hand or undo', 'info');
   if (!free) state = { ...state, hints: (state.hints ?? 0) - 1 };
   setPower(null);
-  setBridgeAim(null);
+  clearLinkAims();
   selected = tip.type === 'place' ? tip.handIndex : null;
-  const at = tip.type === 'bridge' ? [tip.from, tip.to] : 'at' in tip ? [tip.at] : [];
+  const at = tip.type === 'bridge' || tip.type === 'maglev' ? [tip.from, tip.to] : 'at' in tip ? [tip.at] : [];
   hint = { state, at };
   sfx.select();
   for (const h of at) renderer.beacon(h);
@@ -761,6 +825,10 @@ function launchArcadeLevel(levelId: number, opts: { helped?: boolean; again?: bo
     if (relics.length && !lvl.riddle) ui.tip('relics');
     if (lvl.storm) ui.tip('storm');
     if (bridgeAvailable(s)) ui.tip('bridges');
+    if (nuclearTools(s)) {
+      ui.tip('power');
+      ui.tip('transit');
+    }
     if (lvl.marvels?.length) ui.tip('marvels');
   };
   const scenes: StoryScene[] = [];
@@ -798,7 +866,8 @@ function start(s: GameState): void {
   freeKind = null;
   setIslandAim(false);
   setPower(null);
-  setBridgeAim(null);
+  clearLinkAims();
+  bridgeTypePicked = false;
   undoPrev = null;
   freeHistory = [];
   inspect = null;
@@ -828,9 +897,9 @@ function apply(result: StepResult, keepFreeKind = false): void {
   if (!keepFreeKind) {
     freeKind = null;
     setIslandAim(false);
+    clearLinkAims();
   }
   setPower(null);
-  setBridgeAim(null);
   if (state.seasonIndex !== seasonBefore || state.phase !== 'placing') undoPrev = null;
   renderer.setState(state);
   renderer.playEvents(result.events);
@@ -851,6 +920,7 @@ function react(e: GameEvent): void {
         if (state.turn >= 3 && gameMode(state) === 'arcade') ui.tip('hint');
         if (state.turn >= 2) ui.tip('tools');
       }
+      if (isFuture(e.kind) || POWER[e.kind]) ui.tip('power');
       if (Object.values(state.cells).some((c) => c.polluted)) ui.tip('pollution');
       break;
     case 'grew':
@@ -943,13 +1013,42 @@ function react(e: GameEvent): void {
       sfx.place();
       ui.toast(e.cost > 0 ? `Bridge built  \u2212${e.cost} coins` : 'Bridge built!', 'good');
       break;
-    case 'islandRaised':
+    case 'islandRaised': {
       sfx.place();
-      ui.toast('A new island rises from the sea!', 'good');
+      const megacity = e.cells.length === 7;
+      ui.toast(megacity ? 'A Megacity rises from the sea!' : 'A new island rises from the sea!', 'good');
       break;
+    }
     case 'islandConnected':
       sfx.requestDone();
-      ui.toast(e.via === 'ship' ? 'Ship route connected an island!' : 'Island connected!', 'good', 2600);
+      ui.toast(
+        e.via === 'ship' ? 'Ship route connected an island!' : e.via === 'maglev' ? 'Maglev connected an island!' : 'Island connected!',
+        'good',
+        2600,
+      );
+      break;
+    case 'wayBuilt':
+      sfx.place();
+      break;
+    case 'maglevBuilt':
+      sfx.place();
+      ui.toast(lastMaglevCost > 0 ? `Maglev built  \u2212${lastMaglevCost} coins` : 'Maglev built!', 'good');
+      lastMaglevCost = 0;
+      break;
+    case 'linkRemoved': {
+      sfx.collapse();
+      const label = e.what === 'way' ? 'Way' : e.what === 'bridge' ? 'Bridge' : 'Maglev';
+      ui.toast(`${label} removed`, 'info');
+      break;
+    }
+    case 'leakWarning':
+      sfx.seasonFailed();
+      ui.toast(`Reactor waste! Leak in ${e.turns} turn${e.turns === 1 ? '' : 's'}`, 'bad', 3600);
+      ui.tip('power');
+      break;
+    case 'leak':
+      sfx.collapse();
+      ui.toast('Reactor leak! Nearby ground is fenced off', 'bad', 4200);
       break;
     case 'district': {
       const first = foundDistrict(e.id);
@@ -1002,7 +1101,7 @@ function finishRun(won: boolean): void {
       scenes.push({ label: `${lvl.riddle ? 'Riddle' : `Level ${lvl.id}`} \u00b7 Complete`, title: lvl.name, lines: lvl.outro });
       if (lvl.boss && ch) {
         scenes.push({
-          label: lvl.id === 30 ? 'Finale' : `Chapter ${ch.id} \u00b7 Closing`,
+          label: lvl.id === LEVELS.length ? 'Finale' : `Chapter ${ch.id} \u00b7 Closing`,
           title: ch.name,
           lines: ch.closing,
         });
@@ -1089,30 +1188,138 @@ function setIslandAim(on: boolean): void {
   if (!on) renderer.setIslandPreview(null, false);
 }
 
+function activeLinkTool(): LinkTool | null {
+  if (bridgeAim) return 'bridge';
+  if (wayAim) return wayAim;
+  if (maglevAim) return 'maglev';
+  if (removeLinkAim) return 'removeLink';
+  return null;
+}
+
+function clearLinkAims(): void {
+  const had = bridgeAim !== null || wayAim !== null || maglevAim !== null || removeLinkAim;
+  bridgeAim = null;
+  wayAim = null;
+  maglevAim = null;
+  removeLinkAim = false;
+  wayDragging = false;
+  wayDragKey = null;
+  wayDragUndo = null;
+  wayDragMoved = false;
+  hoverCache = null;
+  if (!had) return;
+  renderer.setBridgePreview(null, null, false);
+  renderer.setHighlights([]);
+  ui.setLinkMode(null, bridgeType, null);
+}
+
+function selectLinkTool(tool: LinkTool | null): void {
+  if (!tool) {
+    clearLinkAims();
+    redraw();
+    return;
+  }
+  const isFree = gameMode(state) === 'free';
+  if (tool === 'bridge' && !bridgeAvailable(state)) return;
+  if ((tool === 'road' || tool === 'rail' || tool === 'maglev') && !nuclearTools(state)) return;
+  if (tool === 'removeLink' && !isFree) return;
+  selected = null;
+  freeKind = null;
+  inspect = null;
+  setPower(null);
+  setIslandAim(false);
+  clearLinkAims();
+  if (tool === 'bridge') {
+    const type = bridgeTypePicked ? bridgeType : bridgeLook(state, {});
+    bridgeType = type;
+    setBridgeAim({ from: null, type });
+    ui.tip(nuclearTools(state) ? 'bridges-long' : 'bridges');
+  } else if (tool === 'road' || tool === 'rail') {
+    setWayAim(tool);
+    ui.tip('transit');
+  } else if (tool === 'maglev') {
+    setMaglevAim({ from: null });
+    ui.tip('transit');
+  } else if (tool === 'removeLink') {
+    setRemoveLinkAim(true);
+  }
+  sfx.select();
+  redraw();
+}
+
 function islandClick(hex: Hex): void {
-  const err = islandError(state, hex);
+  const err = islandError(state, hex, islandPlan);
   if (err) {
     sfx.invalid();
     ui.toast(err.charAt(0).toUpperCase() + err.slice(1), 'bad');
     return;
   }
-  apply(raiseIsland(state, hex), true);
+  apply(raiseIsland(state, hex, islandPlan), true);
 }
 
 /** Starts or stops aiming a bridge. */
-function setBridgeAim(next: { from: Hex | null } | null): void {
+function setBridgeAim(next: { from: Hex | null; type: BridgeType } | null): void {
   bridgeAim = next;
   hoverCache = null;
   if (!next) {
     renderer.setBridgePreview(null, null, false);
-    ui.setBridgeMode(false, null);
+    if (!activeLinkTool()) ui.setLinkMode(null, bridgeType, null);
+    return;
+  }
+  const typeLabel = nuclearTools(state) ? ` (${bridgeTypeInfo(next.type).label})` : '';
+  const text = next.from
+    ? `Bridge${typeLabel}: click a land hex on another island`
+    : `Bridge${typeLabel}: click a land hex on a connected island`;
+  ui.setLinkMode('bridge', next.type, text, () => {
+    clearLinkAims();
+    redraw();
+  });
+}
+
+function setWayAim(way: Way | null): void {
+  wayAim = way;
+  hoverCache = null;
+  if (!way) {
+    if (!activeLinkTool()) ui.setLinkMode(null, bridgeType, null);
+    return;
+  }
+  const cost = wayCost(state);
+  const costText = cost > 0 ? ` (${cost} coin each)` : '';
+  const name = way === 'road' ? 'Road' : 'Railway';
+  ui.setLinkMode(way, bridgeType, `${name}${costText}: click or drag on open land`, () => {
+    clearLinkAims();
+    redraw();
+  });
+}
+
+function setMaglevAim(next: { from: Hex | null } | null): void {
+  maglevAim = next;
+  hoverCache = null;
+  if (!next) {
+    renderer.setHighlights([]);
+    if (!activeLinkTool()) ui.setLinkMode(null, bridgeType, null);
     return;
   }
   const text = next.from
-    ? 'Bridge: click a land hex on another island'
-    : 'Bridge: click a land hex on a connected island';
-  ui.setBridgeMode(true, text, () => {
-    setBridgeAim(null);
+    ? 'Maglev: click another building to link'
+    : 'Maglev: click a building to start';
+  ui.setLinkMode('maglev', bridgeType, text, () => {
+    clearLinkAims();
+    redraw();
+  });
+}
+
+function setRemoveLinkAim(on: boolean): void {
+  removeLinkAim = on;
+  hoverCache = null;
+  if (!on) {
+    renderer.setBridgePreview(null, null, false);
+    renderer.setHighlights([]);
+    if (!activeLinkTool()) ui.setLinkMode(null, bridgeType, null);
+    return;
+  }
+  ui.setLinkMode('removeLink', bridgeType, 'Remove link: click a road, railway, bridge or maglev', () => {
+    clearLinkAims();
     redraw();
   });
 }
@@ -1131,12 +1338,12 @@ function bridgeClick(hex: Hex): void {
       return;
     }
     sfx.select();
-    setBridgeAim({ from: hex });
+    setBridgeAim({ from: hex, type: bridgeAim?.type ?? bridgeType });
     refreshPointer();
     return;
   }
   if (bridgeAim.from.q === hex.q && bridgeAim.from.r === hex.r) {
-    setBridgeAim({ from: null });
+    setBridgeAim({ from: null, type: bridgeAim.type });
     refreshPointer();
     return;
   }
@@ -1146,7 +1353,65 @@ function bridgeClick(hex: Hex): void {
     ui.toast(err.charAt(0).toUpperCase() + err.slice(1), 'bad');
     return;
   }
-  act(buildBridge(state, bridgeAim.from, hex));
+  act(buildBridge(state, bridgeAim.from, hex, nuclearTools(state) ? bridgeAim.type : undefined));
+}
+
+function wayClick(hex: Hex, silent = false): boolean {
+  if (!wayAim) return false;
+  const err = wayError(state, hex, wayAim);
+  if (err) {
+    if (!silent) {
+      sfx.invalid();
+      ui.toast(err, 'bad');
+    }
+    return false;
+  }
+  const res = layWay(state, hex, wayAim);
+  if (gameMode(state) === 'free') apply(res, true);
+  else {
+    undoPrev = state;
+    if (isRiddle(state)) riddleHistory.push(state);
+    apply(res, true);
+  }
+  return true;
+}
+
+function maglevClick(hex: Hex): void {
+  const cell = state.cells[key(hex)];
+  if (!cell?.building && !cell?.annex) {
+    sfx.invalid();
+    ui.toast('Click a building for the maglev', 'bad');
+    return;
+  }
+  if (!maglevAim?.from) {
+    sfx.select();
+    setMaglevAim({ from: hex });
+    refreshPointer();
+    return;
+  }
+  if (maglevAim.from.q === hex.q && maglevAim.from.r === hex.r) {
+    setMaglevAim({ from: null });
+    refreshPointer();
+    return;
+  }
+  const err = maglevError(state, maglevAim.from, hex);
+  if (err) {
+    sfx.invalid();
+    ui.toast(err, 'bad');
+    return;
+  }
+  lastMaglevCost = maglevCost(state, maglevAim.from, hex);
+  act(buildMaglev(state, maglevAim.from, hex));
+}
+
+function removeLinkClick(hex: Hex): void {
+  const link = linkAt(state, hex);
+  if (!link) {
+    sfx.invalid();
+    ui.toast('No link here to remove', 'bad');
+    return;
+  }
+  apply(removeLink(state, hex), true);
 }
 
 function powerClick(hex: Hex): void {
@@ -1177,7 +1442,13 @@ function powerClick(hex: Hex): void {
 function redraw(): void {
   hoverCache = null;
   powerHl = null;
-  ui.render(state, selected, muted, freeKind, islandAim, { undos: isRiddle(state) ? riddleHistory.length : freeHistory.length, inspect });
+  ui.render(state, selected, muted, freeKind, islandAim, {
+    undos: isRiddle(state) ? riddleHistory.length : freeHistory.length,
+    inspect,
+    linkTool: activeLinkTool(),
+    bridgeType,
+    islandPlan,
+  });
   refreshPointer();
 }
 
@@ -1188,9 +1459,10 @@ function refreshPointer(): void {
     renderer.setHighlights([]);
     ui.showTooltip(null);
     if (hover) {
-      const err = islandError(state, hover.hex);
-      renderer.setIslandPreview(islandFootprint(hover.hex), err === null);
-      ui.showPowerTip(err === null ? 'Raise an island here' : err.charAt(0).toUpperCase() + err.slice(1), hover.screen, err === null ? 'good' : 'bad');
+      const err = islandError(state, hover.hex, islandPlan);
+      renderer.setIslandPreview(islandFootprint(hover.hex, islandPlan), err === null);
+      const label = islandPlanInfo(islandPlan).label;
+      ui.showPowerTip(err === null ? `Raise ${label}` : err.charAt(0).toUpperCase() + err.slice(1), hover.screen, err === null ? 'good' : 'bad');
     } else {
       renderer.setIslandPreview(null, false);
       ui.showPowerTip(null);
@@ -1221,6 +1493,89 @@ function refreshPointer(): void {
       }
     } else {
       renderer.setBridgePreview(null, null, false);
+      ui.showPowerTip(null);
+    }
+    return;
+  }
+  if (inRun && wayAim) {
+    renderer.setGhost(null, null, false);
+    renderer.setBridgePreview(null, null, false);
+    ui.showTooltip(null);
+    // Quiet over what was just laid.
+    if (hover && state.cells[key(hover.hex)] && state.cells[key(hover.hex)].way !== wayAim) {
+      const err = wayError(state, hover.hex, wayAim);
+      renderer.setHighlights([{ at: hover.hex, delta: err === null ? 1 : -1 }]);
+      const cost = wayCost(state);
+      const name = wayAim === 'road' ? 'road' : 'railway';
+      const okMsg = cost > 0 ? `Lay ${name} (${cost} coin)` : `Lay ${name}`;
+      ui.showPowerTip(err === null ? okMsg : err, hover.screen, err === null ? 'good' : 'bad');
+    } else {
+      renderer.setHighlights([]);
+      ui.showPowerTip(null);
+    }
+    return;
+  }
+  if (inRun && maglevAim) {
+    renderer.setGhost(null, null, false);
+    renderer.setBridgePreview(null, null, false);
+    ui.showTooltip(null);
+    if (hover && state.cells[key(hover.hex)]) {
+      if (!maglevAim.from) {
+        const c = state.cells[key(hover.hex)];
+        const ok = !!c.building || !!c.annex;
+        renderer.setHighlights(ok ? [{ at: hover.hex, delta: 1 }] : []);
+        ui.showPowerTip(ok ? 'Start maglev here' : 'Pick a building', hover.screen, ok ? 'good' : 'bad');
+      } else {
+        const same = maglevAim.from.q === hover.hex.q && maglevAim.from.r === hover.hex.r;
+        if (same) {
+          renderer.setHighlights([{ at: hover.hex, delta: 1 }]);
+          ui.showPowerTip('Maglev start (click to reset)', hover.screen, 'good');
+        } else {
+          const err = maglevError(state, maglevAim.from, hover.hex);
+          const path = maglevPath(state, maglevAim.from, hover.hex);
+          const cost = maglevCost(state, maglevAim.from, hover.hex);
+          renderer.setHighlights(path ? path.map((at) => ({ at, delta: err === null ? 1 : -1 })) : [{ at: maglevAim.from, delta: 1 }, { at: hover.hex, delta: -1 }]);
+          if (err === null) {
+            ui.showPowerTip(cost > 0 ? `Build maglev (${cost} coins)` : 'Build maglev (free)', hover.screen, 'good');
+          } else {
+            ui.showPowerTip(err, hover.screen, 'bad');
+          }
+        }
+      }
+    } else {
+      renderer.setHighlights(maglevAim.from ? [{ at: maglevAim.from, delta: 1 }] : []);
+      ui.showPowerTip(null);
+    }
+    return;
+  }
+  if (inRun && removeLinkAim) {
+    renderer.setGhost(null, null, false);
+    ui.showTooltip(null);
+    if (hover && state.cells[key(hover.hex)]) {
+      const link = linkAt(state, hover.hex);
+      if (!link) {
+        renderer.setBridgePreview(null, null, false);
+        renderer.setHighlights([]);
+        ui.showPowerTip('No link here', hover.screen, 'bad');
+      } else if (link.what === 'way') {
+        const w = state.cells[key(hover.hex)]?.way === 'rail' ? 'railway' : 'road';
+        renderer.setBridgePreview(null, null, false);
+        renderer.setHighlights([{ at: hover.hex, delta: -1 }]);
+        ui.showPowerTip(`Click to remove ${w}`, hover.screen, 'bad');
+      } else if (link.what === 'bridge') {
+        const b = state.bridges?.[link.id];
+        renderer.setHighlights([]);
+        renderer.setBridgePreview(b?.from ?? null, b?.to ?? null, false);
+        ui.showPowerTip('Click to remove bridge', hover.screen, 'bad');
+      } else {
+        const line = state.maglevs?.find((m) => m.id === link.id);
+        renderer.setBridgePreview(null, null, false);
+        renderer.setHighlights(line ? line.path.map((at) => ({ at, delta: -1 })) : []);
+        ui.showPowerTip('Click to remove maglev', hover.screen, 'bad');
+      }
+    } else {
+      renderer.setBridgePreview(null, null, false);
+      renderer.setHighlights([]);
       ui.showPowerTip(null);
     }
     return;
@@ -1294,6 +1649,9 @@ function blockedReason(hex: Hex, kind?: BuildingKind): string {
   if (cell.locked && gameMode(state) === 'free') return 'Open this land first (deselect your card, then click it)';
   if (cell.locked) return 'Buy this land first (deselect your card, then click it)';
   if (cell.burning !== undefined) return 'It is on fire (deselect your card, then click to put it out)';
+  if (cell.tainted !== undefined && cell.tainted > state.turn) return 'This ground is fenced off';
+  if (cell.annex) return 'Part of the Megacity';
+  if (cell.way) return `There is a ${cell.way === 'road' ? 'road' : 'railway'} here`;
   if (cell.building) return 'Something is already built there';
   if (!isIslandConnected(state, cell.islandId ?? 0)) {
     return 'Connect this island first';
@@ -1304,12 +1662,79 @@ function blockedReason(hex: Hex, kind?: BuildingKind): string {
   if (kind === 'lighthouse') return 'Lighthouses go on sand';
   if (kind === 'fishinghut') return 'Fishing Huts go on sand';
   if (kind === 'harbor') return 'Harbors go on coastal sand';
-  if (kind === 'quarry') return 'Quarries must touch a mountain';
+  if (kind === 'quarry' || kind === 'vault') return `${BUILDINGS[kind].names[0]}s must touch a mountain`;
+  if (kind === 'hydro' || kind === 'reactor') return `${BUILDINGS[kind].names[0]}s must touch water or the sea`;
   if (kind === 'castle') return 'Only one Castle in the whole town';
   return "Can't build there";
 }
 
-// Right-click (without dragging the camera) cancels an aimed power or bridge.
+// Mouse drag paints roads and railways without turning the camera (touch keeps tap-to-lay and drag-to-orbit).
+sceneEl.addEventListener(
+  'pointerdown',
+  (e) => {
+    if (
+      !campaign.active &&
+      inRun &&
+      state.phase === 'placing' &&
+      wayAim !== null &&
+      e.button === 0 &&
+      e.pointerType !== 'touch' &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey
+    ) {
+      e.stopPropagation();
+      e.preventDefault();
+      wayDragging = true;
+      wayDragUndo = state;
+      wayDragMoved = false;
+      const h = renderer.hexAt(e.clientX, e.clientY);
+      const rect = sceneEl.getBoundingClientRect();
+      hover = h ? { hex: h, screen: { x: e.clientX - rect.left, y: e.clientY - rect.top } } : null;
+      if (h) {
+        wayDragKey = key(h);
+        if (wayClick(h, false)) wayDragMoved = true;
+      } else {
+        wayDragKey = null;
+      }
+      refreshPointer();
+    }
+  },
+  { capture: true },
+);
+window.addEventListener(
+  'pointermove',
+  (e) => {
+    if (!wayDragging || !wayAim) return;
+    e.stopPropagation();
+    const h = renderer.hexAt(e.clientX, e.clientY);
+    const rect = sceneEl.getBoundingClientRect();
+    hover = h ? { hex: h, screen: { x: e.clientX - rect.left, y: e.clientY - rect.top } } : null;
+    if (h) {
+      const k = key(h);
+      if (k !== wayDragKey) {
+        // A fast mouse skips hexes; lay the ones in between too.
+        for (const at of [...(wayDragKey ? hexLineBetween(parseKey(wayDragKey), h) : []), h]) if (wayClick(at, true)) wayDragMoved = true;
+        wayDragKey = k;
+      }
+    }
+    refreshPointer();
+  },
+  { capture: true },
+);
+const endWayDrag = (e: PointerEvent): void => {
+  if (!wayDragging) return;
+  if (e.target === sceneEl || sceneEl.contains(e.target as Node)) e.stopPropagation();
+  if (wayDragMoved && gameMode(state) !== 'free' && wayDragUndo) undoPrev = wayDragUndo;
+  wayDragging = false;
+  wayDragKey = null;
+  wayDragUndo = null;
+  wayDragMoved = false;
+};
+window.addEventListener('pointerup', endWayDrag, { capture: true });
+window.addEventListener('pointercancel', endWayDrag, { capture: true });
+
+// Right-click (without dragging the camera) cancels an aimed power, island or link tool.
 let rightDown: { x: number; y: number } | null = null;
 sceneEl.addEventListener('pointerdown', (e) => {
   rightDown = e.button === 2 ? { x: e.clientX, y: e.clientY } : null;
@@ -1318,10 +1743,10 @@ sceneEl.addEventListener('pointerup', (e) => {
   const d = rightDown;
   rightDown = null;
   if (e.button === 2 && d && campaign.active && Math.hypot(e.clientX - d.x, e.clientY - d.y) < 6) campaign.cancel();
-  if (e.button === 2 && d && (power || bridgeAim || islandAim) && Math.hypot(e.clientX - d.x, e.clientY - d.y) < 6) {
+  if (e.button === 2 && d && (power || activeLinkTool() || islandAim) && Math.hypot(e.clientX - d.x, e.clientY - d.y) < 6) {
     setIslandAim(false);
     setPower(null);
-    setBridgeAim(null);
+    clearLinkAims();
     redraw();
   }
 });

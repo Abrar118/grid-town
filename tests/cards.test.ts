@@ -15,13 +15,13 @@ const lvl = (s: GameState, q: number, r: number) => s.cells[`${q},${r}`].buildin
 
 describe('the 20 new kinds: data', () => {
   it('are all unlockable, with an age, a small card weight and one achievement each', () => {
-    expect(Object.keys(BUILDINGS)).toHaveLength(28);
+    expect(Object.keys(BUILDINGS)).toHaveLength(40);
     expect(UNLOCKABLE_KINDS).toHaveLength(23);
     for (const k of UNLOCKABLE_KINDS) {
       expect(BUILDINGS[k].weight).toBeLessThanOrEqual(8);
       expect(ACHIEVEMENTS.filter((a) => a.unlocks === k)).toHaveLength(1);
     }
-    expect(AGES.map((a) => a.id)).toEqual(['stone', 'bronze', 'iron', 'medieval', 'industrial', 'modern']);
+    expect(AGES.map((a) => a.id)).toEqual(['stone', 'bronze', 'iron', 'medieval', 'industrial', 'modern', 'nuclear']);
     expect(['teahouse', 'lighthouse', 'school'].map((k) => BUILDINGS[k as UnlockableKind].age)).toEqual(['bronze', 'iron', 'medieval']);
   });
   it('has 20 policies more than before', () => expect(Object.keys(POLICIES)).toHaveLength(20));

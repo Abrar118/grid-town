@@ -36,7 +36,7 @@ describe('multi-island rendering', () => {
     for (const c of t.list) if (c.terrain === 'grass') expect(t.land.sample(c.x, c.z)).toBe(0);
     const links = new SeaLinks(mats);
     const topY = (k: string): number | undefined => t.byKey.get(k)?.topY;
-    links.setBridges(state.bridges!, topY, 0, false, 0);
+    links.setBridges(state.bridges!, topY, () => 'timber', false, 0);
     expect(links.animating).toBe(true);
     for (let i = 0; i < 100; i++) links.update(0.05, i * 0.05);
     expect(links.animating).toBe(false);
@@ -49,7 +49,7 @@ describe('multi-island rendering', () => {
     links.update(0.016, 3);
     links.setPreview(state.bridges![0].from, state.bridges![0].to, true, topY);
     links.setPreview(null, null, false, topY);
-    links.setBridges([], topY, 1, true, 0);
+    links.setBridges([], topY, () => 'stone', true, 0);
     links.reset();
     links.dispose();
     t.dispose();

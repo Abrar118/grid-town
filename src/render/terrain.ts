@@ -64,34 +64,46 @@ function tileHeight(terrain: Terrain, variety: number): number {
   }
 }
 
-function topColor(t: Terrain, v: number): THREE.Color {
+function topColor(t: Terrain, v: number, q = 0, r = 0): THREE.Color {
   const c = (a: number, b: number): THREE.Color => new THREE.Color(a).lerp(new THREE.Color(b), v);
+  // Subtle spatial hue/brightness drift so neighboring hexes feel organic rather than plastic.
+  const drift = (hash(q, r, 17) - 0.5) * 0.05;
+  const satDrift = (hash(q, r, 41) - 0.5) * 0.06;
   switch (t) {
-    case 'grass':
-      return c(0x78be4e, 0x96d262);
-    case 'sand':
-      return c(0xecd69a, 0xf6e5b0);
-    case 'forest':
-      return c(0x4f9a44, 0x62a94d);
+    case 'grass': {
+      const col = c(0x6c8c42, 0x849d4f);
+      col.offsetHSL(drift * 0.35, satDrift, drift * 0.6);
+      return col;
+    }
+    case 'sand': {
+      const col = c(0xcbb88c, 0xd9c89f);
+      col.offsetHSL(drift * 0.15, satDrift * 0.4, drift * 0.4);
+      return col;
+    }
+    case 'forest': {
+      const col = c(0x4a6c34, 0x5c7d40);
+      col.offsetHSL(drift * 0.25, satDrift * 0.5, drift * 0.5);
+      return col;
+    }
     case 'mountain':
-      return c(0x8e867a, 0xa39a8b);
+      return c(0x847b70, 0x978e80);
     case 'water':
-      return c(0xd8c48e, 0xe6d3a0);
+      return c(0xbba87c, 0xcab78c);
   }
 }
 
 function skirtColor(t: Terrain, v: number, edge: boolean): THREE.Color {
   const c = (a: number, b: number): THREE.Color => new THREE.Color(a).lerp(new THREE.Color(b), v);
-  if (edge) return c(0x857468, 0x93826f);
+  if (edge) return c(0x746354, 0x847260);
   switch (t) {
     case 'sand':
-      return c(0xb89a6a, 0xc4a775);
+      return c(0x9e845c, 0xab9068);
     case 'mountain':
-      return c(0x7b7468, 0x8a8174);
+      return c(0x6e675c, 0x7c7467);
     case 'water':
-      return c(0xa8895c, 0xb69668);
+      return c(0x8f744f, 0x9d815a);
     default:
-      return c(0x8a6b4a, 0x9a7852);
+      return c(0x6f563c, 0x7e6346);
   }
 }
 
@@ -104,7 +116,7 @@ const PEAK_R = 0.8;
 
 const groundLayer: Record<Terrain, number> = { grass: LAYER.grass, sand: LAYER.sand, forest: LAYER.forest, mountain: LAYER.rock, water: LAYER.sand };
 
-const FLOWER_COLORS = [0xff8fb1, 0xffd84d, 0xffffff, 0xc9a7ff, 0xff9f5a, 0xff6f7a];
+const FLOWER_COLORS = [0xe88ba4, 0xe8c44c, 0xf2efe6, 0xb69ce0, 0xe39458, 0xdc686e];
 
 /** Instanced flowers and grass tufts, hideable per cell and scalable per season. */
 class Decor {
@@ -272,7 +284,7 @@ export function buildTerrain(state: GameState, mats: Mats, settings: GraphicsSet
       sink: 0,
       sinkMax: c.terrain === 'grass' || c.terrain === 'sand' ? 0.07 : 0,
       reveal: -1,
-      top0: topColor(c.terrain, c.variety),
+      top0: topColor(c.terrain, c.variety, c.q, c.r),
       skirt0: new THREE.Color(),
     };
     list.push(info);
@@ -346,7 +358,7 @@ export function buildTerrain(state: GameState, mats: Mats, settings: GraphicsSet
   soil.frustumCulled = false;
   inner.forEach((c, i) => {
     soil.setMatrixAt(i, _m.makeTranslation(c.x, -0.16, c.z));
-    soil.setColorAt(i, _c.setHex(0x7a5f42));
+    soil.setColorAt(i, _c.setHex(0x827350));
   });
   group.add(soil);
 

@@ -19,7 +19,8 @@ export type BuildingKind =
   | 'teahouse'
   | 'school'
   | 'lighthouse'
-  | NewKind;
+  | NewKind
+  | FutureKind;
 
 /** The 20 age cards (see docs/design.md). */
 export type NewKind =
@@ -44,10 +45,25 @@ export type NewKind =
   | 'hospital'
   | 'solar';
 
+/** Power and the Nuclear Age (docs/nuclear-age.md): Free build, Campaign, Endless and Arcade chapter 7; never in Classic, Daily or Arcade levels 1 to 30. */
+export type FutureKind =
+  | 'coalplant'
+  | 'hydro'
+  | 'reactor'
+  | 'caskyard'
+  | 'vault'
+  | 'isotopelab'
+  | 'shelter'
+  | 'habspire'
+  | 'exchange'
+  | 'skyfarm'
+  | 'maglevhub'
+  | 'megacity';
+
 /** Base kinds are always in the deck; the rest must be unlocked (see design v2 §6). */
 export type UnlockableKind = 'teahouse' | 'school' | 'lighthouse' | NewKind;
 
-export type AgeId = 'stone' | 'bronze' | 'iron' | 'medieval' | 'industrial' | 'modern';
+export type AgeId = 'stone' | 'bronze' | 'iron' | 'medieval' | 'industrial' | 'modern' | 'nuclear';
 
 export type Level = 1 | 2 | 3;
 
@@ -61,12 +77,32 @@ export interface Building {
 
 export type GameMode = 'classic' | 'daily' | 'arcade' | 'endless' | 'free';
 
+/** What a bridge carries: people on the first three, cars on `road`, trains on `rail`, both on `double`. */
+export type BridgeType = 'timber' | 'stone' | 'steel' | 'road' | 'rail' | 'double';
+
 export interface Bridge {
   from: Hex;
   to: Hex;
-  /** Sea hexes crossed strictly between from and to (length 1..3). */
+  /** Hexes crossed strictly between from and to, in order. Any direction; at most 3 in Arcade. */
   sea: Hex[];
+  /** Absent in Arcade and old saves: the look then follows the age. */
+  type?: BridgeType;
 }
+
+/** Laid hex by hex (Free build and Nuclear Age levels); joins touching hexes of the same way. */
+export type Way = 'road' | 'rail';
+
+/** A maglev between two buildings (Free build and Nuclear Age levels). It connects their islands. */
+export interface MaglevLine {
+  id: number;
+  from: Hex;
+  to: Hex;
+  /** Hexes from `from` to `to`, both included, around mountains and tall towers. */
+  path: Hex[];
+}
+
+/** What kind of island to raise in Free build. */
+export type IslandPlan = 'natural' | 'power' | 'city' | 'megacity';
 
 export interface ShipRoute {
   from: Hex;
@@ -102,6 +138,12 @@ export interface Cell extends Hex {
   marvel?: MarvelId;
   /** Frozen by a storm: the building here scores nothing and can't grow until state.turn reaches this. */
   frozenUntil?: number;
+  /** A road or railway lies here, so nothing can be built. */
+  way?: Way;
+  /** Part of the big building on that hex (Megacity), so nothing can be built. */
+  annex?: CellKey;
+  /** Fenced off after a reactor leak until state.turn reaches this: scores nothing, can't be built on. */
+  tainted?: number;
 }
 
 /** Special hexes that reward whoever builds on them. */
@@ -134,6 +176,7 @@ export interface DistrictInfo {
 export type RelicId =
   | 'purse' | 'loaded-die' | 'compass' | 'trowel' | 'horseshoe' | 'rain-bell'
   | 'quill' | 'ruler' | 'tide-clock' | 'beacon-shard' | 'ferry-token' | 'storm-glass'
+  | 'copper-coil' | 'lead-seal'
   /** Not a find: help offered after losing a level twice. */
   | 'helping-hand';
 
@@ -143,7 +186,7 @@ export interface RelicInfo {
   text: string;
 }
 
-export type StormId = 'gale' | 'undertow' | 'cinder' | 'frost' | 'squall' | 'long-storm';
+export type StormId = 'gale' | 'undertow' | 'cinder' | 'frost' | 'squall' | 'long-storm' | 'blackout';
 export type StormStrike = 'wither' | 'ignite' | 'freeze';
 
 export interface StormInfo {
@@ -261,6 +304,9 @@ export interface GameState {
   freeHazards?: boolean;
   /** Bridges built across sea hexes in multi-island maps. */
   bridges?: Bridge[];
+  maglevs?: MaglevLine[];
+  /** Turns until an unserved reactor leaks. Absent while all waste has a place. */
+  leakIn?: number;
   /** Island ids connected to home island 0. */
   connectedIslands?: number[];
   hand: Card[];
@@ -317,6 +363,8 @@ export interface GameState {
     cottageDropped?: number;
     /** Buildings that dropped a level from a flood. */
     floodShrank?: number;
+    /** Reactor leaks so far. */
+    leaks?: number;
     /** `${kind}${level}` -> times a building of that kind was placed (level 1) or grew to that level. */
     reached: Record<string, number>;
   };
@@ -353,7 +401,13 @@ export type GameEvent =
   | { type: 'powerChosen'; id: PowerId }
   | { type: 'powerUsed'; id: PowerId; at?: Hex; to?: Hex; kind?: BuildingKind }
   | { type: 'bridgeBuilt'; from: Hex; to: Hex; sea: Hex[]; cost: number }
-  | { type: 'islandConnected'; islandId: number; via: 'bridge' | 'ship' }
+  | { type: 'islandConnected'; islandId: number; via: 'bridge' | 'ship' | 'maglev' }
+  | { type: 'wayBuilt'; at: Hex; way: Way }
+  | { type: 'maglevBuilt'; line: MaglevLine }
+  /** A way, bridge or maglev was taken away. */
+  | { type: 'linkRemoved'; what: 'way' | 'bridge' | 'maglev'; at: Hex }
+  | { type: 'leakWarning'; at: Hex; turns: number }
+  | { type: 'leak'; at: Hex; cells: Hex[] }
   | { type: 'islandRaised'; islandId: number; at: Hex; cells: Hex[] }
   | { type: 'district'; id: DistrictId; at: Hex[]; bonus: number }
   | { type: 'marvel'; id: MarvelId; at: Hex }

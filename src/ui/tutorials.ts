@@ -6,6 +6,8 @@ export interface Tutorial {
   /** Describes the screenshot at public/tutorials/<id>.jpg. */
   alt: string;
   text: string;
+  /** Short touch-friendly variant without keyboard or hover wording. */
+  phoneText?: string;
 }
 
 /**
@@ -17,187 +19,220 @@ export const TUTORIALS: readonly Tutorial[] = [
     id: 'start',
     alt: 'The hand of cards at the bottom of the screen and an empty grass hex on the island ready for building.',
     title: 'Building',
-    text: 'Pick a card from your hand at the bottom, then click an empty grass or sand hex to build it there. You play one card a turn, and only that card is replaced; the rest of your hand stays.',
+    text: 'Pick a card from your hand at the bottom, then click an empty grass or sand hex to place it.',
+    phoneText: 'Tap a card below, then tap an open grass or sand hex to build.',
   },
   {
     id: 'score',
-    alt: 'The score card at the top right with the season goal bar, and a hex tooltip explaining what a building scores.',
+    alt: 'The top bar with the score and season goal bar, and a hex tooltip explaining what a building scores.',
     title: 'Score and seasons',
-    text: 'Hover any hex to see what a building there scores and why. Reach the target on the bar at the top before the season ends, or the town fails. The banner counts your turns.',
+    text: 'Hover a hex to see what a building scores. Reach the bar target before the season ends.',
+    phoneText: 'Tap a hex to see its score. Reach the bar target before the season ends.',
   },
   {
     id: 'tools',
-    alt: 'The Reroll and Undo buttons on the score card at the top right.',
+    alt: 'The Reroll and Undo buttons on the right side of the bottom bar.',
     title: 'Reroll and undo',
-    text: 'Bad hand? Reroll (R) swaps all your cards. Made a mistake? Undo (U) takes back your last move. You get 2 rerolls and 1 undo per season.',
+    text: 'Reroll (R) swaps your hand. Undo (U) takes back your last move.',
+    phoneText: 'Tap Reroll to swap your hand. Tap Undo to take back your last move.',
   },
   {
     id: 'grow',
     alt: 'A Cottage with a Garden touching it, which grows into a House.',
     title: 'Growing buildings',
-    text: 'A building grows when the right neighbours are next to it: a Cottage beside a Garden becomes a House. Each card lists its rules and what it grows into.',
+    text: 'Buildings grow when the right neighbours touch them. Each card shows what it grows into.',
   },
   {
     id: 'chain',
     alt: 'Several buildings growing one after another, with the "Chain" bonus shown in the hover tooltip.',
     title: 'Chains',
-    text: 'One growth can let a nearby building grow too. Each extra step in the chain pays more bonus points. When a card is selected, hovering a hex shows "Chain ×N" before you place.',
+    text: 'One growth can trigger another nearby for extra points. Hover a hex to preview "Chain ×N".',
   },
   {
     id: 'request',
     alt: 'A resident\'s request bubble above a home, with the hexes within 2 steps of it nearby.',
     title: 'Resident wishes',
-    text: '"Within 2 steps of home" means the 6 hexes touching their home, plus the ring just outside those. Build what they ask for there (or keep a workshop out of it) before the number in the bubble runs out, for bonus points and 3 coins. If time runs out, they move away and the home shrinks.',
+    text: 'Meet wishes within 2 steps of the home for bonus points and 3 coins. Unmet wishes shrink the home.',
   },
   {
     id: 'coins',
-    alt: 'The coin counter on the score card and a Market on the island.',
+    alt: 'The coin counter in the top bar and a Market on the island.',
     title: 'Coins',
-    text: 'Markets earn 1 coin per level every turn, and granted wishes pay 3. Spend coins on new land and on putting out fires.',
+    text: 'Markets earn 1 coin per level each turn; wishes pay 3. Spend coins on land and putting out fires.',
   },
   {
     id: 'land',
     alt: 'A misty hex at the edge of the town, with its coin price in the hover tooltip.',
     title: 'Buying land',
-    text: 'You can afford land. Click a misty hex next to your town to buy it. It does not use a turn, and each purchase costs a little more.',
+    text: 'Click a misty hex beside your town to buy it with coins. Buying land takes no turn.',
   },
   {
     id: 'pollution',
     alt: 'A Workshop smoking the cottages around it, and a Garden clearing the smoke next to it.',
     title: 'Pollution',
-    text: 'Workshops smoke the hexes around them. A polluted cottage, garden or farm loses 2 points. A Garden clears the smoke on the hexes touching it.',
+    text: 'Workshops smoke nearby homes and farms (−2 points). A touching Garden clears the smoke.',
   },
   {
     id: 'policy',
     alt: 'The end-of-season council screen offering three policy cards.',
     title: 'Town policies',
-    text: 'At the end of each season the council offers 3 policies. Pick 1; it lasts for the rest of the run, so choose one that fits your town.',
+    text: 'After each season, choose 1 of 3 policies. It lasts for the rest of the run.',
   },
   {
     id: 'blessing',
     alt: 'The Blessing meter under the coin counter, and two golden power cards beside the hand.',
     title: 'Blessings & power cards',
-    text: 'Every 80 points you gain earns a Blessing, or buy one for 12 coins (B). Pick 1 of 3 power cards and hold up to 2. Click a held card (Q, W), then a highlighted hex; Esc cancels. Using one takes no turn. Wild Plot builds any card you can draw on any open hex; Axe, Blasting and Drain clear a forest, mountain or pond; Remodel changes a building; Move relocates one; Rain Charm puts out all fires and spares the next flood. With both slots full, Blessings wait.',
+    text: 'Every 80 points earns a Blessing, or buy one for 12 coins (B). Hold up to 2 power cards; using one takes no turn.',
   },
   {
     id: 'flood',
     alt: 'Blue warning rings on coastal sand hexes, with a Lighthouse nearby.',
     title: 'Monsoon floods',
-    text: 'Blue rings mark coastal sand that floods next turn. A flooded building drops one level, and a level 1 building is washed away. A Lighthouse within 2 steps protects it.',
+    text: 'Blue rings mark sand that floods next turn. A Lighthouse within 2 steps protects it.',
   },
   {
     id: 'fireWarning',
     alt: 'A wisp of smoke over a hex that will catch fire next turn.',
     title: 'Dry spells',
-    text: 'A wisp of smoke marks the spot that catches fire next turn. Gardens, water, sand and mountains stop a fire from spreading.',
+    text: 'Smoke marks the hex that ignites next turn. Gardens, water, sand and mountains stop fire.',
   },
   {
     id: 'fire',
     alt: 'A burning hex with flames, ready to be clicked to put out.',
     title: 'Fire',
-    text: 'Fire jumps to one neighbouring building or forest each turn and destroys a building after 2 turns. With no card selected, click a burning hex to put it out (3 coins). Start with the newest flames.',
+    text: 'Fire spreads one hex each turn and burns out buildings after 2 turns. Click a burning hex to douse it (3 coins).',
   },
   {
     id: 'arcade',
     alt: 'The Arcade world map with islands for levels, riddles and chests, and stars on finished levels.',
     title: 'Arcade',
-    text: 'Sail through 30 levels in 6 chapters on a world map, with riddles and chests along the way. Each level lasts 2 seasons: meet both targets and the objectives to earn 1 to 3 stars. Chests hold relics, and a storm boss waits at the end of each chapter.',
+    text: 'Sail through 35 levels across 7 chapters with riddles, chests and storm bosses. Earn 1 to 3 stars per level.',
   },
   {
     id: 'hint',
     alt: 'The Hint button with its light bulb on the score card.',
     title: 'Hints',
-    text: 'Stuck? Press Hint (T) to see a good move. Each level gives you 3 hints, and riddles give as many as you like.',
+    text: 'Press Hint (T) to highlight a strong move. Levels give 3 hints; riddles give unlimited hints.',
   },
   {
     id: 'marvels',
     alt: 'A special hex on the island, with its name and effect in the hover tooltip.',
     title: 'Special hexes',
-    text: 'Some hexes hold something special: a hot spring, old ruins, treasure or a moonstone. Hover one to see what it does, then plan your town around it.',
+    text: 'Special hexes hold springs, ruins, treasure or moonstones. Hover one to see its bonus.',
   },
   {
     id: 'districts',
     alt: 'Three buildings touching each other, with the district name in the hover tooltip.',
     title: 'Districts',
-    text: 'Three matching buildings that all touch each other form a named district. It pays bonus points and 2 coins, and each district counts once per run. Press D to see every recipe.',
+    text: 'Three matching buildings touching each other form a district for bonus points and 2 coins. Press D to view recipes.',
   },
   {
     id: 'relics',
     alt: 'A chest on the world map and the small relic icons in the Objectives box.',
     title: 'Relics',
-    text: 'Chests on the world map hold relics, small helpers you keep for good. Win stars to open them, then carry up to 2 into a level. Hover a relic icon to see what it does.',
+    text: 'Open map chests with stars to unlock permanent relics. Carry up to 2 relics into a level.',
   },
   {
     id: 'riddle',
     alt: 'A riddle island with its full hand of cards and the Restart button.',
     title: 'Riddles',
-    text: 'A riddle gives you a fixed set of cards and leaves nothing to luck. Reach its goal with exactly those cards. Undo and Hint as often as you like, or press Restart to begin again.',
+    text: 'Solve the goal with a fixed set of cards. Undo, Hint and Restart are unlimited.',
   },
   {
     id: 'storm',
     alt: 'Marked hexes on the island and the storm strength bar in the Objectives box.',
     title: 'Storm bosses',
-    text: 'Every few cards the storm strikes the marked hexes: it shrinks buildings, sets fires or freezes them. Calm it with growth, districts and granted wishes. Shrines, Watchtowers, Lighthouses, Chapels and Castles shelter everything within 2 steps.',
+    text: 'Calm the storm with growth, districts and wishes before it strikes. Shrines, towers and castles shelter nearby hexes.',
   },
   {
     id: 'overtime',
     alt: 'The glowing turn banner reading Borrowed time.',
     title: 'Borrowed time',
-    text: 'You missed the goal, so the tide gives you a few extra turns, once per level. Reach it before they run out. A level finished on borrowed time earns at most 2 stars.',
+    text: 'Missed the goal? You get a few extra turns once per level, capped at 2 stars.',
   },
   {
     id: 'bridges',
     alt: 'Two nearby islands connected by a timber bridge across sea hexes.',
     title: 'Bridges & ships',
-    text: 'On multi-island maps you can only build on islands connected to home. From the Bronze Age, click Bridge (X), choose a land hex on a connected island, then click a second land hex in a straight line 1\u20133 sea hexes away (4 coins per sea hex, no turn). From the Industrial Age, Harbors on two islands link them by ship route across any distance.',
+    text: 'Click Bridge (X), then pick two land hexes across open sea in any direction. Harbors also link islands by ship route.',
+    phoneText: 'Tap Bridge, then tap two islands across open sea in any direction.',
+  },
+  {
+    id: 'bridges-long',
+    alt: 'A long steel road-and-rail bridge crossing open sea between two islands.',
+    title: 'Long bridges & types',
+    text: 'Bridges cross open sea in any direction with no length limit in Free build. Pick Timber, Stone, Steel, Road, Rail or Double.',
+    phoneText: 'Bridges cross open sea in any direction. Pick Timber, Stone, Steel, Road, Rail or Double.',
+  },
+  {
+    id: 'transit',
+    alt: 'A town linked by roads, a railway to a Rail Station, and an elevated maglev train gliding over the sea.',
+    title: 'Roads, trains & maglevs',
+    text: 'Lay Road (O) or Railway (L) on grass or sand, or link two buildings with Maglev (V). Use Remove link (C) to clear them.',
+    phoneText: 'Lay Road or Railway on grass or sand, or link two buildings with Maglev.',
+  },
+  {
+    id: 'power',
+    alt: 'A power island feeding a city island across a bridge, with a Cask Yard beside the reactor.',
+    title: 'Power & waste',
+    text: 'Linked islands share one power net. Reactors need Cask Yards or Deep Vaults on the same net before they leak.',
+    phoneText: 'Linked islands share power. Reactors need Cask Yards or Deep Vaults before they leak.',
+  },
+  {
+    id: 'islands-special',
+    alt: 'The four island plans: Natural, Power island with a lagoon, wide City island, and Megacity.',
+    title: 'Special islands',
+    text: 'Pick Island (I) to raise a Natural, Power, City or Megacity island. Leave one sea hex between islands.',
+    phoneText: 'Tap Island to raise a Natural, Power, City or Megacity island in open sea.',
   },
   {
     id: 'endless',
     alt: 'The Endless HUD showing the year, cycling season, and rising target.',
     title: 'Endless',
-    text: 'Seasons cycle forever in 15-turn stretches while targets climb each year. Earn a Town Council policy after every season until all 20 are claimed. The run ends if you miss a target or have no playable action left.',
+    text: 'Seasons cycle every 15 turns as targets climb each year. Earn a policy after each season.',
   },
   {
     id: 'campaign',
     alt: 'Haven in the middle of the sea with four rival islands around it.',
     title: 'Campaign: five islands',
-    text: 'You lead Haven, the island in the middle. Pick a building at the bottom and click a green hex; gold is the best spot. Then press End turn. Drag to turn the view, right-drag to move it, or click an island on the left to fly there.',
+    text: 'Build on Haven, then press End turn. Drag to orbit and click another island to visit it.',
   },
   {
     id: 'camp-people',
     alt: 'A person selected on the island, with workplaces that have room shown in green.',
     title: 'Everyone has a name',
-    text: 'Click a person, then click a building with a green ring: they walk there and start to work. The longer they do a job, the better they get at it. People can also be soldiers, envoys and sailors.',
+    text: 'Click a person, then a ringed building to assign work. Workers improve with practice.',
   },
   {
     id: 'camp-work',
     alt: 'The panel of a Farm with two places for workers.',
     title: 'Buildings need workers',
-    text: 'A Farm or Workshop makes nothing until someone works there. Use its panel to send people, or press "Let them choose" in the People list. Everyone eats 1 food a turn, so keep the food number green.',
+    text: 'Staff farms and workshops so they produce. Keep food green for everyone each turn.',
   },
   {
     id: 'camp-ships',
     alt: 'A trade ship sailing between two islands.',
     title: 'Ships and trade',
-    text: 'Click another island to talk, trade, send a gift or an envoy. A trade ship needs a sailor. Give what they want this season and take what they have plenty of: you earn more, and they like you more with every trip.',
+    text: 'Click a rival island to trade, gift or send an envoy. Trade ships need a sailor.',
   },
   {
     id: 'camp-raid',
     alt: 'Red warships sailing toward Haven.',
     title: 'Raiders are coming',
-    text: 'Warships are on their way. Make people soldiers before they land, staff a Watchtower, and set your stance: shields beat a charge, a charge beats archers, and archers beat shields. A lost battle costs stores and burns a building, but the game goes on.',
+    text: 'Train soldiers and pick a stance before warships land. Shields beat charge, charge beats archers, archers beat shields.',
   },
   {
     id: 'camp-win',
     alt: 'The Great Beacon parts next to the four rival islands.',
     title: 'Three ways to win',
-    text: 'Unite the islands: make every rival your ally, or take them by force. Finish the Great Beacon, 5 parts, from the Industrial Age. Or have the most points after turn 60. Raids knock parts off a Beacon, so watch who is building one.',
+    text: 'Unite all islands, finish the 5-part Great Beacon, or lead on points after turn 60.',
   },
   {
     id: 'free',
-    alt: 'The Free build card palette showing all 28 buildings grouped by age.',
+    alt: 'The Free build bar with a tab for each age and its building cards.',
     title: 'Free build',
-    text: 'Build without targets or game over. Hover a card to see what it does, then click a hex to place it. Markets, harbors and granted wishes earn coins. Click a building to upgrade it with coins or remove it. Undo (U) takes back up to 50 moves, and you can turn disasters on or off.',
+    text: 'Build freely with no targets. Pick an age (1–7), place buildings, or tap a placed one to upgrade or remove it.',
+    phoneText: 'Build freely with no targets. Pick an age below, then tap a hex to place or upgrade.',
   },
 ];
 
@@ -218,6 +253,10 @@ export function tutorialPhoto(t: Tutorial): HTMLElement {
   frame.append(img);
   return frame;
 }
+
+/** Shortcut summary shown in the Help modal footer. */
+export const HELP_KEYS =
+  '1\u20134 card \u00b7 1\u20137 age (Free build) \u00b7 R reroll \u00b7 U undo \u00b7 T hint \u00b7 D districts \u00b7 X bridge \u00b7 O road \u00b7 L railway \u00b7 V maglev \u00b7 C remove link \u00b7 I island \u00b7 H help \u00b7 G settings \u00b7 M mute';
 
 /** The Help page: a menu of every tutorial on the left, the selected one on the right. */
 export class HelpModal {
@@ -252,7 +291,7 @@ export class HelpModal {
     body.append(this.menu, this.main);
 
     const foot = el('div', 'gt-settings-foot');
-    const keys = el('div', 'gt-gfx-hint', '1\u20134 pick a card \u00b7 R reroll \u00b7 U undo \u00b7 T hint \u00b7 D districts \u00b7 H help \u00b7 G settings \u00b7 M mute');
+    const keys = el('div', 'gt-gfx-hint gt-keys', HELP_KEYS);
     const done = el('button', 'gt-btn', 'Done');
     done.type = 'button';
     done.dataset.close = '1';

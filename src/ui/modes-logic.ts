@@ -7,6 +7,7 @@ import {
   SEASONS,
   STORMS,
   bridgeCost,
+  bridgeSea,
   buildingName,
   currentAge,
   currentSeason,
@@ -16,7 +17,6 @@ import {
   isRiddle,
   islandIds,
   plural,
-  straightBridgeSea,
   turnInSeason,
   turnsLeft,
 } from '../core';
@@ -166,9 +166,9 @@ export function bridgeAvailable(state: GameState): boolean {
   return ageIdx >= 1;
 }
 
-/** Returns the bridge coin cost between `from` and `to`, or null when they don't form a straight 1-3 sea hex line. */
+/** Returns the bridge coin cost between `from` and `to`, or null when they don't form a valid bridge across sea. */
 export function bridgeCostBetween(state: GameState, from: Hex, to: Hex): number | null {
-  const sea = straightBridgeSea(state.cells, from, to);
+  const sea = bridgeSea(state, from, to);
   if (!sea) return null;
   return bridgeCost(state, sea.length);
 }
@@ -223,6 +223,14 @@ export function describeLevelObjective(level: LevelDef): string[] {
         return `Grant ${c.count} wishes`;
       case 'calmStorm':
         return `Calm ${level.storm ? STORMS[level.storm.id].name : 'the storm'}`;
+      case 'maglevs':
+        return `Build ${c.count} maglev line${c.count === 1 ? '' : 's'}`;
+      case 'poweredAtEnd':
+        return 'No power shortage at the end';
+      case 'noLeak':
+        return 'No reactor leak';
+      case 'ways':
+        return `Lay ${c.count} ${c.way === 'road' ? 'road' : 'railway'} hex${c.count === 1 ? '' : 'es'}`;
     }
   });
 }

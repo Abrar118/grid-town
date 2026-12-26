@@ -15,7 +15,7 @@ export function setupHtml(hasSaved: string | null): string {
   const rivals = FACTION_LEADERS.slice(1)
     .map((id) => {
       const l = LEADERS[id];
-      return `<li style="--c: ${l.css}"><span class="gt-cp-portrait">${renderLeader(id)}</span><div><b>${esc(l.name)}</b><em>${esc(l.island)}</em><p>${esc(l.text)}</p></div></li>`;
+      return `<li style="--c: ${l.css}"><span class="gt-cp-rival-wrap"><span class="gt-cp-portrait">${renderLeader(id)}</span><span class="gt-cp-banner-seal" aria-hidden="true"></span></span><div><b>${esc(l.name)}</b><em>${esc(l.island)}</em><p>${esc(l.text)}</p></div></li>`;
     })
     .join('');
   const levels = (Object.keys(DIFFICULTIES) as Difficulty[])
@@ -25,15 +25,19 @@ export function setupHtml(hasSaved: string | null): string {
     )
     .join('');
   const cont = hasSaved
-    ? `<button type="button" class="gt-btn gt-cp-continue" data-pick="continue" data-default>Continue<small>${esc(hasSaved)}</small></button>`
+    ? `<button type="button" class="fr-plate primary gt-cp-continue" data-pick="continue" data-default>Continue<small>${esc(hasSaved)}</small></button>`
     : '';
   return (
-    `<h1 class="gt-cp-title gt-brush">Campaign</h1>` +
+    `<div class="fr-dialog-head"><h1 class="fr-dialog-title">Campaign</h1><button type="button" class="fr-close" data-pick="back" data-esc aria-label="Back to the title">\u00d7</button></div>` +
+    `<div class="fr-dialog-body fr-scroll">` +
     `<p class="gt-cp-pitch">Five islands share one sea. Build your town, then trade, make friends or fight.</p>` +
-    `<h2 class="gt-label">Your rivals</h2><ul class="gt-cp-rivals">${rivals}</ul>` +
-    `<fieldset class="gt-cp-diffs"><legend class="gt-label">How hard</legend>${levels}</fieldset>` +
-    `<div class="gt-cp-startrow">${cont}<button type="button" class="gt-btn${hasSaved ? ' alt' : ''}" data-pick="start"${hasSaved ? '' : ' data-default'}>${hasSaved ? 'Start new' : 'Start'}</button></div>` +
-    `<button type="button" class="gt-link gt-cp-back" data-pick="back" data-esc>Back to the title</button>`
+    `<h2 class="gt-cp-subh">Your rivals</h2><ul class="gt-cp-rivals">${rivals}</ul>` +
+    `<fieldset class="gt-cp-diffs"><legend class="gt-cp-subh">How hard</legend>${levels}</fieldset>` +
+    `</div>` +
+    `<div class="fr-dialog-foot gt-cp-foot">` +
+    `<button type="button" class="fr-plate gt-cp-back" data-pick="back" data-esc>Main menu</button>` +
+    `<div class="gt-cp-startrow">${cont}<button type="button" class="fr-plate${hasSaved ? '' : ' primary'}" data-pick="start"${hasSaved ? '' : ' data-default'}>${hasSaved ? 'Start new' : 'Start'}</button></div>` +
+    `</div>`
   );
 }
 
@@ -41,19 +45,21 @@ export function offerHtml(c: Campaign, o: Offer): string {
   // Events that no leader sends carry the player's own id.
   const from = o.from !== 0 && c.factions[o.from] ? o.from : null;
   const mood: LeaderMood = o.kind === 'tribute' ? 'angry' : o.kind === 'gift' || o.kind === 'alliance' || o.kind === 'festival' ? 'happy' : 'calm';
-  const art = from === null ? `<span class="gt-cp-portrait event">${uiIcon(o.kind === 'settlers' ? 'ship' : 'gift', 64)}</span>` : portrait(c, from, mood);
+  const art = from === null ? `<span class="gt-cp-portrait event">${uiIcon(o.kind === 'settlers' ? 'ship' : 'gift', 60)}</span>` : portrait(c, from, mood);
   const options = o.options
     .map(
       (op, i) => {
         const can = answerable(c, o, i);
-        return `<button type="button" class="gt-cp-option" data-pick="${i}" data-digit="${i + 1}"${can ? '' : ' disabled'}><kbd aria-hidden="true">${i + 1}</kbd><b>${esc(op.label)}</b><span>${can ? esc(op.hint) : 'You do not have enough for this'}</span></button>`;
+        return `<button type="button" class="fr-row gt-cp-option" data-pick="${i}" data-digit="${i + 1}"${can ? '' : ' disabled'}><kbd class="fr-kbd" aria-hidden="true">${i + 1}</kbd><span class="gt-cp-opt-txt"><b>${esc(op.label)}</b><span>${can ? esc(op.hint) : 'You do not have enough for this'}</span></span></button>`;
       },
     )
     .join('');
   return (
-    `<div class="gt-cp-speaker">${art}<div><span class="gt-label">${esc(OFFER_TITLES[o.kind])}</span>` +
-    `<h2>${esc(from === null ? 'News from the shore' : leaderOf(c, from).name)}</h2>${from === null ? '' : `<em>${esc(leaderOf(c, from).island)}</em>`}</div></div>` +
-    `<blockquote>${esc(o.text)}</blockquote><div class="gt-cp-options">${options}</div>`
+    `<div class="fr-dialog-head"><h2 class="fr-dialog-title">${esc(OFFER_TITLES[o.kind])}</h2></div>` +
+    `<div class="fr-dialog-body fr-scroll">` +
+    `<div class="gt-cp-speaker">${art}<div><h3>${esc(from === null ? 'News from the shore' : leaderOf(c, from).name)}</h3>${from === null ? '' : `<em>${esc(leaderOf(c, from).island)}</em>`}</div></div>` +
+    `<blockquote>${esc(o.text)}</blockquote><div class="gt-cp-options">${options}</div>` +
+    `</div>`
   );
 }
 
@@ -75,7 +81,7 @@ export function battleHtml(c: Campaign, r: BattleReport): string {
     `<p>${plural(n, 'soldier')}${guard ? ` \u00b7 ${uiIcon('guard', 16)} ${Math.round(guard)}` : ''}</p>` +
     `<p class="gt-cp-stancechip">${stanceIcon(stance, 20)} ${esc(STANCES[stance].name)}</p><p><em>${down ? `${down} hurt or lost` : 'Nobody lost'}</em></p></div>`;
   const rounds = r.rounds.length
-    ? `<ol class="gt-cp-rounds">${r.rounds.map((x, i) => `<li><span class="gt-label">Round ${i + 1}</span><b>${x.attackersLost}</b> <span aria-label="attackers and defenders down">\u00b7</span> <b>${x.defendersLost}</b></li>`).join('')}</ol>`
+    ? `<ol class="gt-cp-rounds">${r.rounds.map((x, i) => `<li><span class="gt-cp-rnd-h">Round ${i + 1}</span><b>${x.attackersLost}</b> <span aria-label="attackers and defenders down">\u00b7</span> <b>${x.defendersLost}</b></li>`).join('')}</ol>`
     : '';
   const loot = resChips(r.loot);
   const extra = [
@@ -84,10 +90,13 @@ export function battleHtml(c: Campaign, r: BattleReport): string {
     r.conquered ? `<p><b>${esc(r.defender === 0 ? 'You now pay tribute to ' + islandName(c, r.attacker) + '.' : islandName(c, r.defender) + ' now serves ' + (r.attacker === 0 ? 'you' : islandName(c, r.attacker)) + '.')}</b></p>` : '',
   ].join('');
   return (
-    `<h2 class="gt-cp-banner gt-brush${mine === false ? ' bad' : ''}">${title}</h2><p class="gt-cp-pitch">${esc(story)}</p>` +
-    `<div class="gt-cp-versus">${side(r.attacker, r.won, r.attackers, r.attackerStance, lost[0], 0)}<span aria-hidden="true">${uiIcon('sword', 34)}</span>${side(r.defender, !r.won, r.defenders, r.defenderStance, lost[1], r.guard)}</div>` +
+    `<div class="fr-dialog-head${mine === false ? ' bad' : ''}"><h2 class="fr-dialog-title">${title}</h2></div>` +
+    `<div class="fr-dialog-body fr-scroll">` +
+    `<p class="gt-cp-pitch">${esc(story)}</p>` +
+    `<div class="gt-cp-versus">${side(r.attacker, r.won, r.attackers, r.attackerStance, lost[0], 0)}<span aria-hidden="true">${uiIcon('sword', 32)}</span>${side(r.defender, !r.won, r.defenders, r.defenderStance, lost[1], r.guard)}</div>` +
     `<p class="gt-cp-verdict">${esc(stanceVerdict(r.attackerStance, r.defenderStance))}</p>${rounds}<div class="gt-cp-spoils">${extra}</div>` +
-    `<div class="gt-cp-startrow"><button type="button" class="gt-btn" data-pick="ok" data-esc data-default>Continue</button></div>`
+    `</div>` +
+    `<div class="fr-dialog-foot gt-cp-foot-end"><button type="button" class="fr-plate primary" data-pick="ok" data-esc data-default>Continue</button></div>`
   );
 }
 
@@ -96,13 +105,15 @@ export function boonHtml(c: Campaign, cancelable: boolean): string {
   const cards = boonOffer(c, 0)
     .map(
       (id, i) =>
-        `<button type="button" class="gt-cp-boon" data-pick="${id}" data-digit="${i + 1}"><span aria-hidden="true">${uiIcon('age', 44)}</span><b>${esc(BOONS[id].name)}</b><span>${esc(BOONS[id].text)}</span><kbd aria-hidden="true">${i + 1}</kbd></button>`,
+        `<button type="button" class="fr-row gt-cp-boon" data-pick="${id}" data-digit="${i + 1}"><span aria-hidden="true">${uiIcon('age', 40)}</span><b>${esc(BOONS[id].name)}</b><span>${esc(BOONS[id].text)}</span><kbd class="fr-kbd" aria-hidden="true">${i + 1}</kbd></button>`,
     )
     .join('');
   return (
-    `<h2 class="gt-cp-banner gt-brush">${esc(next ? `Welcome to the ${next.name}` : 'A new age')}</h2>` +
+    `<div class="fr-dialog-head"><h2 class="fr-dialog-title">${esc(next ? `Welcome to the ${next.name}` : 'A new age')}</h2>${cancelable ? '<button type="button" class="fr-close" data-pick="" data-esc aria-label="Not yet">\u00d7</button>' : ''}</div>` +
+    `<div class="fr-dialog-body fr-scroll">` +
     `<p class="gt-cp-pitch">Pick one boon. It lasts for the whole campaign.</p><div class="gt-cp-boons">${cards}</div>` +
-    (cancelable ? '<button type="button" class="gt-link gt-cp-back" data-pick="" data-esc>Not yet</button>' : '')
+    `</div>` +
+    (cancelable ? '<div class="fr-dialog-foot gt-cp-foot-end"><button type="button" class="fr-plate" data-pick="" data-esc>Not yet</button></div>' : '')
   );
 }
 
@@ -123,12 +134,15 @@ export function overHtml(c: Campaign): string {
   const rows = ranking(c)
     .map(
       ({ f, points }, i) =>
-        `<li class="${f === 0 ? 'you' : ''}"><span class="gt-cp-rank">${i + 1}</span>${portrait(c, f, i === 0 ? 'happy' : 'calm', 'small')}<b>${esc(leaderOf(c, f).island)}</b><small>${esc(f === 0 ? 'You' : leaderOf(c, f).name)}</small><em>${points}</em></li>`,
+        `<li class="fr-row${f === 0 ? ' active you' : ''}"><span class="gt-cp-rank">${i + 1}</span>${portrait(c, f, i === 0 ? 'happy' : 'calm', 'small')}<b>${esc(leaderOf(c, f).island)}</b><small>${esc(f === 0 ? 'You' : leaderOf(c, f).name)}</small><em>${points}</em></li>`,
     )
     .join('');
   return (
-    `<h2 class="gt-cp-banner gt-brush${won ? '' : ' bad'}">${esc(title)}</h2><p class="gt-cp-pitch">${esc(text)}</p>` +
+    `<div class="fr-dialog-head${won ? '' : ' bad'}"><h2 class="fr-dialog-title">${esc(title)}</h2></div>` +
+    `<div class="fr-dialog-body fr-scroll">` +
+    `<p class="gt-cp-pitch">${esc(text)}</p>` +
     `<ol class="gt-cp-ranking" aria-label="Points">${rows}</ol>` +
-    `<div class="gt-cp-startrow"><button type="button" class="gt-btn" data-pick="again" data-default>Play again</button><button type="button" class="gt-btn alt" data-pick="menu" data-esc>Main menu</button></div>`
+    `</div>` +
+    `<div class="fr-dialog-foot gt-cp-foot-end"><button type="button" class="fr-plate" data-pick="menu" data-esc>Main menu</button><button type="button" class="fr-plate primary" data-pick="again" data-default>Play again</button></div>`
   );
 }

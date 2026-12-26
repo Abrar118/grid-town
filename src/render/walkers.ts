@@ -23,6 +23,8 @@ export interface PlanCell {
   walkable: boolean;
   kind?: BuildingKind;
   level?: number;
+  /** A bridge deck: it can only be stepped on to or off from these neighbours. */
+  only?: readonly string[];
 }
 
 export interface WalkPlan {
@@ -60,6 +62,7 @@ export function bfsTree(byKey: ReadonlyMap<string, PlanCell>, start: string, max
       if (parent.has(nk)) continue;
       const n = byKey.get(nk);
       if (!n || !n.walkable) continue;
+      if ((c.only && !c.only.includes(nk)) || (n.only && !n.only.includes(k))) continue;
       parent.set(nk, k);
       dist.set(nk, d + 1);
       order.push(nk);

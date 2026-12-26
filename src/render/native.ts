@@ -78,8 +78,9 @@ export const SURF_WATER = 5;
 export const SURF_UNLIT = 6;
 export const SURF_UNLIT_RAW = 7;
 
-const WATER = new THREE.Color(0x1f78a8);
-const SHALLOW = new THREE.Color(0x4fd4c8);
+const WATER = new THREE.Color(0x3f708a);
+const SHALLOW = new THREE.Color(0x66aab0);
+const FOAM = new THREE.Color(0xf2f4f2);
 const WHITE = new THREE.Color(1, 1, 1);
 
 const hasVertexAlpha = (geo: THREE.BufferGeometry): boolean => geo.getAttribute('color')?.itemSize === 4 && !geo.getAttribute('uv');
@@ -644,10 +645,13 @@ export class NativeScene {
         } else if (isGlow) {
           const em = this.getEmitters(mesh.geometry);
           const k = (0.3 + 0.85 * night) * 0.48;
+          // coloured glow parts (teal light lines) light the scene in their own colour
+          const own = mat.vertexColors ? mesh.geometry.getAttribute('color') : undefined;
+          const hue = own ? this.k.fromBufferAttribute(own, 0).multiply(tint) : tint;
           for (let j = 0; j < em.length; j += 4) {
             this.a.set(em[j], em[j + 1], em[j + 2]).applyMatrix4(mesh.matrixWorld);
             const w = em[j + 3] * k;
-            this.pushLight(lights, this.a.x, this.a.y, this.a.z, 3.4, tint.r * w, tint.g * w, tint.b * w);
+            this.pushLight(lights, this.a.x, this.a.y, this.a.z, 3.4, hue.r * w, hue.g * w, hue.b * w);
           }
         }
       }
@@ -743,8 +747,8 @@ export class NativeScene {
     u[75] = exposure;
 
     // Post-FX settings matching src/render/postfx.ts
-    u[76] = postFx ? 0.16 + 0.22 * night + 0.06 * twilight : 0;
-    u[77] = postFx ? 0.13 : 0;
+    u[76] = postFx ? 0.06 + 0.11 * night + 0.04 * twilight : 0;
+    u[77] = postFx ? 0.19 : 0;
     u[78] = postFx ? (grade ? 1.15 : 1.05) : 1.0; // post.wgsl reads the grade from this
     u[79] = lightCount;
 
@@ -756,7 +760,7 @@ export class NativeScene {
     const su = (seaMat as THREE.ShaderMaterial | null)?.uniforms;
     const deep = (su?.uDeep?.value as THREE.Color | undefined) ?? look?.seaDeep ?? WATER;
     const shallow = (su?.uShallow?.value as THREE.Color | undefined) ?? look?.seaShallow ?? SHALLOW;
-    const foam = (su?.uFoam?.value as THREE.Color | undefined) ?? look?.foam ?? WHITE;
+    const foam = (su?.uFoam?.value as THREE.Color | undefined) ?? look?.foam ?? FOAM;
     const rich = typeof su?.uRich?.value === 'number' ? su.uRich.value : 1;
     const extent = typeof su?.uExtent?.value === 'number' ? su.uExtent.value : FIELD_EXTENT;
     const maxD = typeof su?.uMaxD?.value === 'number' ? su.uMaxD.value : 6;

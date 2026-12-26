@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { clamp, hash, smoothstep } from './hex';
 import type { SeasonParams } from './seasons';
+import type { LandField } from './water';
 
 // ---------- Twinkling night starfield dome ----------
 export class Starfield {
@@ -132,6 +133,12 @@ export class SeasonalMotes {
         uDrift: { value: 0.7 },
         uSize: { value: 0.14 },
         uOpacity: { value: 0 },
+        uFadeFar: { value: 1 },
+        uLandOnly: { value: 0 },
+        uHasLand: { value: 0 },
+        uLand: { value: null as THREE.Texture | null },
+        uExtent: { value: 28 },
+        uMaxD: { value: 6 },
         uColorA: { value: new THREE.Color(0xffffff) },
         uColorB: { value: new THREE.Color(0xffe0ee) },
       },
@@ -142,10 +149,16 @@ export class SeasonalMotes {
         uniform float uFall;
         uniform float uDrift;
         uniform float uSize;
+        uniform float uFadeFar;
+        uniform float uLandOnly;
+        uniform float uHasLand;
+        uniform sampler2D uLand;
+        uniform float uExtent;
+        uniform float uMaxD;
         varying float vMix;
         varying float vFade;
         void main() {
-          float h = 11.0;
+          float h = uLandOnly > 0.5 ? 2.8 : 11.0;
           float spd = uFall * (0.65 + aSeed.x * 0.7);
           float y = mod(position.y - uTime * spd, h);
           float ph = uTime * (0.6 + aSeed.y * 0.8) + aSeed.z * 6.283;
@@ -155,10 +168,18 @@ export class SeasonalMotes {
             position.z + cos(ph * 0.85 + aSeed.x * 6.0) * uDrift
           );
           p.x = mod(p.x + 13.0, 26.0) - 13.0;
+          float landMask = 1.0;
+          if (uLandOnly > 0.5 && uHasLand > 0.5) {
+            vec2 luv = p.xz / uExtent + 0.5;
+            float inside = step(0.0, luv.x) * step(luv.x, 1.0) * step(0.0, luv.y) * step(luv.y, 1.0);
+            float d = mix(uMaxD, texture2D(uLand, luv).r * uMaxD, inside);
+            landMask = 1.0 - smoothstep(0.02, 0.25, d);
+          }
           vMix = aSeed.y;
-          vFade = smoothstep(0.0, 1.4, y) * smoothstep(h, h - 1.8, y);
           vec4 mv = modelViewMatrix * vec4(p, 1.0);
-          gl_PointSize = clamp(uSize * (0.7 + aSeed.z * 0.65) * uScale / max(1.0, -mv.z), 1.5, 16.0);
+          float fadeFar = smoothstep(50.0, 24.0, -mv.z);
+          vFade = smoothstep(0.0, 1.4, y) * smoothstep(h, h - 1.8, y) * mix(1.0, fadeFar, uFadeFar) * landMask;
+          gl_PointSize = landMask < 0.01 ? 0.0 : clamp(uSize * (0.7 + aSeed.z * 0.65) * uScale / max(1.0, -mv.z), 1.5, 16.0);
           gl_Position = projectionMatrix * mv;
         }
       `,
@@ -195,6 +216,12 @@ export class SeasonalMotes {
     this.mat.uniforms.uScale.value = pxScale;
   }
 
+  setLand(field: LandField): void {
+    this.mat.uniforms.uLand.value = field.texture;
+    this.mat.uniforms.uExtent.value = field.extent;
+    this.mat.uniforms.uHasLand.value = 1;
+  }
+
   update(time: number, season: SeasonParams, night: number): void {
     if (this.count <= 0) {
       this.points.visible = false;
@@ -203,30 +230,36 @@ export class SeasonalMotes {
     const u = this.mat.uniforms;
     let op = 0;
     if (season.snow > 0.12) {
-      // Winter: gentle falling snowflakes
-      op = clamp(season.snow * 1.55) * 0.85;
+      // Winter: gentle falling snowflakes (kept subtly visible from wide views)
+      op = clamp(season.snow * 1.2) * 0.68;
+      u.uFadeFar.value = 0.0;
+      u.uLandOnly.value = 0.0;
       u.uFall.value = 1.25;
       u.uDrift.value = 0.85;
-      u.uSize.value = 0.145;
+      u.uSize.value = 0.135;
       (u.uColorA.value as THREE.Color).setHex(0xffffff);
       (u.uColorB.value as THREE.Color).setHex(0xdceeff);
     } else if (season.rain >= 0.25) {
       // Monsoon: rain handles precipitation
       op = 0;
     } else if (season.flowers > 0.65) {
-      // Spring: drifting blossom petals
-      op = clamp((season.flowers - 0.6) * 1.2) * 0.72 * (1 - 0.45 * night);
+      // Spring: drifting blossom petals (over land only, never floating over water)
+      op = clamp((season.flowers - 0.6) * 1.2) * 0.42 * (1 - 0.85 * night);
+      u.uFadeFar.value = 1.0;
+      u.uLandOnly.value = 1.0;
       u.uFall.value = 0.45;
       u.uDrift.value = 1.1;
-      u.uSize.value = 0.135;
+      u.uSize.value = 0.095;
       (u.uColorA.value as THREE.Color).setHex(0xffb5cc);
       (u.uColorB.value as THREE.Color).setHex(0xfff5e4);
     } else {
-      // Summer: warm sunlit motes
-      op = 0.45 * (1 - clamp(season.rain * 4)) * (1 - 0.55 * night);
+      // Summer: warm sunlit motes (over land only, never floating over water)
+      op = 0.35 * (1 - clamp(season.rain * 4)) * (1 - 0.85 * night);
+      u.uFadeFar.value = 1.0;
+      u.uLandOnly.value = 1.0;
       u.uFall.value = 0.2;
       u.uDrift.value = 0.9;
-      u.uSize.value = 0.11;
+      u.uSize.value = 0.095;
       (u.uColorA.value as THREE.Color).setHex(0xffe89c);
       (u.uColorB.value as THREE.Color).setHex(0xfff7d6);
     }

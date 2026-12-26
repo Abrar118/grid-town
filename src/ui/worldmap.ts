@@ -4,7 +4,10 @@ import { CHAPTERS, RELICS, STORMS, getChapter, getLevel } from '../core';
 import type { Hex } from '../core/types';
 import type { ArcadeProgress } from '../storage';
 import { el, esc, setText } from './dom';
-import { CHESTS, MAX_STARS, chapterAll, chapterMax, chapterStars, chestState, ownedRelics, totalStars } from './journey';
+import { AGE_ICONS, STAT_ICONS, UTIL_ICONS, spriteImg } from './frame/icons';
+import chestClosed from './frame/chest-closed.webp';
+import chestOpen from './frame/chest-open.webp';
+import { CHESTS, MAX_STARS, chapterAll, chapterMax, chapterStars, chestState, levelOpen, ownedRelics, totalStars } from './journey';
 import { ageName } from './modes-logic';
 import { relicIcon } from './relic-icons';
 import type { World, WorldNode } from './world';
@@ -20,13 +23,16 @@ export interface MapHandlers {
 const svg = (body: string, box = '0 0 24 24'): string => `<svg viewBox="${box}" aria-hidden="true" focusable="false">${body}</svg>`;
 const LOCK = svg('<path d="M7.5 11V8a4.5 4.5 0 0 1 9 0v3" fill="none" stroke="currentColor" stroke-width="2.4"/><rect x="5" y="10.5" width="14" height="10.5" rx="2.5" fill="currentColor"/>');
 const CROWN = svg('<path d="M3 17L2 6l6 4.5L12 3l4 7.5L22 6l-1 11z" fill="#f6d77a" stroke="#7a5210" stroke-width="1.4" stroke-linejoin="round"/>', '0 0 24 20');
-const BOX = '<path d="M4 13h24v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z" fill="#9a622f" stroke="#4a2c10" stroke-width="1.6"/><path d="M9 13v14M23 13v14" stroke="#e6bf6a" stroke-width="2.4"/>';
-const CHEST = svg(`${BOX}<path d="M4 13V11c0-4 3-6 7-6h10c4 0 7 2 7 6v2z" fill="#b97a3c" stroke="#4a2c10" stroke-width="1.6"/><rect x="13" y="11" width="6" height="7" rx="1.5" fill="#f6d77a" stroke="#7a5210"/>`, '0 0 32 32');
-const CHEST_OPEN = svg(`<path d="M6 6l2-5h16l2 5z" fill="#b97a3c" stroke="#4a2c10" stroke-width="1.6"/><path d="M4 13l3-5h18l3 5z" fill="#2c1808"/><path d="M8 13a3 3 0 0 1 6 0a3 3 0 0 1 6 0a3 3 0 0 1 4 0z" fill="#ffd34d"/>${BOX}`, '0 0 32 32');
+const CHEST = `<img class="gt-pin-chest-img" src="${chestClosed}" width="32" height="32" alt="" draggable="false" aria-hidden="true">`;
+const CHEST_OPEN = `<img class="gt-pin-chest-img" src="${chestOpen}" width="32" height="32" alt="" draggable="false" aria-hidden="true">`;
 
-export const chapterLocked = (p: ArcadeProgress, chapter: number): boolean => (chapterAll(chapter)[0]?.id ?? 1) > p.highestUnlocked;
+export const chapterLocked = (p: ArcadeProgress, chapter: number): boolean => {
+  const first = chapterAll(chapter)[0];
+  return first ? !levelOpen(p, first) : false;
+};
 export const chapterReady = (p: ArcadeProgress, chapter: number): boolean => CHESTS.some((c) => c.chapter === chapter && chestState(p, c) === 'ready');
-export const isCurrent = (n: WorldNode, p: ArcadeProgress): boolean => n.type === 'level' && n.id === p.highestUnlocked && !n.stars;
+export const isCurrent = (n: WorldNode, p: ArcadeProgress): boolean =>
+  n.type === 'level' && n.state === 'open' && !n.stars && (n.id === p.highestUnlocked || (n.id > 1 && (p.bestStars[n.id - 1] ?? 0) > 0));
 /** Worth a little celebration: the node just opened or won more stars. */
 export const popped = (before: WorldNode, after: WorldNode): boolean => after.stars > before.stars || (before.state === 'locked' && after.state !== 'locked');
 export const stepPin = (i: number, k: string, count: number): number => Math.max(0, Math.min(count - 1, i + (k === 'arrowleft' || k === 'arrowup' ? -1 : 1)));
@@ -70,7 +76,7 @@ export function relicsHtml(p: ArcadeProgress): string {
     return `<span class="gt-wm-relic${p.equipped.includes(id) ? ' on' : ''}" role="img" title="${tip}" aria-label="${tip}">${relicIcon(id, 22)}</span>`;
   });
   return (
-    `<div class="gt-wm-total"><span class="gt-label">Stars</span> <b>${totalStars(p)} / ${MAX_STARS} \u2605</b></div>` +
+    `<div class="gt-wm-total">${spriteImg(STAT_ICONS.score, 18)} <span>Stars</span> <b>${totalStars(p)} / ${MAX_STARS} \u2605</b></div>` +
     (list.length ? `<div class="gt-wm-relics">${list.join('')}</div>` : '<div class="gt-wm-none">No relics yet: open chests</div>')
   );
 }
@@ -122,20 +128,20 @@ export class WorldMap {
     root.tabIndex = -1;
     const medals = CHAPTERS.map(
       (ch) =>
-        `<button type="button" class="gt-wm-medal" data-ch="${ch.id}"><span class="gt-wm-ring"><span class="gt-wm-disc"></span></span><span class="gt-wm-age">${esc(ageName(ch.age))}</span></button>`,
+        `<button type="button" class="fr-medallion gt-wm-medal" data-ch="${ch.id}"><span class="fr-medallion-disk gt-wm-ring"><span class="gt-wm-ico">${spriteImg(AGE_ICONS[ch.age], 20)}</span><span class="gt-wm-disc"></span></span><span class="gt-wm-age">${esc(ageName(ch.age))}</span></button>`,
     ).join('');
     root.innerHTML =
       `<div class="gt-wm-pins"></div>` +
-      `<header class="gt-wm-head">` +
-      `<button type="button" class="gt-chip gt-wm-menu" data-wm="menu">Menu <kbd>Esc</kbd></button>` +
-      `<div class="gt-wm-title gt-brush"></div>` +
-      `<div class="gt-wm-side gt-paper"></div>` +
+      `<header class="gt-wm-head fr-bar fr-bar-top">` +
+      `<button type="button" class="fr-tool-btn gt-wm-menu" data-wm="menu">${spriteImg(UTIL_ICONS.menu, 18)}<span>Menu</span><kbd class="fr-kbd">Esc</kbd></button>` +
+      `<div class="gt-wm-title"></div>` +
+      `<div class="gt-wm-side"></div>` +
       `</header>` +
-      `<nav class="gt-wm-strip gt-paper" aria-label="Chapters">` +
-      `<button type="button" class="gt-chip gt-wm-arrow" data-wm="prev" aria-label="Previous chapter">\u2039</button>` +
-      medals +
-      `<button type="button" class="gt-chip gt-wm-arrow" data-wm="next" aria-label="Next chapter">\u203a</button>` +
-      `<button type="button" class="gt-chip gt-wm-story" data-wm="story">Story</button>` +
+      `<nav class="gt-wm-strip fr-bar fr-bar-bottom" aria-label="Chapters">` +
+      `<button type="button" class="fr-tool-btn gt-wm-arrow" data-wm="prev" aria-label="Previous chapter">\u2039</button>` +
+      `<div class="gt-wm-medals">${medals}</div>` +
+      `<button type="button" class="fr-tool-btn gt-wm-arrow" data-wm="next" aria-label="Next chapter">\u203a</button>` +
+      `<button type="button" class="fr-plate gt-wm-story" data-wm="story">Story</button>` +
       `</nav>` +
       `<div class="gt-wm-live" aria-live="polite"></div>`;
     parent.appendChild(root);
@@ -263,7 +269,7 @@ export class WorldMap {
   private renderHead(p: ArcadeProgress): void {
     const ch = getChapter(this.chapter) ?? CHAPTERS[0];
     this.title.innerHTML =
-      `<div class="gt-label">Chapter ${ch.id} \u00b7 ${esc(ageName(ch.age))}</div>` +
+      `<div class="gt-wm-ch">Chapter ${ch.id} \u00b7 ${esc(ageName(ch.age))}</div>` +
       `<h2>${esc(ch.name)}</h2>` +
       `<div class="gt-wm-count">${chapterStars(p, ch.id)} / ${chapterMax(ch.id)} \u2605</div>`;
     this.side.innerHTML = relicsHtml(p);
@@ -277,6 +283,7 @@ export class WorldMap {
       const locked = chapterLocked(p, ch.id);
       const ready = chapterReady(p, ch.id);
       m.classList.toggle('on', ch.id === this.chapter);
+      m.classList.toggle('active', ch.id === this.chapter);
       m.classList.toggle('locked', locked);
       m.classList.toggle('ready', ready);
       if (ch.id === this.chapter) m.setAttribute('aria-current', 'true');

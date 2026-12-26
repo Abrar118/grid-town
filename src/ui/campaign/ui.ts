@@ -6,11 +6,12 @@ import type { Action, BattleReport, BoonId, Campaign, Difficulty, FactionId, Off
 import type { BuildingKind, CellKey, Hex, Level } from '../../core/types';
 import { DEFS_SVG, el, esc, fitToScreen, setText } from '../dom';
 import { battleHtml, boonHtml, offerHtml, overHtml, setupHtml } from './dialogs';
-import { ageHtml, buildCards, cardsHtml, navHtml, noticesHtml, noticesOf, railHtml, resourcesHtml, tabOf, tabsHtml, townHtml, turnHtml } from './hud';
+import { ageHtml, buildCards, cardsHtml, chartHtml, navHtml, noticesHtml, noticesOf, railHtml, resourcesHtml, tabOf, tabsHtml, townHtml, turnHtml } from './hud';
 import { emptyForms, panelFor, type Forms } from './panels';
 import { Pins, pinsOf } from './pins';
 import { cellTip, personTip } from './tip';
 import { BUILD_TABS } from '../../campaign/data';
+import { UTIL_ICONS, spriteImg } from '../frame/icons';
 import { hexOf, paint, type Thumb } from './util';
 
 export type Selection = { type: 'cell'; key: CellKey } | { type: 'person'; id: number } | { type: 'island'; id: FactionId } | { type: 'panel'; id: 'people' | 'trade' | 'army' | 'news' } | null;
@@ -35,14 +36,14 @@ interface Dialog {
 }
 
 const ICONS = {
-  menu: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 11l8-7 8 7M6.5 10v9h11v-9"/></svg>',
-  help: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M9 9a3 3 0 1 1 4.2 2.7c-.8.4-1.2 1-1.2 1.9v.6M12 18.5v.1"/></svg>',
-  settings: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h4M12 7h8M4 12h10M18 12h2M4 17h6M14 17h6"/><circle cx="10" cy="7" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="12" cy="17" r="2"/></svg>',
-  more: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M5 7h14M5 12h14M5 17h14"/></svg>',
+  menu: spriteImg(UTIL_ICONS.menu, 20),
+  help: spriteImg(UTIL_ICONS.help, 20),
+  settings: '<svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><path d="M12 8.2a3.8 3.8 0 1 0 0 7.6 3.8 3.8 0 0 0 0-7.6z" fill="#c29548" stroke="#22140a" stroke-width="1.6"/><path d="M10.4 2.5h3.2l.5 2.4 1.8.8 2-1.4 2.2 2.2-1.4 2 .8 1.8 2.4.5v3.2l-2.4.5-.8 1.8 1.4 2-2.2 2.2-2-1.4-1.8.8-.5 2.4h-3.2l-.5-2.4-1.8-.8-2 1.4-2.2-2.2 1.4-2-.8-1.8-2.4-.5v-3.2l2.4-.5.8-1.8-1.4-2 2.2-2.2 2 1.4 1.8-.8z" fill="none" stroke="#e8c980" stroke-width="1.9" stroke-linejoin="round"/></svg>',
+  more: spriteImg(UTIL_ICONS.menu, 20),
 };
 
 const tool = (cmd: string, label: string, icon: string): string =>
-  `<button type="button" class="gt-chip gt-cp-tool" data-cmd="${cmd}" aria-label="${label}" title="${label}">${icon}<span>${label}</span></button>`;
+  `<button type="button" class="fr-tool-btn gt-cp-tool" data-cmd="${cmd}" aria-label="${label}" title="${label}">${icon}<span>${label}</span></button>`;
 
 export class CampaignUI {
   private box = el('div', 'gt-campaign');
@@ -53,6 +54,7 @@ export class CampaignUI {
   private town: HTMLElement;
   private age: HTMLElement;
   private turn: HTMLElement;
+  private chart: HTMLElement;
   private rail: HTMLElement;
   private tabs: HTMLElement;
   private cards: HTMLElement;
@@ -63,7 +65,7 @@ export class CampaignUI {
   private nav: HTMLElement;
   private end: HTMLButtonElement;
   private tools: HTMLElement;
-  private tip = el('div', 'gt-cp-tip gt-paper');
+  private tip = el('div', 'gt-cp-tip fr-tag');
   private live = el('div', 'gt-cp-sr');
 
   private c: Campaign | null = null;
@@ -88,27 +90,40 @@ export class CampaignUI {
 
     this.box.hidden = true;
     this.box.innerHTML =
-      `<header class="gt-cp-top">` +
-      `<div class="gt-cp-res gt-paper" role="group" aria-label="Your stores"></div>` +
-      `<div class="gt-cp-town gt-paper" role="group" aria-label="Your town"></div>` +
-      `<div class="gt-cp-age gt-paper"></div>` +
-      `<div class="gt-cp-turn gt-paper"></div>` +
+      `<header class="gt-cp-top fr-bar fr-bar-top">` +
+      `<div class="gt-cp-turn" role="status"></div>` +
+      `<span class="fr-divider" aria-hidden="true"></span>` +
+      `<div class="gt-cp-age"></div>` +
+      `<span class="fr-divider" aria-hidden="true"></span>` +
+      `<div class="gt-cp-res" role="group" aria-label="Your stores"></div>` +
+      `<span class="fr-divider" aria-hidden="true"></span>` +
+      `<div class="gt-cp-town" role="group" aria-label="Your town"></div>` +
       `<div class="gt-cp-menu">` +
-      `<button type="button" class="gt-chip gt-cp-more" data-cmd="more" aria-label="Menu and help" aria-expanded="false">${ICONS.more}</button>` +
+      `<button type="button" class="fr-tool-btn gt-cp-more" data-cmd="more" aria-label="Menu and help" aria-expanded="false">${ICONS.more}</button>` +
       `<div class="gt-cp-tools">${tool('help', 'Help', ICONS.help)}${tool('settings', 'Settings', ICONS.settings)}${tool('menu', 'Main menu', ICONS.menu)}</div>` +
       `</div></header>` +
-      `<nav class="gt-cp-rail" aria-label="Islands"></nav>` +
-      `<section class="gt-cp-build gt-paper" aria-label="Build"><div class="gt-cp-tabs" role="group" aria-label="Kinds of building"></div><div class="gt-cp-cards"></div></section>` +
+      `<nav class="gt-cp-rail fr-panel" aria-label="Islands"></nav>` +
       `<div class="gt-cp-side">` +
-      `<aside class="gt-cp-panel gt-paper" tabindex="-1" hidden><div class="gt-cp-phead"></div><div class="gt-cp-pbody"></div></aside>` +
-      `<div class="gt-cp-corner"><div class="gt-cp-notices" role="group" aria-label="Things to look at"></div><nav class="gt-cp-nav" aria-label="Lists"></nav>` +
-      `<button type="button" class="gt-btn gt-cp-end" data-cmd="end"><b>End turn</b></button></div>` +
-      `</div>`;
+      `<aside class="gt-cp-panel fr-panel" tabindex="-1" hidden><div class="gt-cp-phead fr-panel-head"></div><div class="gt-cp-pbody"></div></aside>` +
+      `<div class="gt-cp-notices" role="group" aria-label="Things to look at"></div>` +
+      `</div>` +
+      `<footer class="gt-cp-build fr-bar fr-bar-bottom" aria-label="Build">` +
+      `<div class="gt-cp-chart" role="group" aria-label="Island chart"></div>` +
+      `<div class="gt-cp-mid">` +
+      `<div class="gt-cp-tabs" role="group" aria-label="Kinds of building"></div>` +
+      `<div class="gt-cp-cards fr-scroll"></div>` +
+      `</div>` +
+      `<span class="fr-divider gt-cp-dock-div" aria-hidden="true"></span>` +
+      `<div class="gt-cp-corner">` +
+      `<nav class="gt-cp-nav" aria-label="Lists"></nav>` +
+      `<button type="button" class="fr-plate primary gt-cp-end" data-cmd="end"><b>End turn</b></button>` +
+      `</div></footer>`;
     const q = <T extends HTMLElement = HTMLElement>(s: string): T => this.box.querySelector<T>(s)!;
     this.res = q('.gt-cp-res');
     this.town = q('.gt-cp-town');
     this.age = q('.gt-cp-age');
     this.turn = q('.gt-cp-turn');
+    this.chart = q('.gt-cp-chart');
     this.rail = q('.gt-cp-rail');
     this.tabs = q('.gt-cp-tabs');
     this.cards = q('.gt-cp-cards');
@@ -164,7 +179,7 @@ export class CampaignUI {
     this.hide();
     this.root.classList.add('gt-on-campaign');
     this.setupOpen = true;
-    this.setup.innerHTML = `<div class="gt-cp-setup gt-paper" role="dialog" aria-label="New campaign" tabindex="-1">${setupHtml(hasSaved)}</div>`;
+    this.setup.innerHTML = `<div class="gt-cp-setup fr-dialog" role="dialog" aria-label="New campaign" tabindex="-1">${setupHtml(hasSaved)}</div>`;
     this.openLayer(this.setup);
   }
 
@@ -252,6 +267,7 @@ export class CampaignUI {
     paint(this.town, townHtml(c));
     paint(this.age, ageHtml(c));
     paint(this.turn, turnHtml(c));
+    paint(this.chart, chartHtml(c, this.sel));
     paint(this.rail, railHtml(c, this.sel));
     paint(this.tabs, tabsHtml(this.tab));
     paint(this.cards, cardsHtml(c, this.tab, this.kind, this.thumb as Thumb));
@@ -427,7 +443,7 @@ export class CampaignUI {
       new Promise<T>((done) => {
         const opener = document.activeElement as HTMLElement | null;
         this.tip.hidden = true;
-        this.modal.innerHTML = `<div class="gt-cp-dialog gt-paper ${cls}" role="dialog" aria-modal="true" aria-label="${esc(label)}" tabindex="-1">${html}</div>`;
+        this.modal.innerHTML = `<div class="gt-cp-dialog fr-dialog ${cls}" role="dialog" aria-modal="true" aria-label="${esc(label)}" tabindex="-1">${html}</div>`;
         this.dialog = {
           pick: (value) => {
             this.dialog = null;

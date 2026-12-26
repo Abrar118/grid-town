@@ -141,6 +141,7 @@ const STORM_LOOK: Record<StormId, StormLook> = {
   frost: { body: 0xe6f2fb, belly: 0x9cc2dc, eye: 0x6fd6ff, size: 1.2 },
   squall: { body: 0x4b4f63, belly: 0x25283a, eye: 0xffd24a, size: 1.25 },
   'long-storm': { body: 0x6a5590, belly: 0x2f2450, eye: 0xff7ad0, size: 1.5 },
+  blackout: { body: 0x343d52, belly: 0x10141f, eye: 0x4ff2e6, size: 1.5 },
 };
 export const STRIKE_COLOR: Record<StormStrike, number> = { wither: 0xb48cff, ignite: 0xff8a2e, freeze: 0x7fdcff };
 

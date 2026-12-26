@@ -6,7 +6,9 @@ import { HELP_AFTER, MAX_EQUIPPED, islandSeed, ownedRelics } from './journey';
 import { minimapSvg } from './minimap';
 import { ageName, describeLevelObjective, levelSeasons, starText } from './modes-logic';
 import { renderPortrait, SPEAKERS } from './portraits';
-import { chestIcon, relicIcon } from './relic-icons';
+import { relicIcon } from './relic-icons';
+import chestClosed from './frame/chest-closed.webp';
+import chestOpen from './frame/chest-open.webp';
 import './rewards.css';
 
 export interface StoryScene {
@@ -47,8 +49,8 @@ export class StoryModal {
   private stage = el('div', 'gt-dlg-stage');
   private topLabel = el('span', 'gt-dlg-scene-label');
   private topTitle = el('span', 'gt-dlg-scene-title');
-  private logBtn = el('button', 'gt-dlg-util-btn', 'Log') as HTMLButtonElement;
-  private skipBtn = el('button', 'gt-dlg-util-btn gt-dlg-skip', 'Skip') as HTMLButtonElement;
+  private logBtn = el('button', 'fr-tool-btn gt-dlg-util-btn', 'Log') as HTMLButtonElement;
+  private skipBtn = el('button', 'fr-plate gt-dlg-util-btn gt-dlg-skip', 'Skip') as HTMLButtonElement;
   private portraitsEl = el('div', 'gt-dlg-portraits');
   private slotLeftEl = el('div', 'gt-dlg-slot left');
   private slotRightEl = el('div', 'gt-dlg-slot right');
@@ -62,8 +64,8 @@ export class StoryModal {
   private hintEl = el('span', 'gt-dlg-hint', 'Click, Space or Enter');
   private arrowEl = el('span', 'gt-dlg-arrow', '\u25bc');
   private logLayer = el('div', 'gt-dlg-log');
-  private logCard = el('div', 'gt-dlg-log-card gt-paper');
-  private logBody = el('div', 'gt-dlg-log-body');
+  private logCard = el('div', 'gt-dlg-log-card fr-dialog');
+  private logBody = el('div', 'gt-dlg-log-body fr-dialog-body fr-scroll');
 
   private queue: StoryScene[] = [];
   private lineIndex = 0;
@@ -99,7 +101,7 @@ export class StoryModal {
 
     this.skipBtn.type = 'button';
     this.skipBtn.dataset.story = 'skip';
-    this.skipBtn.innerHTML = `Skip <kbd>Esc</kbd>`;
+    this.skipBtn.innerHTML = `Skip <kbd class="fr-kbd">Esc</kbd>`;
     actions.append(this.logBtn, this.skipBtn);
     topBar.append(sceneMeta, actions);
 
@@ -118,9 +120,9 @@ export class StoryModal {
 
     // Transcript log drawer
     this.logLayer.setAttribute('aria-hidden', 'true');
-    const logHead = el('div', 'gt-dlg-log-head');
-    const logTitle = el('span', 'gt-dlg-log-title', 'Dialogue Log');
-    const logClose = el('button', 'gt-settings-close', '\u00d7') as HTMLButtonElement;
+    const logHead = el('div', 'fr-dialog-head gt-dlg-log-head');
+    const logTitle = el('span', 'fr-dialog-title gt-dlg-log-title', 'Dialogue Log');
+    const logClose = el('button', 'fr-close', '\u00d7') as HTMLButtonElement;
     logClose.type = 'button';
     logClose.dataset.story = 'log-close';
     logClose.setAttribute('aria-label', 'Close dialogue log');
@@ -402,7 +404,7 @@ export function pickRelic(equipped: RelicId[], id: RelicId): RelicId[] {
 /** Pre-level briefing card: the island, objectives, special hexes, storm, star thresholds, relics and Play. */
 export class LevelCardModal {
   private layer = el('div', 'gt-layer gt-level-layer');
-  private card = el('div', 'gt-level-card gt-paper');
+  private card = el('div', 'gt-level-card fr-dialog');
   private levelId = 1;
   private equipped: RelicId[] = [];
   private helped = false;
@@ -491,12 +493,12 @@ export class LevelCardModal {
       .join('');
 
     this.card.innerHTML =
-      `<div class="gt-settings-head">` +
-      `<div><div class="gt-label">Chapter ${lvl.chapter}: ${esc(getChapter(lvl.chapter)?.name ?? '')} \u00b7 ${lvl.riddle ? 'Riddle' : lvl.boss ? 'Boss' : `Level ${lvl.id}`}</div>` +
-      `<h2 class="gt-brush gt-level-head"><span>${esc(lvl.name)}</span></h2></div>` +
-      `<button type="button" class="gt-settings-close" data-lv="close" title="Close (Esc)" aria-label="Close level details">\u00d7</button>` +
+      `<div class="fr-dialog-head gt-lv-head">` +
+      `<div><div class="gt-lv-sub">Chapter ${lvl.chapter}: ${esc(getChapter(lvl.chapter)?.name ?? '')} \u00b7 ${lvl.riddle ? 'Riddle' : lvl.boss ? 'Boss' : `Level ${lvl.id}`}</div>` +
+      `<h2 class="fr-dialog-title">${esc(lvl.name)}</h2></div>` +
+      `<button type="button" class="fr-close" data-lv="close" title="Close (Esc)" aria-label="Close level details">\u00d7</button>` +
       `</div>` +
-      `<div class="gt-lv-body">` +
+      `<div class="fr-dialog-body fr-scroll gt-lv-body">` +
       `<div class="gt-lv-main">` +
       `<p class="gt-level-intro">${esc(lvl.summary)}</p>` +
       `<div class="gt-lv-cols">` +
@@ -509,7 +511,7 @@ export class LevelCardModal {
         : fact('Seasons', `${esc(s1)} \u2192 ${esc(s2)}, ${lvl.turns ?? 8} turns each`)) +
       fact('Best', starText(progress.bestStars[levelId] ?? 0)) +
       `</div>` +
-      `<div class="gt-level-objs"><div class="gt-label">Objectives</div><ul>${objs}</ul></div>` +
+      `<div class="gt-level-objs"><div class="gt-lv-label">Objectives</div><ul>${objs}</ul></div>` +
       (marvels ? `<div class="gt-lv-marvels">${marvels}</div>` : '') +
       (storm
         ? `<div class="gt-lv-storm"><b>${esc(storm.name)}</b> ${esc(storm.text)} <em>Strength ${lvl.storm!.hp}</em></div>`
@@ -520,14 +522,17 @@ export class LevelCardModal {
       (lvl.riddle ? `<p class="gt-lv-note">Same island and cards every time. Undo as much as you like.</p>` : '') +
       `</div></div></div>` +
       `<div class="gt-lv-side">` +
-      (relics ? `<div class="gt-label">Relics: take ${MAX_EQUIPPED}</div><div class="gt-lv-relics">${relics}</div>` : '') +
+      (relics ? `<div class="gt-lv-label">Relics: take ${MAX_EQUIPPED}</div><div class="gt-lv-relics">${relics}</div>` : '') +
       (this.helped
         ? `<button type="button" class="gt-lv-help" data-lv="help" aria-pressed="true">${relicIcon('helping-hand', 30)}<span><b>Helping Hand</b>: lower goals, 4 more coins, +1 reroll a season</span><i class="gt-lv-switch" aria-hidden="true"></i></button>`
         : '') +
-      `<div class="gt-btn-row gt-level-btns">` +
-      (hasSavedRun ? `<button type="button" class="gt-btn alt" data-lv="continue">Continue</button>` : '') +
-      `<button type="button" class="gt-btn" data-lv="play">${hasSavedRun ? 'Restart' : 'Play'}</button>` +
-      `</div></div></div>`;
+      `</div></div>` +
+      `<div class="fr-dialog-foot gt-lv-foot">` +
+      `<button type="button" class="fr-plate" data-lv="close">Map</button>` +
+      `<div class="gt-lv-btns">` +
+      (hasSavedRun ? `<button type="button" class="fr-plate" data-lv="continue">Continue</button>` : '') +
+      `<button type="button" class="fr-plate primary" data-lv="play">${hasSavedRun ? 'Restart' : 'Play'}</button>` +
+      `</div></div>`;
     this.open = true;
     show(this.layer, true);
     fitToScreen(this.card);
@@ -549,7 +554,7 @@ const CHEST_MS = 1500;
 /** A chest opens: it shakes, the lid flips, and the relic rises out. A click skips to the end. */
 export class RelicModal {
   private layer = el('div', 'gt-layer gt-chest-layer');
-  private card = el('div', 'gt-chest gt-paper');
+  private card = el('div', 'gt-chest fr-dialog');
   private onDone: ((equip: boolean) => void) | null = null;
   private timer: number | undefined;
   private opener: HTMLElement | null = null;
@@ -581,15 +586,17 @@ export class RelicModal {
     this.opener = document.activeElement as HTMLElement | null;
     this.onDone = onDone;
     this.card.innerHTML =
-      `<div class="gt-label">A chest opens</div>` +
-      `<div class="gt-chest-stage"><div class="gt-chest-rays"></div><div class="gt-chest-box">${chestIcon(150)}</div><div class="gt-chest-relic">${relicIcon(relic, 100)}</div></div>` +
+      `<div class="fr-dialog-head gt-chest-head"><h2 class="fr-dialog-title">A chest opens</h2></div>` +
+      `<div class="fr-dialog-body gt-chest-body">` +
+      `<div class="gt-chest-stage"><div class="gt-chest-rays"></div><div class="gt-chest-box"><img class="gt-chest-img closed" src="${chestClosed}" width="160" height="160" alt="" draggable="false" aria-hidden="true"><img class="gt-chest-img opened" src="${chestOpen}" width="160" height="160" alt="" draggable="false" aria-hidden="true"></div><div class="gt-chest-relic"><span class="gt-chest-medal">${relicIcon(relic, 68)}</span></div></div>` +
       `<div class="gt-chest-info">` +
-      `<h2 class="gt-chest-name">${esc(RELICS[relic].name)}</h2>` +
+      `<h3 class="gt-chest-name">${esc(RELICS[relic].name)}</h3>` +
       `<p class="gt-chest-text">${esc(RELICS[relic].text)}</p>` +
-      `<div class="gt-btn-row">` +
-      `<button type="button" class="gt-btn" data-chest="take">Take it along</button>` +
-      `<button type="button" class="gt-btn alt" data-chest="bag">Put it in the bag</button>` +
-      `</div></div>`;
+      `</div></div>` +
+      `<div class="fr-dialog-foot gt-chest-foot">` +
+      `<button type="button" class="fr-plate" data-chest="bag">Put it in the bag</button>` +
+      `<button type="button" class="fr-plate primary" data-chest="take">Take it along</button>` +
+      `</div>`;
     this.card.classList.toggle('done', prefersReducedMotion());
     this.shown = true;
     show(this.layer, true);

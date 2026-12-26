@@ -40,7 +40,7 @@ export interface GtMatMeta {
   detail: SurfaceKind;
 }
 
-function patch(m: THREE.MeshStandardMaterial, foliage: boolean, snow: number, kind: SurfaceKind, detail: SurfaceKind = kind): void {
+function patch(m: THREE.MeshStandardMaterial, foliage: boolean, snow: number, kind: SurfaceKind, detail: SurfaceKind = kind, mossShift = false): void {
   m.userData.gt = { foliage, snow, detail } satisfies GtMatMeta;
   m.onBeforeCompile = (s) => {
     s.uniforms.uSnow = U.snow;
@@ -81,6 +81,26 @@ function patch(m: THREE.MeshStandardMaterial, foliage: boolean, snow: number, ki
       .replace(
         '#include <emissivemap_fragment>',
         `#include <emissivemap_fragment>
+        ${mossShift ? `{
+          // Shift baked neon grass greens in model bases toward the olive-moss terrain palette.
+          vec3 sg = pow(max(diffuseColor.rgb, vec3(0.0)), vec3(1.0 / 2.2));
+          float mx = max(sg.r, max(sg.g, sg.b));
+          float mn = min(sg.r, min(sg.g, sg.b));
+          float dl = mx - mn;
+          if (dl > 0.02 && sg.g >= sg.r && sg.g >= sg.b) {
+            float sat = dl / max(mx, 1e-4);
+            float hue = (2.0 + (sg.b - sg.r) / dl) / 6.0;
+            float gm = smoothstep(0.20, 0.24, hue) * (1.0 - smoothstep(0.35, 0.42, hue)) * smoothstep(0.28, 0.44, sat) * smoothstep(0.25, 0.45, mx);
+            if (gm > 0.001) {
+              float h2 = hue - 0.038 * gm;
+              float s2 = sat * (1.0 - 0.22 * gm);
+              float v2 = mx * (1.0 - 0.14 * gm);
+              vec3 k = clamp(abs(mod(h2 * 6.0 + vec3(0.0, 4.0, 2.0), 6.0) - 3.0) - 1.0, 0.0, 1.0);
+              vec3 rgb2 = v2 * mix(vec3(1.0), k, s2);
+              diffuseColor.rgb = pow(max(rgb2, vec3(0.0)), vec3(2.2));
+            }
+          }
+        }` : ''}
         ${foliage ? 'diffuseColor.rgb *= uFoliage;' : ''}
         {
           vec3 wn = normalize((vec4(normal, 0.0) * viewMatrix).xyz);
@@ -90,7 +110,7 @@ function patch(m: THREE.MeshStandardMaterial, foliage: boolean, snow: number, ki
       );
     applySurface(s, detail);
   };
-  m.customProgramCacheKey = () => `gt-${foliage ? 1 : 0}-${snow}-${kind}-${detail}`;
+  m.customProgramCacheKey = () => `gt-${foliage ? 1 : 0}-${snow}-${kind}-${detail}-${mossShift ? 1 : 0}`;
 }
 
 const ROUGHNESS: Record<SurfaceKind, number> = { none: 0.8, ground: 0.95, rock: 0.9, building: 0.78, foliage: 0.8 };
@@ -108,6 +128,8 @@ export interface ModelMaps {
 }
 
 const modelMats = new WeakMap<object, THREE.MeshStandardMaterial>();
+const roadMats = new WeakMap<object, THREE.MeshStandardMaterial>();
+const harborMats = new WeakMap<object, THREE.MeshStandardMaterial>();
 const untextured: (THREE.MeshStandardMaterial | undefined)[] = [];
 
 /**
@@ -128,10 +150,60 @@ export function modelMaterial(maps: ModelMaps | undefined, foliage: boolean): TH
     // baked in the glTF UV convention (same flip GLTFLoader applies)
     m.normalScale.set(1, -1);
   }
-  // the textures already carry the surface detail
-  patch(m, foliage, 0.95, foliage ? 'foliage' : 'building', 'none');
+  // the textures already carry the surface detail; shift baked base greens to match the olive-moss terrain
+  patch(m, foliage, 0.95, foliage ? 'foliage' : 'building', 'none', true);
   if (key) modelMats.set(key, m);
   else untextured[slot] = m;
+  return m;
+}
+
+/** Roads and rails keep only a light dusting of snow so they stay clearly readable in winter. */
+export function roadMaterial(maps: ModelMaps | undefined): THREE.MeshStandardMaterial {
+  if (!maps) return modelMaterial(undefined, false);
+  let m = roadMats.get(maps.map);
+  if (m) return m;
+  m = new THREE.MeshStandardMaterial({ metalness: 0, roughness: 1, side: THREE.FrontSide });
+  m.map = maps.map;
+  m.normalMap = maps.normalMap;
+  m.roughnessMap = maps.roughnessMap;
+  m.normalScale.set(1, -1);
+  patch(m, false, 0.18, 'building', 'none');
+  roadMats.set(maps.map, m);
+  return m;
+}
+
+/** Harbor material: softens the mirror-smooth blue dock water so moonlight never blows it out to white. */
+export function harborMaterial(maps: ModelMaps | undefined): THREE.MeshStandardMaterial {
+  if (!maps) return modelMaterial(undefined, false);
+  let m = harborMats.get(maps.map);
+  if (m) return m;
+  m = new THREE.MeshStandardMaterial({ metalness: 0, roughness: 1, side: THREE.FrontSide });
+  m.map = maps.map;
+  m.normalMap = maps.normalMap;
+  m.roughnessMap = maps.roughnessMap;
+  m.normalScale.set(1, -1);
+  patch(m, false, 0.95, 'building', 'none', true);
+  const base = m.onBeforeCompile.bind(m);
+  const baseKey = m.customProgramCacheKey();
+  m.onBeforeCompile = (s, r) => {
+    base(s, r);
+    s.uniforms.uGtNight = U.night;
+    s.fragmentShader = s.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform float uGtNight;')
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+        {
+          vec3 hwn = normalize((vec4(normal, 0.0) * viewMatrix).xyz);
+          if (hwn.y > 0.78 && diffuseColor.b > diffuseColor.r * 1.18 && diffuseColor.g > diffuseColor.r * 1.08) {
+            roughnessFactor = max(roughnessFactor, 0.85);
+            diffuseColor.rgb *= mix(1.0, 0.45, uGtNight);
+          }
+        }`,
+      );
+  };
+  m.customProgramCacheKey = () => `${baseKey}-harbor-water`;
+  harborMats.set(maps.map, m);
   return m;
 }
 
@@ -197,6 +269,8 @@ export interface Mats {
   /** Mountains (vertex colours, light frost). */
   rock: THREE.MeshStandardMaterial;
   glow: THREE.MeshBasicMaterial;
+  /** Light lines of the Nuclear Age, in their own colours (vertex colours). */
+  neon: THREE.MeshBasicMaterial;
   /** Window panes and lanterns: cloned per building, emissive intensity follows U.night. */
   win: THREE.MeshLambertMaterial;
   /** Resident bodies and heads (instance colours). */
@@ -207,6 +281,8 @@ export interface Mats {
   firefly: THREE.MeshBasicMaterial;
   /** Greenhouse glass (vertex colours, translucent). */
   glass: THREE.MeshStandardMaterial;
+  /** Station roof glass: rougher, so its curve does not flare under the moon. */
+  dome: THREE.MeshStandardMaterial;
   pond: THREE.MeshLambertMaterial;
   cloud: THREE.MeshStandardMaterial;
   ghostGlow: THREE.MeshBasicMaterial;
@@ -220,6 +296,7 @@ export function makeMats(): Mats {
   const foliage = standard({ vertexColors: true }, true, 0.95, 'foliage');
   const rock = standard({ vertexColors: true }, false, 0.6, 'rock');
   const glow = new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffd27a).multiplyScalar(1.35), toneMapped: false });
+  const neon = new THREE.MeshBasicMaterial({ vertexColors: true, color: new THREE.Color(1, 1, 1).multiplyScalar(1.35), toneMapped: false });
   const win = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true, emissive: 0xffb54a, emissiveIntensity: 0 });
   const walker = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 });
   const lantern = new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffc766).multiplyScalar(1.4), toneMapped: false });
@@ -227,13 +304,15 @@ export function makeMats(): Mats {
   const glass = new THREE.MeshStandardMaterial({
     vertexColors: true,
     flatShading: true,
-    roughness: 0.08,
-    metalness: 0.2,
+    roughness: 0.16,
+    metalness: 0.15,
     transparent: true,
     opacity: 0.42,
     depthWrite: false,
-    emissive: 0x1a3a46,
+    emissive: 0x14262e,
   });
+  const dome = glass.clone();
+  dome.roughness = 0.45;
   const pond = new THREE.MeshLambertMaterial({
     color: 0x4cc4d4,
     emissive: 0x0a4452,
@@ -269,6 +348,6 @@ export function makeMats(): Mats {
   };
   const cloud = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0x3c4450, roughness: 1 });
   const ghostGlow = new THREE.MeshBasicMaterial({ color: 0xbfffd0, transparent: true, opacity: 0.6, depthWrite: false });
-  const all = [top, skirt, lit, foliage, rock, glow, win, walker, lantern, firefly, glass, pond, cloud, ghostGlow];
-  return { top, skirt, lit, foliage, rock, glow, win, walker, lantern, firefly, glass, pond, cloud, ghostGlow, dispose: () => all.forEach((m) => m.dispose()) };
+  const all = [top, skirt, lit, foliage, rock, glow, neon, win, walker, lantern, firefly, glass, dome, pond, cloud, ghostGlow];
+  return { top, skirt, lit, foliage, rock, glow, neon, win, walker, lantern, firefly, glass, dome, pond, cloud, ghostGlow, dispose: () => all.forEach((m) => m.dispose()) };
 }

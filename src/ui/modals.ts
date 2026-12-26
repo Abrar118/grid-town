@@ -32,6 +32,10 @@ const TIPS: Record<ObjectiveCondition['type'], string> = {
   districts: 'Three matching buildings that touch make a district. Plan the corners first.',
   wishes: 'Check the speech bubbles and grant the wish that runs out soonest.',
   calmStorm: 'Growth, districts and granted wishes all wear the storm down.',
+  maglevs: 'Pick a building, then another on a far island to link them with a maglev.',
+  poweredAtEnd: 'Add a power plant or bridge your islands so every power user has enough.',
+  noLeak: 'Give every reactor a Cask Yard or Deep Vault on its power net before it leaks.',
+  ways: 'Lay roads or railways on open grass or sand next to your buildings.',
 };
 
 /** One suggestion for the loss screen: the first goal left undone, else the score. `done` lines up with `objective`. */

@@ -75,6 +75,13 @@ function layoutForSpec(spec: IslandSpec): IslandCenter[] {
     case 1:
       return [{ q: 0, r: 0, radius: spec.radii[0] ?? 3 }];
     case 2: {
+      if (gap0 >= 6) {
+        // Two islands separated by 6 sea hexes (max radius 8) — too far for any Arcade bridge, built for maglevs.
+        return [
+          { q: -6, r: 0, radius: 2 },
+          { q: 5, r: 0, radius: 2 },
+        ];
+      }
       if (spec.connection === 'ship' || gap0 >= 4) {
         return [
           { q: -5, r: 0, radius: 2 },
@@ -188,11 +195,15 @@ function hasAdjTerrain(cells: Record<CellKey, Cell>, c: Cell, t: Terrain): boole
   return neighbors(c).some((n) => cells[key(n)]?.terrain === t);
 }
 
+/** Maximum map radius allowed for a given spec (8 only for wide maglev channels of gap >= 6). */
+const maxRadiusFor = (spec: IslandSpec): number =>
+  spec.count === 2 && (spec.gaps[0] ?? 0) >= 6 ? 8 : ARCHIPELAGO_MAX_RADIUS;
+
 /** Validates an archipelago satisfies playability and objective achievability. */
 export function validateArchipelago(cells: Record<CellKey, Cell>, spec: IslandSpec): boolean {
   const all = Object.values(cells);
   if (all.length === 0) return false;
-  if (all.some((c) => distance({ q: 0, r: 0 }, c) > ARCHIPELAGO_MAX_RADIUS)) return false;
+  if (all.some((c) => distance({ q: 0, r: 0 }, c) > maxRadiusFor(spec))) return false;
 
   const buildable = all.filter((c) => isBuildable(c.terrain));
   if (buildable.length < 18) return false;
@@ -389,7 +400,7 @@ export function generateArchipelago(seed: number, spec: IslandSpec): { cells: Re
     if (validateArchipelago(best, spec)) break;
   }
   const radius = Math.min(
-    ARCHIPELAGO_MAX_RADIUS,
+    maxRadiusFor(spec),
     Math.max(...Object.values(best).map((c) => distance({ q: 0, r: 0 }, c)), 1),
   );
   return { cells: best, radius };

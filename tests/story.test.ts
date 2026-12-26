@@ -17,16 +17,16 @@ function assertValidScript(lines: DialogueLine[], min: number, max: number, labe
 }
 
 describe('story dialogue scripts and portraits', () => {
-  it('validates all 6 chapter opening and closing scenes (5-10 lines)', () => {
-    expect(CHAPTERS).toHaveLength(6);
+  it('validates all 7 chapter opening and closing scenes (5-10 lines)', () => {
+    expect(CHAPTERS).toHaveLength(7);
     for (const ch of CHAPTERS) {
       assertValidScript(ch.opening, 5, 10, `chapter ${ch.id} opening`);
       assertValidScript(ch.closing, 5, 10, `chapter ${ch.id} closing`);
     }
   });
 
-  it('validates all 30 level summaries, intros (2-4 lines), and outros (1-3 lines)', () => {
-    expect(LEVELS).toHaveLength(30);
+  it('validates all 35 level summaries, intros (2-4 lines), and outros (1-3 lines)', () => {
+    expect(LEVELS).toHaveLength(35);
     for (const lvl of LEVELS) {
       expect(lvl.summary.trim().length, `level ${lvl.id} summary`).toBeGreaterThan(15);
       assertValidScript(lvl.intro, 2, 4, `level ${lvl.id} intro`);

@@ -76,6 +76,8 @@ export class Tooltip {
       }
       out += `<div class="gt-tip-row total"><span>Score</span><i></i><b class="${tone(breakdown.total)}">${signed(breakdown.total)}</b></div>`;
       if (cell.polluted && !pollutedPart && AFFECTED.includes(b.kind)) out += `<div class="gt-tip-warn">Polluted: \u22122</div>`;
+      if (breakdown.parts.some((p) => p.label === 'No power')) out += `<div class="gt-tip-warn">No power: scores half</div>`;
+      if (breakdown.parts.some((p) => p.label === 'Fenced off')) out += `<div class="gt-tip-warn">Fenced off after a reactor leak</div>`;
       if (info.frozen) out += `<div class="gt-tip-frozen">Frozen: no score, no growth</div>`;
       if (cell.marvel === 'spring') out += marvelLine;
       if (info.needs?.length) {
@@ -117,6 +119,8 @@ export class Tooltip {
       out += `<div class="gt-tip-sub">Can't build here</div>`;
     }
     if (cell.polluted && !pollutedPart) out += `<div class="gt-tip-warn">Polluted: \u22122</div>`;
+    if (cell.way) out += `<div class="gt-tip-sub">${cell.way === 'road' ? 'Road' : 'Railway'}</div>`;
+    if (cell.annex) out += `<div class="gt-tip-sub">Part of the Megacity</div>`;
     return out + extras();
   }
 }

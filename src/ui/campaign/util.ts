@@ -5,7 +5,8 @@ import type { Action, Campaign, FactionId, Person, Res, Store } from '../../camp
 import { BUILDINGS, parseKey } from '../../core';
 import type { BuildingKind, CellKey, Hex, Level } from '../../core/types';
 import { esc } from '../dom';
-import { jobIcon, resIcon } from './icons';
+import { jobIcon } from './icons';
+import { cpResImg } from './sprites';
 
 export type Thumb = (kind: BuildingKind, level: Level) => string;
 
@@ -82,13 +83,13 @@ export const idlePeople = (c: Campaign): Person[] => c.factions[0].people.filter
 /** Cost chips; the ones the store cannot cover turn red. */
 export function costHtml(cost: Partial<Store>, store?: Store): string {
   return RESOURCES.filter((r) => cost[r])
-    .map((r) => `<span class="gt-cp-cost${store && store[r] < cost[r]! ? ' no' : ''}" title="${esc(resText(r, cost[r]!))}">${resIcon(r, 16)}<b>${num(cost[r]!)}</b></span>`)
+    .map((r) => `<span class="gt-cp-cost${store && store[r] < cost[r]! ? ' no' : ''}" title="${esc(resText(r, cost[r]!))}">${cpResImg(r, 15)}<b>${num(cost[r]!)}</b></span>`)
     .join('');
 }
 
 export const resChips = (s: Partial<Store>, signed = false): string =>
   RESOURCES.filter((r) => s[r])
-    .map((r) => `<span class="gt-cp-cost" title="${RES_NAMES[r]}">${resIcon(r, 16)}<b>${signed ? plus(s[r]!) : num(s[r]!)}</b><span class="gt-cp-sr"> ${RES_NAMES[r]}</span></span>`)
+    .map((r) => `<span class="gt-cp-cost" title="${RES_NAMES[r]}">${cpResImg(r, 15)}<b>${signed ? plus(s[r]!) : num(s[r]!)}</b><span class="gt-cp-sr"> ${RES_NAMES[r]}</span></span>`)
     .join('');
 
 export interface ButtonOpts {
@@ -114,8 +115,10 @@ export interface ButtonOpts {
 }
 
 export function button(o: ButtonOpts): string {
+  const isPlate = o.cls?.includes('go') || o.cls?.includes('danger');
+  const baseCls = isPlate ? 'fr-plate' : 'fr-tool-btn';
   const attrs =
-    `type="button" class="gt-chip gt-cp-act${o.cls ? ` ${o.cls}` : ''}" data-key="${esc(o.key)}"` +
+    `type="button" class="${baseCls} gt-cp-act${o.cls ? ` ${o.cls}` : ''}" data-key="${esc(o.key)}"` +
     (o.action ? ` data-action="${esc(JSON.stringify(o.action))}"` : '') +
     (o.cmd ? ` data-cmd="${o.cmd}"` : '') +
     (o.arg !== undefined ? ` data-arg="${esc(o.arg)}"` : '') +

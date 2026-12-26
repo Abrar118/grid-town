@@ -38,9 +38,9 @@ import {
 import type { BuildingKind, GameState, SeasonId } from '../src/core';
 
 describe('arcade level data', () => {
-  it('has 30 levels across 6 chapters with valid fields and story text', () => {
-    expect(LEVELS).toHaveLength(30);
-    expect(CHAPTERS).toHaveLength(6);
+  it('has 35 levels across 7 chapters with valid fields and story text', () => {
+    expect(LEVELS).toHaveLength(35);
+    expect(CHAPTERS).toHaveLength(7);
 
     LEVELS.forEach((lvl, idx) => {
       expect(lvl.id).toBe(idx + 1);
@@ -102,14 +102,34 @@ describe('arcade level data', () => {
 });
 
 describe('archipelago generator', () => {
-  it('is deterministic and produces valid maps within radius 7 for all 30 levels', () => {
+  it('is deterministic and produces valid maps within max radius for all 35 levels', () => {
     for (const lvl of LEVELS) {
       const a = generateArchipelago(100 + lvl.id, lvl.islands);
       const b = generateArchipelago(100 + lvl.id, lvl.islands);
-      expect(a.radius).toBeLessThanOrEqual(7);
+      expect(a.radius).toBeLessThanOrEqual(lvl.id === 32 ? 8 : 7);
       expect(Object.keys(a.cells).sort()).toEqual(Object.keys(b.cells).sort());
       expect(validateArchipelago(a.cells, lvl.islands)).toBe(true);
     }
+  });
+
+  it('gives level 32 two islands at least 6 sea hexes apart and level 34 four islands', () => {
+    const l32 = generateArchipelago(1, getLevel(32)!.islands);
+    const i0 = Object.values(l32.cells).filter((c) => c.islandId === 0);
+    const i1 = Object.values(l32.cells).filter((c) => c.islandId === 1);
+    expect(i0.length).toBeGreaterThan(0);
+    expect(i1.length).toBeGreaterThan(0);
+    let minGap = Infinity;
+    for (const a of i0) {
+      for (const b of i1) {
+        const d = Math.max(Math.abs(a.q - b.q), Math.abs(a.r - b.r), Math.abs(a.q + a.r - b.q - b.r));
+        minGap = Math.min(minGap, d - 1);
+      }
+    }
+    expect(minGap).toBeGreaterThanOrEqual(6);
+    expect(findBridgeBetween(l32.cells, 0, 1)).toBeNull();
+
+    const l34 = generateArchipelago(1, getLevel(34)!.islands);
+    expect(new Set(Object.values(l34.cells).map((c) => c.islandId)).size).toBe(4);
   });
 });
 
@@ -255,7 +275,7 @@ describe('endless mode', () => {
     expect(endlessTarget(8)).toBe(endlessTarget(7) + 194);
   });
 
-  it('cycles past Winter into Year 2 and keeps Modern age', () => {
+  it('cycles past Winter into Year 2 and the Nuclear Age', () => {
     let s = newGame(11, { mode: 'endless' });
     expect(gameMode(s)).toBe('endless');
     expect(s.year).toBe(1);
@@ -268,7 +288,7 @@ describe('endless mode', () => {
     const next = choosePolicy(endWinter.state, endWinter.state.policyOffer[0]).state;
     expect(next.seasonIndex).toBe(0);
     expect(next.year).toBe(2);
-    expect(currentAge(next).id).toBe('modern');
+    expect(currentAge(next).id).toBe('nuclear');
   });
 
   it('ends when nothing can be placed, no rerolls, no buyable land, and no power', () => {

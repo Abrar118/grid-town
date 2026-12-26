@@ -1,10 +1,16 @@
+import './frame.css';
 import './styles.css';
+import '@fontsource/alegreya/400.css';
+import '@fontsource/alegreya/500-italic.css';
 import '@fontsource/alegreya/600.css';
 import '@fontsource/alegreya/700.css';
+import '@fontsource/alegreya/800.css';
 import '@fontsource/nunito/400.css';
+import '@fontsource/nunito/600.css';
 import '@fontsource/nunito/700.css';
-import type { BuildingKind, GameState, Hex, RelicId } from '../core/types';
-import { gameMode, isRiddle } from '../core';
+import '@fontsource/nunito/800.css';
+import type { BridgeType, BuildingKind, GameState, Hex, IslandPlan, RelicId } from '../core/types';
+import { gameMode, isRiddle, nuclearTools } from '../core';
 import { DEFAULT_GRAPHICS, PRESET_LABELS, type GraphicsSettings } from '../render/graphics';
 import { loadDistricts, type ArcadeProgress } from '../storage';
 import type { FreeView, RunSummary, TitleInfo, ThumbnailFn, TooltipInfo, UIApi, UIHandlers } from './api';
@@ -15,6 +21,7 @@ import { DEFS_SVG, el, setText } from './dom';
 import { Hand } from './hand';
 import { Hud } from './hud';
 import { Modals } from './modals';
+import { TOOL_KEYS, type LinkTool } from './nuclear-ui';
 import { FreePalette } from './palette';
 import { Powers, type KindRequest } from './powers';
 import { POWER_KEYS, type PowerMode } from './powers-logic';
@@ -62,14 +69,17 @@ export class GameUI implements UIApi {
     root.insertAdjacentHTML('afterbegin', DEFS_SVG);
     const openSettings = () => this.settings.setOpen(true);
     this.hud = new Hud(root, handlers, openSettings, () => this.help.setOpen(true), () => this.openDistricts());
-    this.hand = new Hand(root, thumbnail, (i) => this.handlers.onSelectCard(this.selected === i ? null : i), (t) => this.info.setHover(t));
+    this.hand = new Hand(root, thumbnail, (i) => this.handlers.onSelectCard(this.selected === i ? null : i), (t, a) => this.info.setHover(t, a));
     this.palette = new FreePalette(
       root,
       thumbnail,
       (kind) => this.handlers.onSelectFreeKind(kind),
       (id) => this.handlers.onUseFreePower(id),
       (on) => this.handlers.onSelectFreeIsland(on),
-      (target) => this.info.setHover(target),
+      (plan) => this.handlers.onSelectIslandPlan(plan),
+      (tool) => this.handlers.onSelectLinkTool(tool),
+      (type) => this.handlers.onSelectBridgeType(type),
+      (target, anchor) => this.info.setHover(target, anchor),
     );
     this.info = new CardInfo(root, thumbnail, handlers);
     this.tooltip = new Tooltip(root);
@@ -198,9 +208,12 @@ export class GameUI implements UIApi {
     this.islandAim = islandAim;
     if (!this.modals.titleVisible) this.root.classList.remove('gt-on-title');
     this.root.classList.toggle('gt-mode-free', gameMode(state) === 'free');
-    this.hud.update(state, muted, free.undos);
+    const linkTool = free.linkTool ?? (this.bridgeMode ? 'bridge' : null);
+    const bridgeType: BridgeType = free.bridgeType ?? 'timber';
+    const islandPlan: IslandPlan = free.islandPlan ?? 'natural';
+    this.hud.update(state, muted, free.undos, linkTool, bridgeType);
     this.hand.update(state, selected);
-    this.palette.update(state, freeKind, this.powerMode, islandAim);
+    this.palette.update(state, freeKind, this.powerMode, islandAim, linkTool, bridgeType, islandPlan);
     this.updateInfo(state);
     this.powers.update(state);
     this.modals.update(state);
@@ -212,10 +225,14 @@ export class GameUI implements UIApi {
     const picked: InfoTarget | null = kind
       ? { kind }
       : this.islandAim
-        ? { island: true }
-        : this.powerMode?.free
-          ? { power: this.powerMode.id }
-          : null;
+        ? { islandPlan: this.free.islandPlan ?? 'natural' }
+        : this.free.linkTool === 'bridge'
+          ? { bridgeType: this.free.bridgeType ?? 'timber' }
+          : this.free.linkTool
+            ? { link: this.free.linkTool }
+            : this.powerMode?.free
+              ? { power: this.powerMode.id }
+              : null;
     this.info.update(state, picked, this.free.inspect, state.phase === 'placing' && !this.modals.titleVisible);
   }
 
@@ -245,7 +262,15 @@ export class GameUI implements UIApi {
     this.powerMode = mode;
     this.powers.setMode(mode);
     if (this.state) {
-      this.palette.update(this.state, this.freeKind, mode, this.islandAim);
+      this.palette.update(
+        this.state,
+        this.freeKind,
+        mode,
+        this.islandAim,
+        this.free.linkTool ?? (this.bridgeMode ? 'bridge' : null),
+        this.free.bridgeType ?? 'timber',
+        this.free.islandPlan ?? 'natural',
+      );
       this.updateInfo(this.state);
     }
   }
@@ -255,6 +280,20 @@ export class GameUI implements UIApi {
     this.hud.setBridgeActive(active);
     this.powers.setCustomBanner(active ? text : null, onCancel);
     if (!active) this.powers.showTip(null);
+  }
+
+  /** Shows or clears the aiming banner for Road, Railway, Maglev or Remove link. */
+  setLinkMode(tool: LinkTool | null, bridgeType: BridgeType, text: string | null, onCancel?: () => void): void {
+    this.free = { ...this.free, linkTool: tool, bridgeType };
+    this.bridgeMode = tool === 'bridge';
+    this.hud.setLinkState(tool, bridgeType);
+    this.hud.setBridgeActive(tool === 'bridge');
+    this.powers.setCustomBanner(tool ? text : null, onCancel);
+    if (!tool) this.powers.showTip(null);
+    if (this.state) {
+      this.palette.update(this.state, this.freeKind, this.powerMode, this.islandAim, tool, bridgeType, this.free.islandPlan ?? 'natural');
+      this.updateInfo(this.state);
+    }
   }
 
   showPowerTip(text: string | null, screen?: { x: number; y: number }, tone: 'bad' | 'good' = 'bad'): void {
@@ -398,15 +437,40 @@ export class GameUI implements UIApi {
     }
     if (s.phase !== 'placing') return;
     const isFree = gameMode(s) === 'free';
-    if (k === 'escape' && this.bridgeMode) {
+    const curLink = this.free.linkTool ?? (this.bridgeMode ? 'bridge' : null);
+    if (k === 'escape' && curLink) {
+      this.handlers.onSelectLinkTool(null);
+      return;
+    }
+    if (k === TOOL_KEYS.bridge) {
       this.handlers.onToggleBridge();
       return;
     }
-    if (k === 'x') {
-      this.handlers.onToggleBridge();
+    if (nuclearTools(s)) {
+      if (k === TOOL_KEYS.road) {
+        this.handlers.onSelectLinkTool(curLink === 'road' ? null : 'road');
+        return;
+      }
+      if (k === TOOL_KEYS.rail) {
+        this.handlers.onSelectLinkTool(curLink === 'rail' ? null : 'rail');
+        return;
+      }
+      if (k === TOOL_KEYS.maglev) {
+        this.handlers.onSelectLinkTool(curLink === 'maglev' ? null : 'maglev');
+        return;
+      }
+    }
+    if (isFree && k === TOOL_KEYS.removeLink) {
+      this.handlers.onSelectLinkTool(curLink === 'removeLink' ? null : 'removeLink');
       return;
     }
-    if (!isFree && Number.isInteger(n) && n >= 1 && n <= s.hand.length) {
+    if (isFree && k === TOOL_KEYS.island) {
+      this.handlers.onSelectFreeIsland(!this.islandAim);
+      return;
+    }
+    if (isFree && Number.isInteger(n) && n >= 1) {
+      this.palette.showAge(n - 1);
+    } else if (!isFree && Number.isInteger(n) && n >= 1 && n <= s.hand.length) {
       this.handlers.onSelectCard(this.selected === n - 1 ? null : n - 1);
     } else if (k === 't' && gameMode(s) === 'arcade') {
       this.handlers.onHint();

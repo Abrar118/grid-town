@@ -3,7 +3,7 @@ import { newGame } from '../core/game';
 import { distance, key, parseKey } from '../core/hex';
 import type { BuildingKind, CellKey, GameState, Hex } from '../core/types';
 import type { BoatView, FlagView, Hat, PersonLook, PersonView, Tool } from '../render/people-types';
-import { LEADERS } from './data';
+import { JOBS, LEADERS } from './data';
 import { buildingsOf, freeWarships } from './rules';
 import type { Campaign, FactionId, Person } from './types';
 import { WORLD_RADIUS, docksToward, landingAt } from './world';
@@ -27,6 +27,8 @@ const JOB_LOOK: Partial<Record<BuildingKind, [Hat, Tool]>> = {
   workshop: ['cap', 'hammer'], quarry: ['hardhat', 'hammer'], potter: ['none', 'basket'], smithy: ['none', 'hammer'], factory: ['hardhat', 'hammer'],
   market: ['none', 'basket'], teahouse: ['none', 'basket'], inn: ['none', 'basket'], harbor: ['sailor', 'basket'], railstation: ['cap', 'none'],
   shrine: ['hood', 'book'], chapel: ['hood', 'book'], school: ['scholar', 'book'], solar: ['hardhat', 'hammer'],
+  coalplant: ['hardhat', 'hammer'], hydro: ['hardhat', 'hammer'], reactor: ['hardhat', 'book'], isotopelab: ['scholar', 'book'],
+  exchange: ['cap', 'book'], skyfarm: ['straw', 'hoe'], maglevhub: ['cap', 'none'],
   watchtower: ['helmet', 'spear'], castle: ['helmet', 'spear'], lighthouse: ['cap', 'none'], hospital: ['none', 'book'],
 };
 const SKINS = [0xf6d7b8, 0xf2c9a0, 0xe0b080, 0xc68a5c, 0x9c6b45, 0x7a4e30];
@@ -60,7 +62,7 @@ export function lookOf(c: Campaign, f: FactionId, p: Person): PersonLook {
 export function peopleView(c: Campaign): PersonView[] {
   const out: PersonView[] = [];
   for (const f of c.factions) {
-    const homes = buildingsOf(c, f.id).filter((x) => key(x) === f.hall || x.building!.kind === 'cottage' || x.building!.kind === 'tenement').map((x): Hex => ({ q: x.q, r: x.r }));
+    const homes = buildingsOf(c, f.id).filter((x) => key(x) === f.hall || !!JOBS[x.building!.kind].homes).map((x): Hex => ({ q: x.q, r: x.r }));
     const hall = parseKey(f.hall);
     f.people.forEach((p, i) => {
       const home = homes[i % homes.length] ?? hall;

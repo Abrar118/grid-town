@@ -1,185 +1,328 @@
-/* Title screen: logo and wooden menu signs over the living world. No card, no dimmed scene. */
+/* Title screen: carved ship's sign with inlaid brass hex-island emblem and 9-slice brass plates. */
 
-.gt-root .gt-title-layer { display: block; padding: 0; background: none; }
-.gt-root .gt-title-layer > * { transform: none; transition: none; }
+.gt-root .gt-title-layer {
+  display: block;
+  padding: 0;
+  background: none;
+}
+
+.gt-root .gt-title-layer > * {
+  transform: none;
+  transition: none;
+}
 
 .gtl {
-  --h: clamp(46px, 7vh, 62px); /* height of one menu sign */
-  --gap: clamp(8px, 1.1vh, 11px);
-  --w: clamp(300px, 27vw, 390px);
-  --logo: min(500px, 36vw, 54vh);
   position: absolute;
   inset: 0;
   display: flex;
-  flex-direction: column;
-  justify-content: center;
-  align-items: flex-start;
-  gap: clamp(8px, 2.4vh, 26px);
-  padding: env(safe-area-inset-top, 0px) 24px env(safe-area-inset-bottom, 0px) calc(env(safe-area-inset-left, 0px) + clamp(20px, 5vw, 96px));
+  align-items: center;
+  justify-content: flex-start;
+  padding:
+    calc(env(safe-area-inset-top, 0px) + 28px)
+    24px
+    calc(env(safe-area-inset-bottom, 0px) + 28px)
+    calc(env(safe-area-inset-left, 0px) + clamp(24px, 4.5vw, 68px));
 }
-/* Warm shade only where the menu is; the rest of the island stays bright. */
+
+/* Soft edge wash only behind the left board so the world stays bright! */
 .gtl::before {
   content: '';
   position: absolute;
   inset: 0;
   z-index: -1;
-  background: linear-gradient(90deg, rgba(48, 24, 6, 0.66) 0, rgba(60, 32, 8, 0.44) 24%, rgba(80, 44, 10, 0.14) 42%, transparent 56%);
+  background: radial-gradient(ellipse 46% 78% at 18% 50%, rgba(18, 12, 6, 0.36) 0%, transparent 100%);
+  pointer-events: none;
 }
 
-/* ---------- Logo ---------- */
-/* Centred over the menu, but a wider logo must not run off the left edge. */
-.gtl-logo { width: var(--logo); margin: 0 0 0 max(-24px, calc((var(--w) - var(--logo)) / 2)); flex: none; line-height: 0; }
-.gtl-float { display: block; }
-.gtl-logo svg { display: block; width: 100%; height: auto; overflow: visible; }
-.gtl-word { font-family: 'Alegreya', Georgia, serif; font-weight: 700; font-size: 108px; stroke-linejoin: round; }
-.gtl-tag { font-family: 'Alegreya', Georgia, serif; font-weight: 700; font-size: 21px; fill: #fff6de; }
+.gtl-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: clamp(330px, 34vw, 476px);
+  max-width: 100%;
+}
 
-/* ---------- Menu ---------- */
-.gtl-menus { display: grid; width: var(--w); flex: none; }
-/* All menus share one cell, so switching never moves the logo. */
-.gtl-menu { grid-area: 1 / 1; display: flex; flex-direction: column; gap: var(--gap); visibility: hidden; }
-.gtl-menu.on { visibility: visible; }
+/* ---------- Carved Ship's Sign with Hex-Island Emblem ---------- */
+.gtl-sign {
+  position: relative;
+  margin: 0;
+  width: 100%;
+  min-height: clamp(114px, 14vh, 140px);
+  padding: 16px 26px 14px;
+  background: url('./frame/wood-sign.webp') center / 100% 100% no-repeat;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  filter: drop-shadow(0 10px 18px rgba(8, 5, 2, 0.72));
+  z-index: 4;
+}
+
+.gtl-emblem {
+  flex: none;
+  width: clamp(54px, 5vw, 72px);
+  height: auto;
+  filter: drop-shadow(0 3px 4px rgba(0, 0, 0, 0.85));
+}
+
+.gtl-title-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+}
+
+/* Thick carved inlaid brass letters with crisp stacked depth */
+.gtl-title {
+  position: relative;
+  font-family: var(--font-display);
+  font-size: clamp(34px, 3.6vw, 50px);
+  font-weight: 900;
+  line-height: 0.98;
+  letter-spacing: 0.03em;
+  color: #f2cf7a;
+  text-shadow:
+    0 1px 0 #c9973e,
+    0 2px 0 #8a5f1c,
+    0 3px 0 #5a3a10,
+    0 4px 0 #331e08,
+    0 6px 10px rgba(0, 0, 0, 0.88),
+    0 -1px 0 rgba(255, 248, 214, 0.65);
+}
+
+.gtl-subline {
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: #eedbb2;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.95);
+  margin-top: 5px;
+}
+
+/* ---------- Hanging Brass Chains ---------- */
+.gtl-chains {
+  width: 54%;
+  height: 24px;
+  display: flex;
+  justify-content: space-between;
+  margin-top: -6px;
+  margin-bottom: -16px;
+  z-index: 3;
+}
+
+.gtl-chains span {
+  width: 10px;
+  height: 24px;
+  border: 3px solid #b5893e;
+  box-shadow: 0 2px 3px rgba(0, 0, 0, 0.8), inset 0 1px 0 rgba(255, 232, 174, 0.55);
+}
+
+/* ---------- Hanging Walnut Plate Board ---------- */
+.gtl-board {
+  position: relative;
+  width: 86%;
+  background: url('./frame/hanging-board.webp') center / 100% 100% no-repeat;
+  padding: clamp(34px, 4.8vh, 52px) clamp(18px, 2vw, 28px) clamp(26px, 3.8vh, 38px);
+  filter: drop-shadow(0 12px 20px rgba(8, 5, 2, 0.72));
+  z-index: 2;
+}
+
+.gtl-menus {
+  display: grid;
+}
+
+.gtl-menu {
+  grid-area: 1 / 1;
+  display: flex;
+  flex-direction: column;
+  gap: clamp(8px, 1.3vh, 12px);
+  visibility: hidden;
+}
+
+.gtl-menu.on {
+  visibility: visible;
+}
 
 .gt-root .gtl-item {
   position: relative;
-  display: flex;
-  align-items: center;
-  gap: 13px;
-  flex: none;
   width: 100%;
-  height: var(--h);
-  padding: 0 14px 2px 9px;
-  border-radius: 14px;
-  text-align: left;
-  color: #fff4d8;
-  background:
-    repeating-linear-gradient(1.2deg, rgba(255, 228, 180, 0.055) 0 2px, transparent 2px 9px),
-    linear-gradient(180deg, #8d5c31, #633e1e);
-  box-shadow: 0 0 0 2px #331d0a, inset 0 2px 0 rgba(255, 232, 186, 0.4), inset 0 -4px 0 rgba(0, 0, 0, 0.24), 0 5px 0 #2c1808, 0 9px 14px rgba(20, 10, 0, 0.38);
-  transition: transform 0.18s var(--ease), filter 0.15s, box-shadow 0.12s;
+  height: clamp(46px, 6.2vh, 56px);
+  padding: 0 14px;
+  justify-content: center;
+  gap: 8px;
 }
+
 .gt-root .gtl-item.primary {
-  height: calc(var(--h) * 1.14);
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.3) 0, rgba(255, 255, 255, 0) 52%), linear-gradient(180deg, #43bdb3, #1c7a75);
-  box-shadow: 0 0 0 2px #331d0a, 0 0 0 4px var(--gold), inset 0 2px 0 rgba(255, 255, 255, 0.55), inset 0 -4px 0 rgba(0, 0, 0, 0.26), 0 6px 0 #0d4541, 0 11px 16px rgba(20, 10, 0, 0.4);
+  height: clamp(50px, 6.8vh, 60px);
 }
-.gt-root .gtl-item.armed { background: linear-gradient(180deg, #d9774f, #9a4128); }
 
-/* Gold marker beside the sign that is picked. */
-.gtl-item::before {
-  content: '';
+.gt-root .gtl-item.armed {
+  filter: sepia(0.35) hue-rotate(-28deg) saturate(1.7);
+}
+
+.gt-root .gtl-item:hover {
+  transform: translateY(-1px);
+}
+
+.gt-root .gtl-item:active {
+  transform: translateY(1px);
+}
+
+.gtl-name {
+  font-family: var(--font-display);
+  font-size: clamp(19px, 2.2vh, 22px);
+  font-weight: 800;
+  color: #1a0f06;
+  letter-spacing: 0.02em;
+  text-shadow: 0 1px 0 rgba(255, 242, 200, 0.75);
+  white-space: nowrap;
+}
+
+.gtl-item.primary .gtl-name {
+  font-size: clamp(20px, 2.4vh, 24px);
+}
+
+.gtl-badge {
   position: absolute;
-  left: -19px;
-  top: 50%;
-  width: 13px;
-  height: 16px;
-  margin-top: -9px;
-  background: linear-gradient(180deg, #fff0ae, #eda92a);
-  clip-path: polygon(0 0, 100% 50%, 0 100%, 24% 50%);
-  opacity: 0;
-  transform: translateX(-6px);
-  transition: opacity 0.15s, transform 0.18s var(--ease);
+  right: 12px;
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-weight: 800;
+  color: #241406;
+  font-variant-numeric: tabular-nums;
 }
-.gt-root .gtl-item:hover, .gt-root .gtl-item:focus-visible { transform: translateX(10px); filter: brightness(1.1); }
-.gt-root .gtl-item:focus-visible { outline: 3px solid #ffd86b; outline-offset: 4px; }
-.gtl-item:hover::before, .gtl-item:focus-visible::before { opacity: 1; transform: none; }
-.gt-root .gtl-item:active { transform: translate(10px, 3px) scale(0.99); filter: brightness(0.96); }
 
-.gtl-ico {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: calc(var(--h) - 18px);
-  height: calc(var(--h) - 18px);
-  border-radius: 50%;
-  color: #6b3f16;
-  background: radial-gradient(circle at 38% 30%, #fffbe9, #ecd29a);
-  box-shadow: 0 0 0 2px var(--gold-lo), inset 0 -2px 0 rgba(140, 90, 30, 0.3), 0 2px 3px rgba(0, 0, 0, 0.4);
-}
-.gtl-ico svg { width: 62%; height: 62%; }
-.gtl-words { flex: 1; min-width: 0; display: grid; }
-.gtl-name, .gtl-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.gtl-name { font-family: 'Alegreya', Georgia, serif; font-weight: 700; font-size: clamp(17px, 2.6vh, 22px); line-height: 1.15; text-shadow: 0 2px 2px rgba(0, 0, 0, 0.55); }
-.primary .gtl-name { font-size: clamp(19px, 3.2vh, 27px); }
-.gtl-sub { font-size: clamp(11px, 1.45vh, 12.5px); font-weight: 700; line-height: 1.25; color: rgba(255, 240, 208, 0.88); text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6); }
-.gtl-badge { flex: none; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 700; background: rgba(30, 16, 4, 0.45); color: #ffe39a; }
-.gtl-more { flex: none; font-family: 'Alegreya', Georgia, serif; font-size: 28px; line-height: 1; margin-top: -4px; color: #ffe39a; text-shadow: 0 2px 2px rgba(0, 0, 0, 0.5); }
-
-/* ---------- Footer ---------- */
-.gtl-foot {
+/* ---------- Small Brass Version Plate ---------- */
+.gt-root .gtl-foot {
   position: absolute;
-  right: calc(env(safe-area-inset-right, 0px) + 14px);
-  bottom: calc(env(safe-area-inset-bottom, 0px) + 10px);
+  right: calc(env(safe-area-inset-right, 0px) + 18px);
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 14px);
+  min-height: 30px;
+  padding: 0 10px;
+  border-width: 7px 10px;
   display: flex;
-  gap: 14px;
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  color: rgba(255, 246, 224, 0.82);
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85), 0 0 6px rgba(0, 0, 0, 0.5);
+  gap: 12px;
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-weight: 800;
+  color: #1a0f06;
+  cursor: default;
+  pointer-events: auto;
 }
-.gtl-foot b { color: #ffe39a; margin-left: 2px; }
+
+.gtl-foot b {
+  font-variant-numeric: tabular-nums;
+  margin-left: 2px;
+}
 
 /* ---------- Motion ---------- */
-.gtl-float { animation: gtl-float 4.5s ease-in-out 1s infinite alternate; }
-.gtl-enter .gtl-logo { animation: gtl-drop 0.6s cubic-bezier(0.3, 0.7, 0.4, 1) backwards; }
-.gtl-enter .gtl-item { animation: gtl-in 0.32s var(--ease) backwards; animation-delay: calc(180ms + var(--i) * 60ms); }
-.gtl-enter .gtl-foot { animation: gt-fade 0.4s ease 0.45s backwards; }
-.gtl-return .gtl { animation: gt-fade 0.25s ease; }
-.gtl-menu.on { animation: gtl-swap 0.22s var(--ease); }
-.gtl-enter .gtl-menu.on, .gtl-return .gtl-menu.on { animation: none; }
-@keyframes gtl-drop {
-  0% { opacity: 0; transform: translateY(-70px) scale(0.92); }
-  55% { opacity: 1; transform: translateY(10px) scale(1.02, 0.97); }
-  78% { transform: translateY(-5px) scale(0.995, 1.01); }
-  100% { transform: none; }
+.gtl-enter .gtl-col {
+  animation: gtl-drop 0.45s ease-out backwards;
 }
-@keyframes gtl-float { to { transform: translateY(-6px); } }
-@keyframes gtl-in { from { opacity: 0; transform: translateX(-34px); } }
-@keyframes gtl-swap { from { opacity: 0; transform: translateX(-22px); } }
 
-/* ---------- Upright phones and narrow windows: logo on top, menu at the bottom ---------- */
+.gtl-return .gtl {
+  animation: gt-fade 0.25s ease;
+}
+
+@keyframes gtl-drop {
+  from {
+    opacity: 0;
+    transform: translateY(-18px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* ---------- Upright Phones / Narrow Windows ---------- */
 @media (max-width: 760px) and (orientation: portrait), (max-aspect-ratio: 4/5) {
   .gtl {
-    --h: clamp(46px, 6.6vh, 58px);
-    --gap: clamp(8px, 1.1vh, 11px);
-    --w: min(380px, 100vw - 56px);
-    --logo: min(440px, 92vw, 40vh);
-    justify-content: space-between;
+    justify-content: center;
     align-items: center;
-    gap: 8px;
-    padding: calc(env(safe-area-inset-top, 0px) + 3vh) 16px calc(env(safe-area-inset-bottom, 0px) + 36px);
+    padding:
+      calc(env(safe-area-inset-top, 0px) + 20px)
+      14px
+      calc(env(safe-area-inset-bottom, 0px) + 52px);
   }
-  .gtl::before { background: linear-gradient(0deg, rgba(48, 24, 6, 0.72) 0, rgba(60, 32, 8, 0.46) 40%, rgba(80, 44, 10, 0.08) 62%, transparent 72%); }
-  .gtl-logo { margin: 0; }
-  /* Sub menus with fewer items stay at the bottom, near the thumb. */
-  .gtl-menu { justify-content: flex-end; }
+
+  .gtl::before {
+    background: radial-gradient(ellipse 80% 70% at 50% 50%, rgba(16, 10, 5, 0.38) 0%, transparent 100%);
+  }
+
+  .gtl-col {
+    width: min(360px, 100%);
+  }
+
+  .gtl-sign {
+    padding: 12px 16px;
+    gap: 10px;
+  }
+
+  .gtl-board {
+    width: 92%;
+    padding: 36px 18px 26px;
+  }
+
+  .gt-root .gtl-item {
+    height: 48px;
+  }
+
+  .gt-root .gtl-foot {
+    right: 50%;
+    transform: translateX(50%);
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 10px);
+    font-size: 12px;
+  }
 }
 
-/* ---------- Short and wide (landscape phones): logo left, menu right ---------- */
+/* ---------- Landscape Phones ---------- */
 @media (orientation: landscape) and (max-height: 600px) {
   .gtl {
-    --h: clamp(40px, 11.3vh, 54px);
-    --gap: clamp(5px, 1.5vh, 10px);
-    --w: clamp(260px, 38vw, 340px);
-    --logo: min(440px, 44vw, 120vh);
-    flex-direction: row;
-    justify-content: space-between;
-    align-items: center;
-    gap: 20px;
-    padding-left: calc(env(safe-area-inset-left, 0px) + 4vw);
-    padding-right: calc(env(safe-area-inset-right, 0px) + 5vw);
+    justify-content: center;
+    padding:
+      calc(env(safe-area-inset-top, 0px) + 10px)
+      20px
+      calc(env(safe-area-inset-bottom, 0px) + 10px);
   }
-  .gtl::before { background: linear-gradient(270deg, rgba(48, 24, 6, 0.66) 0, rgba(60, 32, 8, 0.4) 34%, transparent 58%); }
-  .gtl-logo { margin: 0; }
-  .gt-root .gtl-item.primary { height: var(--h); }
-  .gtl-name, .primary .gtl-name { font-size: 16px; }
-  .gtl-sub { font-size: 10.5px; }
-  .gtl-ico { width: calc(var(--h) - 14px); height: calc(var(--h) - 14px); }
-  /* The menu has the right edge. */
-  .gtl-foot { right: auto; left: calc(env(safe-area-inset-left, 0px) + 14px); }
+
+  .gtl-col {
+    width: min(380px, 52vw);
+  }
+
+  .gtl-sign {
+    min-height: 82px;
+    padding: 8px 14px;
+  }
+
+  .gtl-board {
+    width: 96%;
+    padding: 18px 14px 16px;
+  }
+
+  .gtl-menu {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+  }
+
+  .gt-root .gtl-item,
+  .gt-root .gtl-item.primary {
+    height: 44px;
+    padding: 0 8px;
+  }
+
+  .gtl-name,
+  .gtl-item.primary .gtl-name {
+    font-size: 16px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .gtl, .gtl *, .gtl *::before { animation: none !important; transition: none !important; }
+  .gtl,
+  .gtl * {
+    animation: none !important;
+    transition: none !important;
+  }
 }

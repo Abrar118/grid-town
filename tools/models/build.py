@@ -14,13 +14,16 @@ from parts import build_part, sails
 
 TEXTURED = ("lit", "leaf")
 SAIL_OFFSET = (6.0, 2.0, 0.0)  # baked away from the building so it does not shade itself
+# models that need other map sizes than the default
+OPTIONS = {"megacity1": dict(color_size=2048, light_size=768, normal_size=1024, shadow=False, quality=76)}
 
 
-def finish(K, out, name, color_size=768, light_size=384, normal_size=384, shadow=True, sail_faces=(), ground=True):
+def finish(K, out, name, color_size=768, light_size=384, normal_size=384, shadow=True, sail_faces=(), ground=True, quality=88):
     """Unwraps the textured faces of a kit mesh, bakes their maps and writes <name>.glb."""
     K._normals = B.vertex_normals(K.verts, K.faces, [a[2] for a in K.attr])
     textured = [i for i, a in enumerate(K.attr) if a[1] in TEXTURED]
-    others = [i for i, a in enumerate(K.attr) if a[1] not in TEXTURED and a[1] != "glass"]
+    # panes (tiny windows, light lines) sit flat on a wall: baking them would leave dark rims
+    others = [i for i, a in enumerate(K.attr) if a[1] not in TEXTURED and a[1] != "glass" and a[0][0] != "pane"]
     B.reset()
     mats, order = [], {}
 
@@ -59,7 +62,7 @@ def finish(K, out, name, color_size=768, light_size=384, normal_size=384, shadow
         total += len(K.faces[fi])
     assert total == n_loops, (total, n_loops)
 
-    B.baked_maps(ob, out, name, color_size, light_size, normal_size, ground=ground)
+    B.baked_maps(ob, out, name, color_size, light_size, normal_size, ground=ground, quality=quality)
 
     sail_set = set(sail_faces)
     meshes = {}
@@ -98,7 +101,7 @@ def build_building(name, parts, out):
         K.push(B_translation(SAIL_OFFSET))
         sails(K, sail)
         K.pop()
-    return finish(K, out, name, sail_faces=range(first, len(K.faces)))
+    return finish(K, out, name, sail_faces=range(first, len(K.faces)), **OPTIONS.get(name, {}))
 
 
 def B_translation(v):

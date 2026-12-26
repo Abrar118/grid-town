@@ -2,16 +2,19 @@ import * as THREE from 'three';
 import type { NativeScene } from './native';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { BuildingKind, Cell, GameEvent, GameState, Hex, Level, SeasonId } from '../core/types';
-import { currentAge, shipRoutes } from '../core/game';
+import { FREE_MAP_RADIUS, shipRoutes } from '../core/game';
+import { isFuture, isPowered, powerNets } from '../core/power';
+import { bridgeLook } from '../core/transit';
 import { SeasonalMotes, Starfield } from './ambient';
-import { SeaLinks, type BridgeStyle } from './bridges';
+import { SeaLinks } from './bridges';
+import { Transit, lineHeading } from './transit';
 import type { CampaignScene, RendererApi, RendererCallbacks, RendererV2, RendererV3 } from './api';
 import { BattleScene } from './battle';
 import { Flags } from './flags';
 import { Fleet } from './fleet';
 import type { BattleView } from './people-types';
 import { CellFx, Coins, Pulses } from './cellfx';
-import { createBuilding, type BuildCtx, type BuildingModel } from './buildings';
+import { BUILD_SCALE, createBuilding, type BuildCtx, type BuildingModel } from './buildings';
 import { SNAPSHOT_TOD, START_TOD, computeLook, makeLook, todAt } from './daynight';
 import { FxLabels, LightColumns, ParticlePool, Rain } from './effects';
 import { Fireflies } from './fireflies';
@@ -36,7 +39,6 @@ const HEMI_SHARE = 0.55;
 import { buildLandField, createClouds, createSea, type Clouds, type Sea } from './water';
 import './fx.css';
 
-const BUILD_SCALE = 1.25;
 /** Height of the sea surface (matches the sea mesh in water.ts). */
 const SEA_PLANE_Y = -0.25;
 /** Distance from the map centre to the farthest cell centre of a radius-5 island. */
@@ -66,6 +68,8 @@ interface Entry {
   inner: THREE.Group;
   pickMesh: THREE.Mesh;
   model: BuildingModel;
+  /** Size the model is drawn at. */
+  scale: number;
   shown: Shown;
   want: Shown;
   wantSince: number;
@@ -111,7 +115,7 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
   private readonly hemi: THREE.HemisphereLight;
   private readonly islandRoot = new THREE.Group();
   private readonly buildingsRoot = new THREE.Group();
-  private readonly fogObj = new THREE.Fog(0xcfeaf2, 45, 125);
+  private readonly fogObj = new THREE.Fog(0xc3d4dc, 45, 125);
   private clouds: Clouds;
   private sea: Sea | null = null;
   private readonly postFx: PostFx;
@@ -158,6 +162,9 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
   private readonly walkers: Walkers;
   private readonly footpaths = new Footpaths();
   private readonly links = new SeaLinks(this.mats);
+  private readonly transit = new Transit(this.mats);
+  /** Ways and fenced-off or built-over hexes whose flowers the sync hid, to show them again. */
+  private bare = new Set<string>();
   private readonly marvelFx = new MarvelFx(this.mats, (k) => {
     const c = this.terrain?.byKey.get(k);
     return c && { x: c.x, y: c.topY + c.lift + c.sink, z: c.z };
@@ -186,6 +193,8 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
   /** 1 for classic (radius 5) maps; larger maps zoom out, widen the shadow box, fog and pan range by this factor. */
   private viewScale = 1;
   private wideView = false;
+  /** Distance from the map centre to its farthest hex. */
+  private reach = 0;
   private seasonIdx = 0;
   private readonly fireflies: Fireflies;
   private walkSig = '';
@@ -290,13 +299,13 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     container.appendChild(el);
 
     this.scene.fog = this.fogObj;
-    this.scene.background = new THREE.Color(0xcfeaf2);
+    this.scene.background = new THREE.Color(0xc3d4dc);
     this.scene.environment = skyEnvironment(this.renderer);
     this.scene.userData.skyLight = skyLight();
 
     // lights
-    this.hemi = new THREE.HemisphereLight(0xcde8ff, 0xb5d89a, 1.5);
-    this.sun = new THREE.DirectionalLight(0xfff0d8, 2.7);
+    this.hemi = new THREE.HemisphereLight(0xc4d8eb, 0x8a9972, 1.22);
+    this.sun = new THREE.DirectionalLight(0xffecd0, 2.85);
     this.sun.position.set(9, 16, 7);
     this.sun.castShadow = cfg.shadowMapSize > 0;
     const initShadow = Math.min(Math.max(1024, cfg.shadowMapSize), this.renderer.capabilities.maxTextureSize);
@@ -311,7 +320,7 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     this.sun.shadow.bias = -0.0004;
     this.sun.shadow.normalBias = 0.04;
     this.sun.shadow.radius = 3;
-    this.sun.shadow.intensity = 0.88;
+    this.sun.shadow.intensity = 0.84;
     this.scene.add(this.hemi, this.sun, this.sun.target);
 
     // camera + controls
@@ -334,7 +343,7 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     // scene graph
     this.islandRoot.add(this.buildingsRoot, this.hlGroup, this.ghostRoot);
     this.ghostRoot.visible = false;
-    this.islandRoot.add(this.links.group, this.cellFx.group, this.pulses.group, this.coins.mesh, this.footpaths.group, this.walkers.group, this.fireflies.mesh, this.marvelFx.group, this.fleet.group, this.flags.group, this.battle.group);
+    this.islandRoot.add(this.transit.group, this.links.group, this.cellFx.group, this.pulses.group, this.coins.mesh, this.footpaths.group, this.walkers.group, this.fireflies.mesh, this.marvelFx.group, this.fleet.group, this.flags.group, this.battle.group);
     this.battle.onHit = (_x, _y, _z, kind) => this.callbacks.onBattleHit?.(kind);
     this.scene.add(this.islandRoot);
     this.rain.lines.position.set(0, 0, 0);
@@ -404,6 +413,7 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     this.cellFx.syncFire(state.cells, fresh);
     this.marvelFx.sync(state, stormAt);
     for (const k in state.cells) if (state.cells[k].marvel) t.decor.setHidden(k, true);
+    this.syncGround(state);
     t.decor.commit();
     let changed = false;
     for (const k in state.cells) {
@@ -427,12 +437,13 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     }
     if (changed) this.rebuildPick();
     this.applyPending();
+    this.syncBuildings(state);
     let wsig = '';
     for (const k in state.cells) {
       const c = state.cells[k];
-      wsig += c.locked || this.isoPrev.has(c.islandId ?? 0) ? `${k}L;` : c.building ? `${k}${c.building.kind[0]}${c.building.level};` : '';
+      wsig += c.locked || this.isoPrev.has(c.islandId ?? 0) ? `${k}L;` : c.building ? `${k}${c.building.kind[0]}${c.building.level};` : c.annex ? `${k}A;` : '';
     }
-    for (const b of state.bridges ?? []) wsig += `b${b.from.q},${b.from.r};`;
+    for (const b of state.bridges ?? []) wsig += `b${b.from.q},${b.from.r}>${b.to.q},${b.to.r}${bridgeLook(state, b)};`;
     for (const p of this.campaign?.people ?? []) wsig += `p${p.id}${p.look.hat}${p.look.tool}${p.home.q},${p.home.r}>${p.work?.q},${p.work?.r};`;
     if (wsig !== this.walkSig) {
       this.walkSig = wsig;
@@ -525,6 +536,7 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     }
     setSurfaceDetail(nextCfg.surfaceDetail);
     this.walkers.setGraphics(next.meshDetail, nextCfg.walkerShadows);
+    this.transit.setGraphics(next);
     this.terrain?.decor.setShadows(nextCfg.decorShadows);
 
     // Ambient effects & sea shader
@@ -594,7 +606,7 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
         const bucket = mesh.userData.bucket as string | undefined;
         if (bucket) mesh.material = bucket === 'glow' || bucket === 'win' ? this.mats.ghostGlow : this.ghostMaterial(mesh.material as THREE.MeshStandardMaterial);
       });
-      m.group.scale.setScalar(BUILD_SCALE);
+      m.group.scale.setScalar(kind === 'megacity' ? 1 : BUILD_SCALE);
       this.ghostCache.set(kind, m);
     }
     this.ghostRoot.clear();
@@ -707,6 +719,24 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
           break;
         case 'islandConnected':
           this.connectFx(ev.islandId);
+          break;
+        case 'wayBuilt':
+          this.linkFx(ev.at, 0xfff2c4);
+          break;
+        case 'linkRemoved':
+          this.linkFx(ev.at, 0xd9d2c4);
+          break;
+        case 'maglevBuilt':
+          this.maglevFx(ev.line.path);
+          break;
+        case 'leakWarning': {
+          const p = this.worldTop(ev.at, 1.6);
+          this.labels.add(p, `Leak in ${ev.turns}!`, 'fx-minus', born, 0, 2000, 40);
+          for (let i = 0; i < 3; i++) this.pulses.ring({ x: p.x, y: p.y - 1.5, z: p.z, color: 0xf5c12e, t0: born + i * 0.35, dur: 0.9, s0: 0.5, s1: 1.7, opacity: 0.9 });
+          break;
+        }
+        case 'leak':
+          this.leakFx(ev.at, ev.cells);
           break;
         case 'islandRaised':
           this.raiseFx(ev.cells, ev.at);
@@ -847,6 +877,7 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     this.walkers.dispose();
     this.footpaths.dispose();
     this.links.dispose();
+    this.transit.dispose();
     this.fleet.dispose();
     this.flags.dispose();
     this.battle.dispose();
@@ -887,6 +918,8 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     this.scene.add(this.sea.mesh);
     this.sea.setColors(this.look.seaDeep, this.look.seaShallow, this.look.foam);
     this.sea.setSun(this.look.lightPos, this.look.lightColor, this.look.fog, this.camera.position);
+    this.motes.setLand(field);
+    this.applyViewRange();
   }
 
   private rebuildTerrain(state: GameState, sig: string): void {
@@ -915,6 +948,8 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     this.installSea(this.terrain.land);
     this.fitView(this.terrain.list);
     this.links.reset();
+    this.transit.reset();
+    this.bare.clear();
     this.introT0 = this.time;
     this.rebuildPick();
   }
@@ -924,8 +959,12 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     let far = 0;
     for (const c of list) far = Math.max(far, Math.hypot(c.x, c.z));
     this.seaLife.setReach(far);
+    this.reach = far;
     const scale = Math.max(1, far / CLASSIC_REACH);
-    if (scale === this.viewScale) return;
+    if (scale === this.viewScale) {
+      this.applyViewRange();
+      return;
+    }
     this.viewScale = scale;
     this.applyViewRange();
     const sc = this.sun.shadow.camera;
@@ -946,6 +985,7 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     const c = this.terrain?.byKey.get(key);
     const m = createBuilding(s.kind, s.level, { ...this.buildCtx, winDelay: hash(this.seed, c?.q ?? 0, c?.r ?? 0, 5) });
     for (const mesh of m.meshes) mesh.userData.key = key;
+    if (c && this.lastState && isFuture(s.kind)) m.setPowered(isPowered(this.lastState, c));
     return m;
   }
 
@@ -955,16 +995,20 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     const model = this.makeModel(key, want);
     const root = new THREE.Group();
     const inner = new THREE.Group();
-    inner.rotation.y = (hash(this.seed, cell.q, cell.r, 77) - 0.5) * 0.7;
-    inner.scale.setScalar(BUILD_SCALE);
+    // the Megacity is built to fill its island exactly, its docks facing the six neighbours
+    const mega = want.kind === 'megacity';
+    const scale = mega ? 1 : BUILD_SCALE;
+    inner.rotation.y = mega ? 0 : (hash(this.seed, cell.q, cell.r, 77) - 0.5) * 0.7;
+    inner.scale.setScalar(scale);
     inner.add(model.group);
     const pickMesh = new THREE.Mesh(this.pickProxyGeo, this.pickProxyMat);
     pickMesh.userData.key = key;
+    if (mega) pickMesh.scale.set(3.6, 4, 3.6);
     root.add(inner, pickMesh);
     root.position.set(cell.x, cell.topY + cell.lift, cell.z);
     this.buildingsRoot.add(root);
     this.terrain!.decor.setHidden(key, true);
-    this.entries.set(key, { key, cell, root, inner, pickMesh, model, shown: want, want, wantSince: this.time, grows: [], anim: null });
+    this.entries.set(key, { key, cell, root, inner, pickMesh, model, scale, shown: want, want, wantSince: this.time, grows: [], anim: null });
   }
 
   private removeEntry(e: Entry): void {
@@ -1068,6 +1112,11 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
       for (const h of [b.from, b.to]) if ((state.cells[keyOf(h.q, h.r)]?.islandId ?? 0) === id) entry = h;
     }
     if (!entry) {
+      for (const m of state.maglevs ?? []) {
+        for (const h of [m.from, m.to]) if ((state.cells[keyOf(h.q, h.r)]?.islandId ?? 0) === id) entry = h;
+      }
+    }
+    if (!entry) {
       for (const k in state.cells) {
         const c = state.cells[k];
         if ((c.islandId ?? 0) === id && c.building?.kind === 'harbor') entry = c;
@@ -1078,14 +1127,62 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     return Math.min(1.1, d * 0.07);
   }
 
-  /** Bridges and ship routes follow state.bridges / shipRoutes(state). */
+  /** Bridges, ship routes, roads, rails and maglevs follow the state. */
   private syncLinks(state: GameState, instant: boolean): void {
     const t = this.terrain;
     if (!t) return;
-    const age = ['stone', 'bronze', 'iron', 'medieval', 'industrial', 'modern'].indexOf(currentAge(state).id);
-    const style: BridgeStyle = age >= 5 ? 2 : age === 4 ? 1 : 0;
-    this.links.setBridges(state.bridges ?? [], (k) => t.byKey.get(k)?.topY, style, instant, this.time);
+    this.links.setBridges(state.bridges ?? [], (k) => t.byKey.get(k)?.topY, (br) => bridgeLook(state, br), instant, this.time);
     this.links.setShips(shipRoutes(state), state.cells);
+    this.syncTransit(state);
+  }
+
+  private syncTransit(state: GameState): void {
+    const t = this.terrain!;
+    const roads: Cell[] = [];
+    const rails: Cell[] = [];
+    const tainted: Cell[] = [];
+    for (const k in state.cells) {
+      const c = state.cells[k];
+      if (c.way === 'road') roads.push(c);
+      else if (c.way === 'rail') rails.push(c);
+      if (c.tainted !== undefined && c.tainted > state.turn) tainted.push(c);
+    }
+    const maglevs = state.maglevs ?? [];
+    const nets = maglevs.length ? powerNets(state) : [];
+    this.transit.sync({
+      roads,
+      rails,
+      tainted,
+      // nothing drives onto a bridge that is still going up
+      bridges: (state.bridges ?? []).filter((br) => !this.links.isBuilding(br)).map((br) => ({ from: br.from, to: br.to, type: bridgeLook(state, br) })),
+      maglevs: maglevs.map((m) => {
+        const island = state.cells[keyOf(m.from.q, m.from.r)]?.islandId ?? 0;
+        return { id: m.id, from: m.from, to: m.to, path: m.path, powered: !nets.some((n) => n.short && n.islands.includes(island)) };
+      }),
+      building: (k) => state.cells[k]?.building?.kind,
+      cell: (k) => t.byKey.get(k),
+    });
+  }
+
+  /** No flowers on roads, rails, fenced-off ground or under the parts of a Megacity. */
+  private syncGround(state: GameState): void {
+    const decor = this.terrain!.decor;
+    const bare = new Set<string>();
+    for (const k in state.cells) {
+      const c = state.cells[k];
+      if (c.way || c.annex || (c.tainted !== undefined && c.tainted > state.turn)) bare.add(k);
+    }
+    for (const k of this.bare) if (!bare.has(k) && !state.cells[k]?.building && !state.cells[k]?.marvel) decor.setHidden(k, false);
+    for (const k of bare) decor.setHidden(k, true);
+    this.bare = bare;
+  }
+
+  /** Windows of the new kinds go dark on a power net that is short, and a Maglev Hub turns to face its line. */
+  private syncBuildings(state: GameState): void {
+    for (const e of this.entries.values()) {
+      e.model.setPowered(!isFuture(e.want.kind) || isPowered(state, e.cell));
+      if (e.want.kind === 'maglevhub') e.inner.rotation.y = -lineHeading(state.maglevs ?? [], e.key);
+    }
   }
 
   private updateCells(dt: number, time: number): void {
@@ -1187,7 +1284,7 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
       const e = s.e;
       e.root.position.y = e.cell.topY + e.cell.lift - 0.9 * u * u;
       e.inner.rotation.z = Math.sin(u * 14) * 0.06 * (1 - u);
-      e.inner.scale.setScalar(BUILD_SCALE * (1 - 0.2 * u));
+      e.inner.scale.setScalar(e.scale * (1 - 0.2 * u));
       const o = 1 - smoothstep(0.25, 1, u);
       for (const m of s.mats) m.opacity = o;
     }
@@ -1512,9 +1609,10 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
   /** Splash rings and spray where a new bridge crosses the water, section by section. */
   private bridgeFx(sea: Hex[]): void {
     const spray = new THREE.Color(0xe6f6ff);
+    const step = Math.min(0.3, 2.6 / Math.max(1, sea.length));
     sea.forEach((h, i) => {
       const { x, z } = hexToWorld(h.q, h.r);
-      const at = this.time + 0.15 + i * 0.3;
+      const at = this.time + 0.15 + i * step;
       this.pulses.ring({ x, y: -0.15, z, color: 0xdff3ff, t0: at, dur: 1.0, s0: 0.4, s1: 1.4, opacity: 0.7 });
       this.timers.push({
         at,
@@ -1527,6 +1625,50 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
         },
       });
     });
+  }
+
+  /** A ring and a puff where a piece of road, rail or bridge appears or goes. */
+  private linkFx(at: Hex, color: number): void {
+    const c = this.terrain?.byKey.get(keyOf(at.q, at.r));
+    const { x, z } = hexToWorld(at.q, at.r);
+    const y = c ? c.topY : SEA_PLANE_Y + 0.1;
+    this.pulses.ring({ x, y: y + 0.06, z, color, t0: this.time, dur: 0.7, s0: 0.3, s1: 1.1, opacity: 0.8 });
+    if (c) this.puffDust(c);
+  }
+
+  /** Teal sparks running along a new maglev line from one end to the other. */
+  private maglevFx(path: Hex[]): void {
+    const teal = new THREE.Color(0x5fe0d2);
+    const step = Math.min(0.12, 1.8 / path.length);
+    path.forEach((h, i) => {
+      const { x, z } = hexToWorld(h.q, h.r);
+      const y = Math.max(SEA_PLANE_Y, this.terrain?.byKey.get(keyOf(h.q, h.r))?.topY ?? SEA_PLANE_Y) + 1.7;
+      this.timers.push({
+        at: this.time + i * step,
+        fn: () => {
+          for (let k = 0; k < 5; k++) {
+            const a = Math.random() * Math.PI * 2;
+            this.sparks.emit({ x, y, z, vx: Math.cos(a) * 0.5, vy: 0.3 + Math.random() * 0.6, vz: Math.sin(a) * 0.5, life: 0.8, s0: 0.14, s1: 0.02, color: teal, alpha: 0.95, gravity: 0.8, drag: 0.8 });
+          }
+        },
+      });
+    });
+  }
+
+  /** A sickly green burst from the reactor, and yellow rings on the ground that gets fenced off. */
+  private leakFx(at: Hex, cells: Hex[]): void {
+    const glow = new THREE.Color(0xc4f25a);
+    const from = this.worldTop(at, 0.8);
+    for (let k = 0; k < 40; k++) {
+      const a = Math.random() * Math.PI * 2;
+      const sp = 0.3 + Math.random() * 1.1;
+      this.dust.emit({ x: from.x, y: from.y, z: from.z, vx: Math.cos(a) * sp, vy: 0.4 + Math.random() * 1.2, vz: Math.sin(a) * sp, life: 1.4 + Math.random(), s0: 0.25, s1: 0.9, color: glow, alpha: 0.55, drag: 1.2 });
+    }
+    cells.forEach((h, i) => {
+      const c = this.terrain?.byKey.get(keyOf(h.q, h.r));
+      if (c) this.pulses.ring({ x: c.x, y: c.topY + 0.06, z: c.z, color: 0xf5c12e, t0: this.time + 0.2 + i * 0.05, dur: 1.2, s0: 0.3, s1: 1.1, opacity: 0.9 });
+    });
+    this.labels.add(this.worldTop(at, 1.8), 'Leak!', 'fx-minus', this.time, 0, 2200, 30);
   }
 
   /** Sparkles rippling outward across an island that just joined the home island (the tiles clear via setState). */
@@ -1705,7 +1847,7 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
       cells.push({
         q: sc.q,
         r: sc.r,
-        walkable: !!ci && !sc.locked && !this.isoPrev.has(sc.islandId ?? 0) && !reveal && (sc.terrain === 'grass' || sc.terrain === 'sand'),
+        walkable: !!ci && !sc.locked && !sc.annex && !this.isoPrev.has(sc.islandId ?? 0) && !reveal && (sc.terrain === 'grass' || sc.terrain === 'sand'),
         kind: b?.kind,
         level: b?.level,
       });
@@ -1715,7 +1857,10 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     for (const b of state.bridges ?? []) {
       const ends = [b.from, b.to].map((h) => cells.find((c) => c.q === h.q && c.r === h.r));
       if (!ends[0]?.walkable || !ends[1]?.walkable) continue;
-      for (const h of b.sea) if (this.links.deckAt(keyOf(h.q, h.r))) cells.push({ q: h.q, r: h.r, walkable: true });
+      const chain = [b.from, ...b.sea, b.to].map((h) => keyOf(h.q, h.r));
+      b.sea.forEach((h, i) => {
+        if (this.links.deckAt(chain[i + 1])) cells.push({ q: h.q, r: h.r, walkable: true, only: [chain[i], chain[i + 2]] });
+      });
     }
     if (this.links.animating) revealing = true;
     const cellAt = (key: string): { x: number; y: number; z: number; building: boolean } | undefined => {
@@ -1741,7 +1886,9 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
 
   private readonly clampPan = (): void => {
     const t = this.controls.target;
-    const MAX = this.campaign ? CLASSIC_REACH * this.viewScale : 6.5 * this.viewScale * (this.wideView ? 1.8 : 1);
+    let MAX = this.campaign ? CLASSIC_REACH * this.viewScale : Math.max(6.5 * this.viewScale * (this.wideView ? 1.8 : 1), this.reach - 6);
+    // aiming a new island in Free build: the camera can go wherever one may rise
+    if (this.wideView && this.lastState?.mode === 'free') MAX = Math.max(MAX, FREE_MAP_RADIUS * SQRT3);
     const r = Math.hypot(t.x, t.z);
     let dx = 0;
     let dz = 0;
@@ -1837,9 +1984,21 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
   private applyViewRange(): void {
     // A narrow screen has to stand further back to see the same width.
     const k = this.viewScale * (this.wideView ? 1.8 : 1) * Math.max(1, (0.8 * this.height) / this.width);
-    this.controls.maxDistance = 36 * k;
+    const max = 36 * k;
+    this.controls.maxDistance = max;
     this.fogObj.near = 45 * k;
     this.fogObj.far = 125 * k;
+    // far-out islands: push the far plane, the stars and the edge of the sea beyond what the zoom can reach
+    const far = Math.max(400, max + this.reach + 150);
+    const near = k > 2.5 ? 1 : 0.5;
+    if (far !== this.camera.far || near !== this.camera.near) {
+      this.camera.far = far;
+      this.camera.near = near;
+      this.camera.updateProjectionMatrix();
+    }
+    this.stars.points.scale.setScalar(Math.max(1, (max * 1.7) / 155));
+    const wide = Math.max(1, (max + this.reach) / 230);
+    this.sea?.mesh.scale.set(wide, 1, wide);
   }
 
   /** Candidate island footprint over the sea, green when valid, red when not. Null clears. */
@@ -1851,6 +2010,12 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     });
   }
 
+  /** The land hex under a point of the page, or null over the sea. */
+  hexAt(clientX: number, clientY: number): Hex | null {
+    const c = this.pick(clientX, clientY);
+    return c && { q: c.q, r: c.r };
+  }
+
   private pick(clientX: number, clientY: number): CellInfo | null {
     const t = this.terrain;
     if (!t) return null;
@@ -1860,7 +2025,11 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     const hits = this.raycaster.intersectObjects(this.pickList, false);
     for (const h of hits) {
       if (h.object === t.tops) {
-        if (h.instanceId !== undefined) return t.list[h.instanceId] ?? null;
+        if (h.instanceId === undefined) continue;
+        const c = t.list[h.instanceId];
+        // part of a Megacity: the pointer means the city
+        const annex = c && this.lastState?.cells[c.key]?.annex;
+        return (annex ? t.byKey.get(annex) : c) ?? null;
       } else {
         const k = h.object.userData.key as string | undefined;
         const c = k ? t.byKey.get(k) : undefined;
@@ -1890,6 +2059,8 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
       this.lifting.add(c);
     }
     this.hoverRing.visible = !!c;
+    const big = !!c && this.lastState?.cells[c.key]?.building?.kind === 'megacity';
+    this.hoverRing.scale.set(big ? 2.9 : 1, 1, big ? 2.9 : 1);
   }
 
   private readonly onDown = (e: PointerEvent): void => {
@@ -2079,7 +2250,10 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     const night = this.look.night;
     this.walkers.update(dt, time, night);
     this.footpaths.update(dt);
-    this.links.update(dt, time);
+    if (this.links.update(dt, time) && this.lastState && this.terrain) this.syncTransit(this.lastState);
+    // windows of bridges, trains and stops (buildings light their own, each a little differently)
+    this.mats.win.emissiveIntensity = smoothstep(0.2, 0.5, night) * 1.2;
+    this.transit.update(dt, time, night);
     this.fleet.update(dt, time);
     this.flags.update(time);
     this.battle.update(dt, time);
@@ -2191,7 +2365,7 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
         }
       }
       e.inner.position.y = yo;
-      e.inner.scale.set(sx * BUILD_SCALE, sy * BUILD_SCALE, sx * BUILD_SCALE);
+      e.inner.scale.set(sx * e.scale, sy * e.scale, sx * e.scale);
       e.model.tick?.(time);
     }
     if (pickDirty) this.rebuildPick();
@@ -2262,15 +2436,16 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     // A thin earth slab, not a tall pedestal, so the building gets most of the card picture.
     const skirtGeo = new THREE.CylinderGeometry(0.92, 0.88, 0.4, 6);
     skirtGeo.translate(0, 0.04, 0);
-    const topMat = groundMaterial({ color: 0x86c955 }, false, 0, LAYER.grass);
-    const skirtMat = groundMaterial({ color: 0x8a6b4a }, false, 0, LAYER.soil);
+    const topMat = groundMaterial({ color: 0x789549 }, false, 0, LAYER.grass);
+    const skirtMat = groundMaterial({ color: 0x775e42 }, false, 0, LAYER.soil);
     const top = new THREE.Mesh(topGeo, topMat);
     top.receiveShadow = true;
     const skirt = new THREE.Mesh(skirtGeo, skirtMat);
     scene.add(top, skirt);
 
     const model = createBuilding(kind, level, this.buildCtx);
-    model.group.scale.setScalar(BUILD_SCALE * 1.3);
+    // a whole island of a building has to shrink to fit on its card
+    model.group.scale.setScalar(kind === 'megacity' ? 0.36 : BUILD_SCALE * 1.3);
     model.group.position.y = 0.34;
     model.group.rotation.y = 0.35;
     const savedNight = U.night.value;
@@ -2281,8 +2456,18 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     // Same 3/4 view as before, but close in on the tile so the building fills the card picture.
     // (A fixed frame: models carry invisible smoke/lantern sprites that would throw off auto-framing.)
     const cam = new THREE.PerspectiveCamera(28, 1, 0.1, 50);
-    cam.position.set(3.7, 3.7, 4.6).normalize().multiplyScalar(THUMB_DIST).add(THUMB_LOOK);
-    cam.lookAt(THUMB_LOOK);
+    // the towers of the Nuclear Age are stepped back from until the whole building fits the card
+    let tall = 0;
+    if (isFuture(kind)) {
+      for (const m of model.meshes) {
+        m.geometry.computeBoundingBox();
+        tall = Math.max(tall, m.geometry.boundingBox!.max.y * model.group.scale.y);
+      }
+    }
+    const over = Math.max(0, tall - 1.2);
+    const look = THUMB_LOOK.clone().setY(THUMB_LOOK.y + over * 0.52);
+    cam.position.set(3.7, 3.7, 4.6).normalize().multiplyScalar(THUMB_DIST * (1 + over * 0.42)).add(look);
+    cam.lookAt(look);
 
     const savedClouds = U.clouds.value;
     U.clouds.value = 0;

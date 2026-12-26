@@ -1,72 +1,229 @@
-/* Arcade world map: pins, header and chapter strip over the 3D islets. No backdrop, so the map stays draggable. */
+/* Arcade world map: oiled walnut header & chapter medallion bar over the 3D islets. */
 .gt-world {
-  position: absolute; inset: 0; z-index: 4; overflow: hidden; pointer-events: none;
-  opacity: 0; visibility: hidden; transition: opacity 0.35s ease, visibility 0s linear 0.35s;
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  overflow: hidden;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.3s ease, visibility 0s linear 0.3s;
 }
-.gt-world.show { opacity: 1; visibility: visible; transition: opacity 0.35s ease; }
+.gt-world.show { opacity: 1; visibility: visible; transition: opacity 0.3s ease; }
 .gt-world:not(.show) * { pointer-events: none !important; }
 .gt-world button { pointer-events: auto; touch-action: manipulation; }
 .gt-wm-live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
-/* ---------- Header ---------- */
+/* ---------- Top walnut header strip ---------- */
 .gt-world .gt-wm-head {
-  position: absolute; z-index: 1; left: 14px; right: 14px; top: calc(14px + env(safe-area-inset-top, 0px));
-  display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); grid-template-areas: 'menu title side';
-  align-items: start; gap: 12px 28px;
+  position: absolute;
+  z-index: 2;
+  left: 0;
+  right: 0;
+  top: 0;
+  min-height: 54px;
+  padding: calc(4px + env(safe-area-inset-top, 0px)) calc(12px + env(safe-area-inset-right, 0px)) 5px calc(12px + env(safe-area-inset-left, 0px));
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  grid-template-areas: 'menu title side';
+  align-items: center;
+  gap: 8px 20px;
 }
-.gt-world .gt-wm-menu { grid-area: menu; justify-self: start; height: 40px; }
-.gt-world .gt-wm-title { grid-area: title; justify-self: center; padding: 2px 16px 4px; text-align: center; }
-.gt-wm-title .gt-label { color: var(--gold); }
-.gt-wm-title h2 { margin: 0; font-size: 27px; line-height: 1.15; }
-.gt-wm-count { font-family: 'Nunito', sans-serif; font-size: 13px; color: var(--sel); }
-.gt-world .gt-wm-side { grid-area: side; justify-self: end; max-width: 250px; padding: 8px 12px; text-align: center; }
-.gt-wm-total { font-size: 14px; white-space: nowrap; }
-.gt-wm-relics { display: flex; flex-wrap: wrap; justify-content: center; gap: 5px; margin-top: 6px; }
+.gt-world .gt-wm-menu {
+  grid-area: menu;
+  justify-self: start;
+  height: 38px;
+  padding: 0 14px;
+  gap: 7px;
+  font-size: 14px;
+}
+.gt-wm-menu img { width: 18px; height: 18px; object-fit: contain; }
+.gt-world .gt-wm-title {
+  grid-area: title;
+  justify-self: center;
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  text-align: center;
+}
+.gt-wm-ch {
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+.gt-wm-ch::after { content: ' \2022'; color: var(--brass); margin-left: 5px; }
+.gt-wm-title h2 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 23px;
+  font-weight: 800;
+  line-height: 1.1;
+  color: var(--brass-hi);
+  text-shadow: 0 2px 2px #000;
+}
+.gt-wm-count {
+  font-family: var(--font-ui);
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--ink-light);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.gt-world .gt-wm-side {
+  grid-area: side;
+  justify-self: end;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: right;
+}
+.gt-wm-total {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink-light);
+  white-space: nowrap;
+}
+.gt-wm-total img { width: 18px; height: 18px; object-fit: contain; }
+.gt-wm-total span { color: var(--ink-muted); }
+.gt-wm-relics { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
 .gt-wm-relic {
-  display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%;
-  background: radial-gradient(circle at 35% 28%, #fffaec, #e2cc98);
-  box-shadow: 0 0 0 1.5px var(--frame), 0 2px 3px rgba(25, 14, 4, 0.35);
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 28%, #5a4228, #2b1e14);
+  border: 1.5px solid var(--brass-dk);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.7);
 }
-.gt-wm-relic.on { box-shadow: 0 0 0 2.5px var(--teal), 0 0 8px var(--teal-hi); }
-.gt-wm-none { max-width: 150px; margin: 4px auto 0; font-size: 12px; line-height: 1.3; color: var(--ink-soft); }
+.gt-wm-relic.on {
+  border-color: var(--brass-hi);
+  background: radial-gradient(circle at 35% 28%, #7a5828, #3d2814);
+  box-shadow: 0 0 0 1px #18100a, 0 0 6px rgba(232, 201, 128, 0.65);
+}
+.gt-wm-none { font-size: 13px; color: var(--ink-muted); white-space: nowrap; }
 
-/* ---------- Chapter strip ---------- */
+/* ---------- Full-width chapter medallion bar ---------- */
 .gt-world .gt-wm-strip {
-  position: absolute; z-index: 1; left: 50%; bottom: calc(14px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%);
-  display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 6px;
-  width: max-content; max-width: calc(100% - 16px); padding: 9px 12px 7px;
+  position: absolute;
+  z-index: 2;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 8px calc(14px + env(safe-area-inset-right, 0px)) calc(8px + env(safe-area-inset-bottom, 0px)) calc(14px + env(safe-area-inset-left, 0px));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
 }
-.gt-world .gt-wm-arrow { width: 32px; height: 40px; padding: 0; font-size: 22px; line-height: 1; }
-.gt-world .gt-wm-arrow[aria-disabled='true'] { opacity: 0.4; cursor: default; }
-.gt-world .gt-wm-story { margin-left: 4px; }
-.gt-world .gt-wm-medal { position: relative; display: flex; flex-direction: column; align-self: flex-start; align-items: center; gap: 3px; width: 72px; transition: transform 0.16s var(--ease); }
-.gt-world .gt-wm-medal:hover { transform: translateY(-3px); }
-.gt-wm-ring {
-  display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%;
-  background: conic-gradient(#d9a62e var(--p, 0%), rgba(90, 60, 20, 0.25) 0);
-  box-shadow: 0 0 0 1.5px var(--frame), 0 2px 4px rgba(25, 14, 4, 0.4);
+.gt-wm-medals {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
 }
-.gt-wm-disc {
-  display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; color: #fff3d0;
-  background: linear-gradient(180deg, #7a5633, #47301a);
-  font-family: 'Alegreya', Georgia, serif; font-weight: 700; font-size: 18px;
+.gt-world .gt-wm-arrow {
+  width: 38px;
+  height: 44px;
+  padding: 0;
+  font-size: 24px;
+  line-height: 1;
 }
-.gt-wm-disc svg { width: 16px; height: 16px; }
-.gt-wm-medal.on .gt-wm-ring { box-shadow: 0 0 0 3px var(--teal), 0 0 10px var(--teal-hi); }
-.gt-wm-medal.on .gt-wm-disc { background: linear-gradient(180deg, var(--teal-hi), var(--teal-lo)); }
-.gt-wm-medal.locked { filter: grayscale(0.7); opacity: 0.6; }
-.gt-wm-medal.ready::after {
-  content: ''; position: absolute; top: -2px; left: calc(50% + 12px); width: 11px; height: 11px; border-radius: 50%;
-  background: radial-gradient(circle at 35% 30%, #fff6c8, #e2a81e); box-shadow: 0 0 0 1.5px var(--frame), 0 0 6px #ffd860;
-}
-.gt-wm-age { max-width: 100%; font-size: 10px; font-weight: 700; line-height: 1.15; text-align: center; color: var(--ink-soft); }
+.gt-world .gt-wm-arrow[aria-disabled='true'] { opacity: 0.45; cursor: default; }
+.gt-world .gt-wm-story { min-height: 42px; padding: 6px 20px; font-size: 16px; margin-left: 6px; }
 
-/* ---------- Pins ----------
-   The button is moved by translate() every frame, so looks and animations live on the elements inside. */
+.gt-world .gt-wm-medal {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  height: auto;
+  width: 92px;
+  padding: 2px 4px;
+  transition: transform 0.14s ease;
+}
+.gt-world .gt-wm-medal:hover { transform: translateY(-2px); }
+.gt-wm-ring {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.72);
+}
+.gt-wm-ring::before {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  background: conic-gradient(var(--brass-hi) var(--p, 0%), rgba(18, 11, 6, 0.55) 0);
+  -webkit-mask: radial-gradient(circle, transparent 62%, #000 64%);
+  mask: radial-gradient(circle, transparent 62%, #000 64%);
+  pointer-events: none;
+}
+.gt-wm-ico { display: grid; place-items: center; }
+.gt-wm-ico img { width: 22px; height: 22px; object-fit: contain; filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.7)); }
+.gt-wm-disc {
+  position: absolute;
+  right: -5px;
+  bottom: -4px;
+  min-width: 19px;
+  height: 19px;
+  padding: 0 3px;
+  display: grid;
+  place-items: center;
+  border-radius: 2px;
+  color: var(--ink-dark);
+  background: linear-gradient(180deg, #ebd08c, #c29548);
+  border: 1px solid #18100a;
+  font-family: var(--font-ui);
+  font-weight: 800;
+  font-size: 12px;
+  line-height: 1;
+}
+.gt-wm-disc svg { width: 12px; height: 12px; color: var(--ink-dark); }
+.gt-wm-medal.on .gt-wm-disc { background: var(--brass-hi); }
+.gt-wm-medal.locked { filter: grayscale(0.65); opacity: 0.72; }
+.gt-wm-medal.ready::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: calc(50% + 14px);
+  width: 11px;
+  height: 11px;
+  border-radius: 2px;
+  transform: rotate(45deg);
+  background: var(--brass-hi);
+  border: 1.5px solid #18100a;
+}
+.gt-wm-age {
+  max-width: 100%;
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.1;
+  text-align: center;
+  color: var(--ink-light);
+  text-shadow: 0 1px 2px #000;
+}
+.gt-wm-medal.on .gt-wm-age { color: var(--brass-hi); }
+
+/* ---------- Pins ---------- */
 .gt-wm-pins { position: absolute; inset: 0; isolation: isolate; }
 .gt-world .gt-pin {
-  --w: 48px; --h: 60px; --lift: 46px;
-  position: absolute; left: 0; top: 0; width: var(--w); height: var(--h);
+  --w: 48px;
+  --h: 60px;
+  --lift: 46px;
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: var(--w);
+  height: var(--h);
   margin: calc(0px - var(--h) - var(--lift)) 0 0 calc(var(--w) / -2);
 }
 .gt-world .gt-pin.boss { --w: 62px; --h: 76px; --lift: 62px; }
@@ -74,115 +231,183 @@
 .gt-world .gt-pin.current { z-index: 99998 !important; }
 .gt-world .gt-pin:hover, .gt-world .gt-pin:focus-visible, .gt-world .gt-pin.say { z-index: 99999 !important; }
 .gt-world .gt-pin:focus-visible { outline: none; }
-.gt-world .gt-pin:focus-visible .gt-pin-face { outline: 3px solid var(--teal-hi); outline-offset: 4px; }
+.gt-world .gt-pin:focus-visible .gt-pin-face { outline: 2px solid var(--fr-focus); outline-offset: 4px; }
 .gt-pin-body { position: absolute; inset: 0; }
 
-.gt-pin-art { position: absolute; left: 4px; right: 4px; bottom: 6px; height: 42px; transform-origin: 50% 100%; transition: transform 0.35s var(--ease), opacity 0.3s; }
+.gt-pin-art { position: absolute; left: 4px; right: 4px; bottom: 6px; height: 42px; transform-origin: 50% 100%; transition: transform 0.25s ease, opacity 0.25s; }
 .gt-pin.boss .gt-pin-art { height: 56px; }
-.gt-pin-art::after { content: ''; position: absolute; left: 50%; bottom: -5px; width: 12px; height: 12px; margin-left: -6px; transform: rotate(45deg); background: var(--gold-lo); }
+.gt-pin-art::after { content: ''; position: absolute; left: 50%; bottom: -5px; width: 12px; height: 12px; margin-left: -6px; transform: rotate(45deg); background: var(--brass-dk); }
 .gt-pin-face {
-  position: absolute; inset: 0; z-index: 1; overflow: hidden; display: flex; flex-direction: column; align-items: center; justify-content: center;
-  border: 3px solid var(--gold); border-radius: 13px 13px 50% 50% / 13px 13px 46% 46%;
-  background: linear-gradient(180deg, #93693c, #54381c);
-  box-shadow: 0 0 0 1.5px var(--frame), inset 0 2px 0 rgba(255, 255, 255, 0.3), inset 0 -4px 6px rgba(0, 0, 0, 0.35), 0 4px 7px rgba(20, 12, 4, 0.45);
-  color: #fff3d0; font-family: 'Alegreya', Georgia, serif; font-size: 19px; line-height: 1; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  border: 2.5px solid var(--brass);
+  border-radius: 3px 3px 50% 50% / 3px 3px 40% 40%;
+  background: linear-gradient(180deg, #5e4126, #2d1e12);
+  box-shadow: 0 0 0 1.5px #120b06, inset 0 1px 0 rgba(232, 201, 128, 0.35), 0 4px 7px rgba(0, 0, 0, 0.65);
+  color: var(--ink-light);
+  font-family: var(--font-display);
+  font-size: 19px;
+  line-height: 1;
+  text-shadow: 0 1px 2px #000;
 }
-.gt-pin-face b { font-weight: 700; }
+.gt-pin-face b { font-weight: 800; }
 .gt-pin-face svg { width: 20px; height: 20px; }
-.gt-pin.boss .gt-pin-face { background: linear-gradient(180deg, #ab3a2c, #561410); font-size: 22px; }
-.gt-pin.boss .gt-pin-face svg { width: 28px; height: 24px; }
-.gt-pin.gold .gt-pin-face { background: linear-gradient(180deg, #ffeca6, #d49c24); color: #4e3204; text-shadow: 0 1px 0 rgba(255, 255, 255, 0.55); }
-.gt-pin.gold .gt-pin-face::after {
-  content: ''; position: absolute; inset: 0; background: linear-gradient(115deg, transparent 38%, rgba(255, 255, 255, 0.75) 50%, transparent 62%);
-  transform: translateX(-110%); animation: gt-pin-shine 3.6s ease-in-out infinite;
+.gt-pin.boss .gt-pin-face { background: linear-gradient(180deg, #8c2e20, #4e170e); border-color: var(--brass-hi); font-size: 22px; }
+.gt-pin.boss .gt-pin-face svg { width: 28px; height: 22px; }
+.gt-pin.gold .gt-pin-face {
+  background: linear-gradient(180deg, #edd086, #c2923c);
+  color: var(--ink-dark);
+  text-shadow: 0 1px 0 rgba(255, 240, 198, 0.5);
 }
 
 .gt-pin-riddle .gt-pin-art::after { content: none; }
-.gt-pin-riddle .gt-pin-face { inset: 5px 4px; border-radius: 8px; transform: rotate(45deg); background: linear-gradient(135deg, #8b5cbb, #1f827c); }
+.gt-pin-riddle .gt-pin-face {
+  inset: 5px 4px;
+  border-radius: 3px;
+  transform: rotate(45deg);
+  background: linear-gradient(135deg, #325e6e, #1a3844);
+  border-color: var(--brass);
+}
 .gt-pin-riddle .gt-pin-face > * { transform: rotate(-45deg); }
 
-.gt-pin-chest .gt-pin-face { border-radius: 50%; inset: 0 -1px; background: radial-gradient(circle at 35% 28%, #fffaec, #dfc58c); }
-.gt-pin-chest .gt-pin-face svg { width: 32px; height: 32px; }
-
-.gt-pin.locked .gt-pin-art { transform: scale(0.82); }
-.gt-pin.locked .gt-pin-face { background: linear-gradient(180deg, #aaa49a, #6b665f); border-color: #d3cdc1; color: #f1ede4; }
-.gt-pin.locked .gt-pin-art::after { background: #8d877d; }
-.gt-pin-chest.locked .gt-pin-face svg { filter: grayscale(1); }
-.gt-pin-chest.done .gt-pin-art { opacity: 0.6; }
-.gt-pin:not(.locked, .gt-pin-chest.done):hover .gt-pin-art { transform: scale(1.12); }
-
-/* Glow behind the next level to play and a chest waiting to be opened. */
-.gt-pin.current .gt-pin-art::before, .gt-pin-chest.open .gt-pin-art::before {
-  content: ''; position: absolute; inset: -16px; border-radius: 50%;
-  background: radial-gradient(closest-side, #8ffff0 62%, rgba(143, 255, 240, 0.55) 76%, transparent); animation: gt-pin-glow 1.3s ease-in-out infinite;
+.gt-pin-chest .gt-pin-face {
+  border-radius: 50%;
+  inset: 0 -1px;
+  background: radial-gradient(circle at 35% 28%, #5c3f24, #281a10);
+  border-color: var(--brass-hi);
 }
-.gt-pin-chest.open .gt-pin-art::before { background: radial-gradient(closest-side, #ffe27a 62%, rgba(255, 226, 122, 0.55) 76%, transparent); }
-.gt-pin.current .gt-pin-body, .gt-pin-chest.open .gt-pin-body { animation: gt-pin-bounce 1.3s ease-in-out infinite; }
+.gt-pin-chest .gt-pin-chest-img { width: 32px; height: 32px; object-fit: contain; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.7)); }
+.gt-pin-chest.locked .gt-pin-chest-img { filter: grayscale(0.82) brightness(0.8); }
 
-.gt-pin-stars { position: absolute; left: 50%; top: -2px; z-index: 1; display: flex; transform: translateX(-50%); font-size: 15px; line-height: 1; }
-.gt-pin-stars span { position: relative; top: 4px; color: #4b4138; -webkit-text-stroke: 1px #e9dcb8; }
+.gt-pin.locked .gt-pin-art { transform: scale(0.84); }
+.gt-pin.locked .gt-pin-face { background: linear-gradient(180deg, #5c5448, #363028); border-color: #8c8270; color: #e2d8c6; }
+.gt-pin.locked .gt-pin-art::after { background: #4a4238; }
+.gt-pin-chest.locked .gt-pin-face svg { filter: grayscale(0.85); }
+.gt-pin-chest.done .gt-pin-art { opacity: 0.65; }
+.gt-pin:not(.locked, .gt-pin-chest.done):hover .gt-pin-art { transform: scale(1.1); }
+
+/* Subtle brass spotlight for the next level and ready chest */
+.gt-pin.current .gt-pin-art::before, .gt-pin-chest.open .gt-pin-art::before {
+  content: '';
+  position: absolute;
+  inset: -14px;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(232, 201, 128, 0.72) 55%, rgba(232, 201, 128, 0.2) 78%, transparent);
+  animation: gt-pin-glow 1.5s ease-in-out infinite;
+}
+.gt-pin.current .gt-pin-body, .gt-pin-chest.open .gt-pin-body { animation: gt-pin-bounce 1.5s ease-in-out infinite; }
+
+.gt-pin-stars { position: absolute; left: 50%; top: -3px; z-index: 1; display: flex; transform: translateX(-50%); font-size: 15px; line-height: 1; }
+.gt-pin-stars span { position: relative; top: 4px; color: #2b1e14; -webkit-text-stroke: 1px #cbb68a; }
 .gt-pin-stars span:nth-child(2) { top: 0; }
-.gt-pin-stars span.on { color: #ffc928; -webkit-text-stroke-color: #7a5210; }
+.gt-pin-stars span.on { color: #f0c248; -webkit-text-stroke-color: #4e3208; }
 .gt-pin.locked .gt-pin-stars, .gt-pin-chest .gt-pin-stars { display: none; }
 
 .gt-pin-name, .gt-pin-tag, .gt-pin-badge {
-  position: absolute; z-index: 2; white-space: nowrap; pointer-events: none; font-weight: 700; border-radius: 999px;
-  box-shadow: 0 2px 4px rgba(20, 12, 4, 0.45);
+  position: absolute;
+  z-index: 2;
+  white-space: nowrap;
+  pointer-events: none;
+  font-weight: 700;
+  border-radius: 2px;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.72);
 }
 .gt-pin-name {
-  left: 50%; bottom: calc(100% + 3px); transform: translateX(-50%); padding: 3px 11px; border-radius: 7px; opacity: 0; transition: opacity 0.15s;
-  font-family: 'Alegreya', Georgia, serif; font-size: 14px; color: #fff8e4;
-  background: linear-gradient(180deg, var(--wood-hi), var(--wood-lo)); border-bottom: 2px solid var(--gold);
+  left: 50%;
+  bottom: calc(100% + 4px);
+  transform: translateX(-50%);
+  padding: 2px 10px;
+  opacity: 0;
+  transition: opacity 0.15s;
+  font-family: var(--font-display);
+  font-size: 14px;
+  color: var(--brass-hi);
+  background: var(--walnut);
+  border: 1.5px solid var(--brass);
 }
 .gt-pin:hover .gt-pin-name, .gt-pin:focus-visible .gt-pin-name, .gt-pin.current .gt-pin-name, .gt-pin.say .gt-pin-name { opacity: 1; }
-.gt-pin-tag { left: 50%; top: calc(100% - 4px); transform: translateX(-50%); padding: 1px 7px; font-size: 11px; color: var(--ink); background: #f4ead2; border: 1px solid var(--frame); }
+.gt-pin-tag {
+  left: 50%;
+  top: calc(100% - 3px);
+  transform: translateX(-50%);
+  padding: 1px 7px;
+  font-size: 13px;
+  color: var(--ink-dark);
+  background: var(--parchment);
+  border: 1.5px solid var(--brass-dk);
+}
 .gt-pin-tag:empty { display: none; }
-.gt-pin.boss .gt-pin-tag { color: #fff1e6; background: #6e211a; border-color: var(--gold); }
-.gt-pin-chest.open .gt-pin-tag { color: #4e3204; background: linear-gradient(180deg, #ffeca6, #e8b339); font-size: 13px; }
-.gt-pin-badge { display: none; left: calc(100% - 12px); top: 10px; padding: 1px 6px; font-size: 10px; color: #fff; background: var(--terra); border: 1px solid #fbf1d6; }
+.gt-pin.boss .gt-pin-tag { color: #fff2e8; background: #6e2116; border-color: var(--brass); }
+.gt-pin-chest.open .gt-pin-tag { color: var(--ink-dark); background: linear-gradient(180deg, #ebd08c, #c29548); border-color: #261608; }
+.gt-pin-badge {
+  display: none;
+  left: calc(100% - 10px);
+  top: 8px;
+  padding: 1px 6px;
+  font-size: 12px;
+  color: #fff2e8;
+  background: var(--rust);
+  border: 1px solid #18100a;
+}
 .gt-pin.saved .gt-pin-badge { display: block; }
 
 .gt-pin.shake .gt-pin-body { animation: gt-pin-shake 0.4s ease; }
-.gt-pin.pop .gt-pin-art { animation: gt-pin-pop 0.55s var(--ease) backwards; }
-.gt-pin.pop .gt-pin-stars span { animation: gt-pin-pop 0.5s var(--ease) backwards; animation-delay: calc(0.25s + var(--i) * 0.22s); }
+.gt-pin.pop .gt-pin-art { animation: gt-pin-pop 0.5s ease backwards; }
+.gt-pin.pop .gt-pin-stars span { animation: gt-pin-pop 0.45s ease backwards; animation-delay: calc(0.2s + var(--i) * 0.2s); }
 
-@keyframes gt-pin-bounce { 0%, 100% { transform: none; } 50% { transform: translateY(-7px); } }
-@keyframes gt-pin-glow { 0%, 100% { transform: scale(0.9); opacity: 0.55; } 50% { transform: scale(1.12); opacity: 0.95; } }
-@keyframes gt-pin-shine { 0%, 60% { transform: translateX(-110%); } 90%, 100% { transform: translateX(110%); } }
+@keyframes gt-pin-bounce { 0%, 100% { transform: none; } 50% { transform: translateY(-6px); } }
+@keyframes gt-pin-glow { 0%, 100% { transform: scale(0.92); opacity: 0.5; } 50% { transform: scale(1.1); opacity: 0.9; } }
 @keyframes gt-pin-shake { 0%, 100% { transform: none; } 20%, 60% { transform: translateX(-5px); } 40%, 80% { transform: translateX(5px); } }
-@keyframes gt-pin-pop { from { transform: scale(0); opacity: 0; } 60% { transform: scale(1.3); opacity: 1; } }
+@keyframes gt-pin-pop { from { transform: scale(0); opacity: 0; } 60% { transform: scale(1.22); opacity: 1; } }
 
-/* ---------- Small screens ---------- */
+/* ---------- Small screens / phones ---------- */
+@media (max-width: 780px) {
+  .gt-wm-title { flex-direction: column; gap: 0; }
+  .gt-wm-none { display: none; }
+  .gt-world .gt-wm-medal { width: 52px; }
+  .gt-wm-age { font-size: 12px; }
+}
 @media (max-width: 640px) {
-  .gt-world .gt-wm-head { left: 10px; right: 10px; top: calc(10px + env(safe-area-inset-top, 0px)); grid-template-columns: auto minmax(0, 1fr); grid-template-areas: 'menu side' 'title title'; }
-  .gt-world .gt-wm-side { max-width: 100%; }
-  .gt-world .gt-wm-head { row-gap: 6px; }
-  .gt-wm-title .gt-label { display: none; }
-  .gt-wm-title h2 { font-size: 20px; }
-}
-/* The button keeps its size for thumbs; only the picture shrinks. */
-@media (max-width: 640px), (max-height: 500px) {
-  .gt-world .gt-pin, .gt-world .gt-pin.boss { --lift: 26px; }
-  .gt-pin-body { scale: 0.8; transform-origin: 50% 100%; }
-  .gt-wm-menu kbd { display: none; }
-}
-@media (max-width: 560px) {
-  .gt-world .gt-wm-strip { gap: 4px 2px; padding: 8px 6px 6px; }
-  .gt-world .gt-wm-medal { width: 42px; }
+  .gt-world .gt-wm-head {
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas: 'menu side' 'title title';
+    row-gap: 4px;
+    padding: calc(6px + env(safe-area-inset-top, 0px)) calc(8px + env(safe-area-inset-right, 0px)) 6px calc(8px + env(safe-area-inset-left, 0px));
+  }
+  .gt-world .gt-wm-menu { height: 44px; min-width: 44px; }
+  .gt-wm-menu .fr-kbd { display: none; }
+  .gt-wm-ch { display: none; }
+  .gt-wm-title { flex-direction: row; align-items: baseline; gap: 8px; }
+  .gt-wm-title h2 { font-size: 19px; }
+  .gt-wm-count { font-size: 13px; }
+  .gt-world .gt-wm-strip {
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 6px 10px;
+    padding: 6px calc(8px + env(safe-area-inset-right, 0px)) calc(6px + env(safe-area-inset-bottom, 0px)) calc(8px + env(safe-area-inset-left, 0px));
+  }
+  .gt-wm-medals { order: 1; flex: 0 0 100%; justify-content: space-between; gap: 2px; }
+  .gt-world .gt-wm-medal { width: 44px; min-height: 44px; padding: 0; }
+  .gt-wm-ring { width: 38px; height: 38px; }
   .gt-wm-age { display: none; }
-  .gt-wm-ring { width: 40px; height: 40px; }
-  .gt-wm-disc { width: 31px; height: 31px; }
-  .gt-world .gt-wm-arrow { width: 30px; }
-  /* Wraps the Story chip onto its own row. */
-  .gt-world .gt-wm-story { flex-basis: 50%; margin: 0; }
+  .gt-world .gt-wm-arrow[data-wm='prev'] { order: 2; width: 44px; height: 44px; }
+  .gt-world .gt-wm-arrow[data-wm='next'] { order: 4; width: 44px; height: 44px; }
+  .gt-world .gt-wm-story { order: 3; flex: 1 1 auto; max-width: 196px; min-height: 44px; margin: 0; }
+  .gt-world .gt-pin, .gt-world .gt-pin.boss { --lift: 26px; }
+  .gt-pin-body { scale: 0.82; transform-origin: 50% 100%; }
+  .gt-pin-tag { font-size: 12px; }
 }
 @media (max-height: 500px) {
-  .gt-world .gt-wm-head { top: calc(8px + env(safe-area-inset-top, 0px)); }
-  .gt-wm-title .gt-label, .gt-wm-age { display: none; }
-  .gt-wm-title h2 { font-size: 20px; }
-  .gt-world .gt-wm-strip { bottom: calc(8px + env(safe-area-inset-bottom, 0px)); padding: 6px 10px 4px; }
-  .gt-wm-ring { width: 40px; height: 40px; }
-  .gt-wm-disc { width: 31px; height: 31px; }
+  .gt-wm-ch, .gt-wm-age { display: none; }
+  .gt-wm-title h2 { font-size: 19px; }
+  .gt-world .gt-wm-strip { padding: 5px 10px calc(5px + env(safe-area-inset-bottom, 0px)); }
+  .gt-wm-ring { width: 38px; height: 38px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -190,4 +415,4 @@
 }
 
 /* Messages sit above the chapter strip here; the header would cover them. */
-.gt-on-map .gt-toasts { top: auto; bottom: 122px; z-index: 5; }
+.gt-on-map .gt-toasts { top: auto; bottom: 108px; z-index: 5; }

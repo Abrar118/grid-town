@@ -72,10 +72,12 @@ export class Tips {
     x.setAttribute('aria-label', 'Dismiss tip');
     x.addEventListener('click', () => this.close());
     const body = el('div', 'gt-hint-text');
-    const link = el('button', 'gt-hint-link', 'More in Help (H)');
+    const isPhone = window.matchMedia('(max-width: 760px), (max-height: 480px)').matches;
+    const raw = isPhone ? (t.phoneText ?? t.text.replace(/\s*\([A-Z0-9\u2013-]+\)/g, '').replace(/\bHover\b/g, 'Tap').replace(/\bhover\b/g, 'tap').replace(/\bClick\b/g, 'Tap').replace(/\bclick\b/g, 'tap')) : t.text;
+    const link = el('button', 'gt-hint-link', isPhone ? 'More in Help' : 'More in Help (H)');
     link.type = 'button';
     link.addEventListener('click', () => this.onMore(t.id));
-    body.append(tutorialPhoto(t), el('strong', 'gt-hint-title', t.title), el('span', '', t.text), link, this.more);
+    body.append(tutorialPhoto(t), el('strong', 'gt-hint-title', t.title), el('span', '', raw), link, this.more);
     this.syncMore();
     n.append(ico, body, x);
     this.node = n;

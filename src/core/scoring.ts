@@ -1,5 +1,6 @@
 import { hexesInRadius, key, neighbors } from './hex';
 import { BUILDINGS, buildingName } from './data';
+import { isPowered } from './power';
 import type { Building, Cell, CellKey, GameState, Hex, PolicyId, ScoreBreakdown } from './types';
 
 const ORIGIN: Hex = { q: 0, r: 0 };
@@ -30,10 +31,23 @@ export function isWater(c: Cell | null): boolean {
   return c === null || c.terrain === 'water';
 }
 
-/** Does `b` count as this kind? A Tenement is part of the cottage family. */
+/** Does `b` count as this kind? Tenements, Hab towers and the Megacity are part of the cottage family. */
 export function isKind(b: Building | null | undefined, kind: string): boolean {
-  return !!b && (b.kind === kind || (kind === 'cottage' && b.kind === 'tenement'));
+  return !!b && (b.kind === kind || (kind === 'cottage' && (b.kind === 'tenement' || b.kind === 'habspire' || b.kind === 'megacity')));
 }
+
+/** Fenced off after a reactor leak. */
+export const isTainted = (state: GameState, c: Cell): boolean => (c.tainted ?? 0) > state.turn;
+
+/** Nothing can be built here: a road or railway, part of a Megacity, or fenced off. */
+export const isBlocked = (state: GameState, c: Cell): boolean => !!c.way || !!c.annex || isTainted(state, c);
+
+/** How many maglev lines end at `h`. */
+export const maglevsAt = (state: GameState, h: Hex): number =>
+  (state.maglevs ?? []).filter((m) => (m.from.q === h.q && m.from.r === h.r) || (m.to.q === h.q && m.to.r === h.r)).length;
+
+/** Modes where being short of power costs points. Campaign (a classic-mode state) counts power by its own rules. */
+const powerCounts = (state: GameState): boolean => state.mode === 'free' || state.mode === 'endless' || state.mode === 'arcade';
 
 /** Under a storm's ice: no score and no growth until it thaws. */
 export const isFrozen = (state: GameState, c: Cell): boolean => (c.frozenUntil ?? 0) > state.turn;
@@ -43,6 +57,7 @@ export function scoreCell(state: GameState, h: Hex): ScoreBreakdown {
   const b = cell?.building;
   if (!cell || !b || cell.burning !== undefined) return { total: 0, parts: [] }; // a burning building scores nothing
   if (isFrozen(state, cell)) return { total: 0, parts: [{ label: 'Frozen', value: 0 }] };
+  if (isTainted(state, cell)) return { total: 0, parts: [{ label: 'Fenced off', value: 0 }] };
 
   const parts: { label: string; value: number }[] = [];
   const add = (label: string, value: number): void => {
@@ -54,6 +69,7 @@ export function scoreCell(state: GameState, h: Hex): ScoreBreakdown {
   const nearCount = (kind: string): number => near.filter((c) => isKind(c.building, kind)).length;
   const touching = (t: string): number => adj.filter((c) => c?.terrain === t).length;
   const has = (id: PolicyId): boolean => hasPolicy(state, id);
+  const byWay = (way: 'road' | 'rail'): boolean => adj.some((c) => c?.way === way);
   const smoke = has('clean-air') ? -1 : -2;
   /** Base score by level (the last value repeats). */
   const base = (...v: number[]): number => v[Math.min(b.level, v.length) - 1];
@@ -88,6 +104,7 @@ export function scoreCell(state: GameState, h: Hex): ScoreBreakdown {
           : nearCount('cottage');
         add('Cottages near', cottages);
         if (has('market-day')) add('Market Day', 2 * count('market'));
+        if (byWay('road')) add('Road', 1);
       }
       break;
     }
@@ -207,6 +224,7 @@ export function scoreCell(state: GameState, h: Hex): ScoreBreakdown {
     case 'railstation':
       parts.push({ label: name, value: 1 });
       add('Different kinds near', new Set(near.flatMap((c) => (c.building ? [c.building.kind] : []))).size);
+      if (byWay('rail')) add('Railway', 2);
       break;
     case 'park':
       parts.push({ label: name, value: 3 });
@@ -221,10 +239,64 @@ export function scoreCell(state: GameState, h: Hex): ScoreBreakdown {
       if (touching('forest') === 0) add('Open sky', 1);
       add('Sand', touching('sand'));
       break;
+    case 'coalplant':
+      parts.push({ label: name, value: 4 });
+      add('Homes near', -2 * nearCount('cottage'));
+      break;
+    case 'hydro':
+      parts.push({ label: name, value: 3 });
+      add('Water', adj.filter(isWater).length);
+      break;
+    case 'reactor':
+      parts.push({ label: name, value: base(8, 14) });
+      add('Homes next door', -3 * count('cottage'));
+      break;
+    case 'caskyard':
+      parts.push({ label: name, value: 1 });
+      add('Homes next door', -count('cottage'));
+      break;
+    case 'vault':
+      parts.push({ label: name, value: 3 });
+      add('Mountains', touching('mountain'));
+      break;
+    case 'isotopelab':
+      parts.push({ label: name, value: 4 });
+      add('Reactors near', 2 * nearCount('reactor'));
+      add('Care and study near', nearCount('hospital') + nearCount('school'));
+      break;
+    case 'shelter':
+      parts.push({ label: name, value: 1 });
+      add('Homes next door', Math.min(3, count('cottage')));
+      break;
+    case 'habspire':
+      parts.push({ label: name, value: base(6, 10, 16) });
+      add('Gardens and parks', count('garden') + count('park'));
+      break;
+    case 'exchange':
+      parts.push({ label: name, value: base(5, 9) });
+      add('Homes near', Math.min(6, nearCount('cottage')));
+      if (byWay('road')) add('Road', 1);
+      break;
+    case 'skyfarm':
+      parts.push({ label: name, value: 5 });
+      add('Hab towers', count('habspire'));
+      break;
+    case 'maglevhub':
+      parts.push({ label: name, value: 4 });
+      add('Maglev lines', 2 * maglevsAt(state, h));
+      break;
+    case 'megacity':
+      parts.push({ label: name, value: 40 });
+      add('Maglev lines', 3 * maglevsAt(state, h));
+      break;
   }
   if (cell.terrain === 'sand' && has('coastal-trade')) add('Coastal Trade', 2);
   if (has('patronage') && b.level === BUILDINGS[b.kind].maxLevel) add('Patronage', 1);
   if (cell.marvel === 'spring') add('Hot Spring', Math.max(0, parts.reduce((s, p) => s + p.value, 0)));
+  if (powerCounts(state) && !isPowered(state, h)) {
+    const full = parts.reduce((s, p) => s + p.value, 0);
+    add('No power', Math.floor(full / 2) - full);
+  }
 
   return { total: parts.reduce((s, p) => s + p.value, 0), parts };
 }
@@ -240,7 +312,7 @@ export function totalScore(state: GameState): number {
 }
 
 /** Smoke radius of a level 1 smoker; a level 2 building smokes one step further. */
-export const SMOKE_RADIUS: Record<string, number> = { workshop: 1, smithy: 1, factory: 2 };
+export const SMOKE_RADIUS: Record<string, number> = { workshop: 1, smithy: 1, factory: 2, coalplant: 2 };
 
 /**
  * Sets `polluted` on every cell: a workshop or smithy smokes cells within 1 (2 once grown), a factory within 2 (3).

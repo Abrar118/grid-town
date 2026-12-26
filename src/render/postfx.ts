@@ -6,7 +6,7 @@ const GRADE_SHADER = {
   uniforms: {
     tDiffuse: { value: null as THREE.Texture | null },
     tDepth: { value: null as THREE.Texture | null },
-    uVignette: { value: 0.13 },
+    uVignette: { value: 0.19 },
     uTint: { value: new THREE.Vector3(1, 1, 1) },
     uTexel: { value: new THREE.Vector2(1 / 1280, 1 / 720) },
     /** Tilt-shift blur radius in px at the screen edges (0 = off). */
@@ -68,7 +68,7 @@ const GRADE_SHADER = {
           vec3 P = viewPos(vUv, z0);
           vec3 N = normalize(cross(dFdx(P), dFdy(P)));
           if (dot(N, P) > 0.0) N = -N;
-          float R = 0.4;
+          float R = 0.36;
           float ruv = R * uProj.y * 0.5 / z0;
           float ang = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 6.2831853;
           float occ = 0.0;
@@ -79,18 +79,18 @@ const GRADE_SHADER = {
             vec2 su = vUv + o;
             vec3 v = viewPos(su, linZ(texture2D(tDepth, su).r)) - P;
             float dist = max(length(v), 1e-3);
-            occ += max(dot(N, v) / dist - 0.22, 0.0) * (1.0 - smoothstep(R, R * 2.5, dist));
+            occ += max(dot(N, v) / dist - 0.24, 0.0) * (1.0 - smoothstep(R, R * 2.4, dist));
           }
-          float fade = 1.0 - smoothstep(30.0, 90.0, z0);
-          rgb *= 1.0 - clamp(occ / 8.0 * 2.2, 0.0, 0.7) * uAo * fade;
+          float fade = 1.0 - smoothstep(32.0, 96.0, z0);
+          rgb *= 1.0 - clamp(occ / 8.0 * 1.9, 0.0, 0.58) * uAo * fade;
         }
       }
 
-      // colour grade: gentle S-curve, saturation, warm highlights / cool shadows
+      // colour grade: calm saturation, gentle S-curve, neutral whites with subtle cool-shadow / warm-highlight separation
       float lum = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
-      vec3 col = mix(vec3(lum), rgb, 1.05 + 0.1 * uGrade);
-      col = mix(col, col * col * (3.0 - 2.0 * min(col, vec3(1.0))), 0.12 * uGrade);
-      vec3 split = mix(vec3(0.985, 1.0, 1.015), vec3(1.015, 1.0, 0.985), smoothstep(0.25, 1.0, lum));
+      vec3 col = mix(vec3(lum), rgb, 0.96 + 0.04 * uGrade);
+      col = mix(col, col * col * (3.0 - 2.0 * min(col, vec3(1.0))), 0.14 * uGrade);
+      vec3 split = mix(vec3(0.985, 0.995, 1.012), vec3(1.012, 1.003, 0.988), smoothstep(0.22, 0.92, lum));
       col *= mix(vec3(1.0), split, uGrade);
 
       vec2 d = vUv - 0.5;
@@ -147,7 +147,7 @@ export class PostFx {
 
   constructor(width = 1280, height = 720) {
     this.grade = new GradePass();
-    this.bloom = new UnrealBloomPass(new THREE.Vector2(Math.max(1, width), Math.max(1, height)), 0.22, 0.42, 0.94);
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(Math.max(1, width), Math.max(1, height)), 0.08, 0.34, 1.08);
   }
 
   apply(renderer: THREE.WebGLRenderer, enabled: boolean, tier: PostTier = { grade: true, ao: false }): void {
@@ -157,7 +157,7 @@ export class PostFx {
     u.uGrade.value = tier.grade ? 1 : 0;
     u.uAo.value = this.ao ? 1 : 0;
     this.grade.needsDepthTexture = this.ao;
-    this.grade.setTilt(tier.grade ? 0.0032 : 0, renderer.domElement.height);
+    this.grade.setTilt(tier.grade ? 0.0018 : 0, renderer.domElement.height);
     renderer.setEffects(enabled ? [this.grade, this.bloom] : []);
   }
 
@@ -174,7 +174,7 @@ export class PostFx {
   }
 
   updateLook(night: number, twilight: number): void {
-    this.bloom.strength = 0.16 + 0.22 * night + 0.06 * twilight;
+    this.bloom.strength = 0.06 + 0.11 * night + 0.04 * twilight;
     const tint = this.grade.uniforms.uTint.value as THREE.Vector3;
     tint.set(
       1 + 0.02 * twilight - 0.02 * night,

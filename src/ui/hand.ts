@@ -1,10 +1,20 @@
 import type { BuildingKind, Card, GameState } from '../core/types';
-import { BUILDINGS, gameMode } from '../core';
+import { BUILDINGS, POWER, gameMode } from '../core';
 import type { ThumbnailFn } from './api';
 import type { InfoTarget } from './card-info';
 import { el, esc } from './dom';
 
 const reduceMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+function cardBadge(kind: BuildingKind): string {
+  const info = BUILDINGS[kind];
+  const rule = info.rules[0] ?? '';
+  const m = /(?:Worth|\+)\s*(\d+)/i.exec(rule);
+  const pwr = POWER[kind];
+  if (pwr?.makes?.[0]) return `+${pwr.makes[0]} power`;
+  if (m) return rule.toLowerCase().startsWith('worth') ? `${m[1]} pts` : `+${m[1]} pts`;
+  return info.maxLevel > 1 ? `Lv 1–${info.maxLevel}` : 'Base';
+}
 
 export class Hand {
   private node = el('div', 'gt-hand');
@@ -12,8 +22,14 @@ export class Hand {
   private cardIds: string[] = [];
   private cards: HTMLElement[] = [];
   private kinds: BuildingKind[] = [];
+  private pressTimer: number | null = null;
 
-  constructor(parent: HTMLElement, private thumb: ThumbnailFn, private onPick: (index: number) => void, onHover: (target: InfoTarget | null) => void) {
+  constructor(
+    parent: HTMLElement,
+    private thumb: ThumbnailFn,
+    private onPick: (index: number) => void,
+    onHover: (target: InfoTarget | null, anchor?: HTMLElement | null) => void,
+  ) {
     this.node.setAttribute('role', 'group');
     this.node.setAttribute('aria-label', 'Your hand');
     parent.appendChild(this.node);
@@ -23,8 +39,9 @@ export class Hand {
       if (i >= 0) this.onPick(i);
     });
     const hover = (e: Event): void => {
+      const card = (e.target as HTMLElement | null)?.closest<HTMLElement>('.gt-card');
       const kind = this.kinds[this.indexOf(e.target)];
-      onHover(kind ? { kind } : null);
+      onHover(kind ? { kind } : null, card);
     };
     this.node.addEventListener('pointerover', hover);
     this.node.addEventListener('focusin', (e) => {
@@ -32,6 +49,19 @@ export class Hand {
     });
     this.node.addEventListener('pointerleave', () => onHover(null));
     this.node.addEventListener('focusout', () => onHover(null));
+
+    // Long press reveals the parchment rules tag on touch screens without blocking tap-to-pick.
+    this.node.addEventListener('pointerdown', (e) => {
+      if (e.pointerType !== 'touch') return;
+      const card = (e.target as HTMLElement | null)?.closest<HTMLElement>('.gt-card');
+      const kind = this.kinds[this.indexOf(e.target)];
+      if (!card || !kind) return;
+      this.clearPress();
+      this.pressTimer = window.setTimeout(() => onHover({ kind }, card), 420);
+    });
+    this.node.addEventListener('pointerup', () => this.clearPress());
+    this.node.addEventListener('pointercancel', () => this.clearPress());
+
     this.node.addEventListener('keydown', (e) => {
       if (e.key !== 'Enter' && e.key !== ' ') return;
       const i = this.indexOf(e.target);
@@ -53,6 +83,13 @@ export class Hand {
       card.style.removeProperty('--rx');
       card.style.removeProperty('--ry');
     });
+  }
+
+  private clearPress(): void {
+    if (this.pressTimer !== null) {
+      window.clearTimeout(this.pressTimer);
+      this.pressTimer = null;
+    }
   }
 
   private indexOf(target: EventTarget | null): number {
@@ -84,11 +121,9 @@ export class Hand {
     });
   }
 
-  /** Same-size hand: only the slots whose card changed get a new element (and its deal-in animation). */
   private build(s: GameState): void {
     const n = s.hand.length;
     const same = n === this.cards.length && this.cardIds.length === n;
-    // Big hands (riddles) are sized by card count in phone.css.
     this.node.dataset.n = String(n);
     this.node.style.setProperty('--n', String(n));
     this.node.classList.toggle('many', n > 4);
@@ -102,29 +137,23 @@ export class Hand {
       else this.node.appendChild(c);
       return c;
     });
-    // Card ids restart at 1 every run, so the kind is part of the key.
     this.cardIds = s.hand.map((c) => `${c.id}:${c.kind}`);
     this.kinds = s.hand.map((c) => c.kind);
   }
 
-  private makeCard(card: Card, i: number, n: number, delay: number): HTMLElement {
+  private makeCard(card: Card, i: number, _n: number, delay: number): HTMLElement {
     const info = BUILDINGS[card.kind];
-    const mid = (n - 1) / 2;
-    const c = el('div', 'gt-card');
+    const c = el('div', 'gt-card fr-tray');
     c.dataset.age = info.age;
     c.tabIndex = 0;
     c.setAttribute('role', 'button');
-    c.setAttribute('aria-label', `${info.names[0]}, key ${i + 1}`);
+    c.setAttribute('aria-label', `${info.names[0]}, ${info.rules[0] ?? ''}, key ${i + 1}`);
     c.style.setProperty('--i', String(delay));
-    c.style.setProperty('--r', `${((i - mid) * 2.4).toFixed(2)}deg`);
-    c.style.setProperty('--dy', `${((i - mid) ** 2 * 3).toFixed(1)}px`);
-    const rules = info.rules.slice(0, 2).map((r) => `<li>${esc(r)}</li>`).join('');
-    const grows = info.maxLevel > 1 && info.names[1] ? `<div class="gt-card-hint">Grows into ${esc(info.names[1])}</div>` : '';
     c.innerHTML =
-      `<div class="gt-card-glow"></div>` +
-      `<div class="gt-card-ribbon"><span>${esc(info.names[0] ?? card.kind)}</span></div>` +
+      `<span class="gt-card-pts">${esc(cardBadge(card.kind))}</span>` +
       `<div class="gt-card-art"><img alt="" draggable="false" src="${esc(this.thumb(card.kind, 1))}"></div>` +
-      `<ul class="gt-card-rules">${rules}</ul>${grows}<span class="gt-card-key">${i + 1}</span><span class="gt-card-hit" aria-hidden="true"></span>`;
+      `<div class="gt-card-ribbon fr-strip"><span>${esc(info.names[0] ?? card.kind)}</span></div>` +
+      `<span class="gt-card-key fr-kbd">${i + 1}</span><span class="gt-card-hit" aria-hidden="true"></span>`;
     return c;
   }
 }

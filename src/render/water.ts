@@ -85,7 +85,7 @@ void main() {
   p.y += w * 0.05 + sin(a3) * 0.015;
   float dhdx = cos(a1) * 0.5 * 0.35 * 0.05 + cos(a3) * 0.8 * 0.015;
   float dhdz = cos(a2) * 0.5 * 0.45 * 0.05 + cos(a3) * 0.8 * 0.015;
-  vNormal = normalize(vec3(-dhdx * 3.0, 1.0, -dhdz * 3.0));
+  vNormal = normalize(vec3(-dhdx * 1.75, 1.0, -dhdz * 1.75));
   vec4 wp = modelMatrix * vec4(p, 1.0);
   vWorld = wp.xyz;
   vec4 mvPosition = viewMatrix * wp;
@@ -128,107 +128,85 @@ void main() {
   float inside = step(0.0, uv.x) * step(uv.x, 1.0) * step(0.0, uv.y) * step(uv.y, 1.0);
   float d = mix(uMaxD, texture2D(uLand, uv).r * uMaxD, inside);
 
-  // Depth colour: bright turquoise shallows (sand showing through) -> mid teal -> deep blue.
-  float t1 = smoothstep(0.0, 1.1, d);
-  float t2 = smoothstep(0.8, 3.2, d);
-  vec3 mid = mix(uShallow, uDeep, 0.45);
+  // Depth colour: clear ~1-hex lighter teal coastal band fading smoothly into mid slate blue-teal deep.
+  float t1 = smoothstep(0.0, 1.0, d);
+  float t2 = smoothstep(0.8, 2.8, d);
+  vec3 mid = mix(uShallow, uDeep, 0.42);
   vec3 col = mix(mix(uShallow, mid, t1), uDeep, t2);
-  float n = vnoise(vWorld.xz * 0.35 + vec2(uTime * 0.05, -uTime * 0.04));
-  col *= 0.94 + 0.12 * n;
+  // Slow, broad, low-contrast swells give the open sea gentle life without speckled noise.
+  float swellA = vnoise(vWorld.xz * 0.24 + vec2(uTime * 0.06, -uTime * 0.04));
+  float swellB = vnoise(vWorld.xz * 0.48 - vec2(uTime * 0.05, uTime * 0.07));
+  float swell = swellA * 0.65 + swellB * 0.35;
+  col *= 0.89 + 0.22 * swell;
   if (uRich > 0.5) {
-    // refraction-ish shallow tint: warm sand glow under thin water
-    float sand = (1.0 - smoothstep(0.0, 0.65, d)) * (1.0 - 0.7 * uNight);
-    col = mix(col, col * vec3(1.1, 1.07, 0.92) + vec3(0.025, 0.025, 0.0), sand * 0.4);
+    // subtle warm coastal tint right next to the shore
+    float sand = (1.0 - smoothstep(0.0, 0.45, d)) * (1.0 - 0.7 * uNight);
+    col = mix(col, col * vec3(1.04, 1.03, 0.96), sand * 0.2);
+    // calm coastal shelf lift fading gently to open sea
+    float ridge = smoothstep(0.18, 0.85, d) * (1.0 - smoothstep(1.3, 2.4, d));
+    col += uShallow * ridge * 0.055 * (1.0 - 0.55 * uNight);
+  }
+
+  // Subtle shallow-water shore caustics on rich PC shader
+  if (uRich > 0.5 && d < 1.35) {
+    float c1 = vnoise(vWorld.xz * 2.2 + vec2(uTime * 0.24, -uTime * 0.18));
+    float c2 = vnoise(vWorld.xz * 1.7 - vec2(uTime * 0.19, uTime * 0.22));
+    float caust = smoothstep(0.56, 0.92, c1 * c2 * 2.0) * (1.0 - smoothstep(0.15, 1.3, d));
+    col += caust * 0.055 * (1.0 - 0.65 * uNight) * vec3(0.82, 0.93, 0.96);
   }
 
   if (uRich > 0.5) {
-    // luminous turquoise ridge in the mid shallows, then light absorbed into a cooler, darker deep
-    float ridge = smoothstep(0.35, 1.0, d) * (1.0 - smoothstep(1.6, 3.0, d));
-    col += uShallow * ridge * 0.14 * (1.0 - 0.6 * uNight);
-    col = mix(col, uDeep * vec3(0.62, 0.8, 0.96), smoothstep(2.4, 5.6, d) * 0.55);
-  }
-
-  // Soft, broad swell shading instead of hard lines.
-  float swell = vnoise(vWorld.xz * 0.6 + vec2(uTime * 0.12, uTime * 0.08));
-  col += (swell - 0.5) * 0.05;
-
-  // Shallow-water shore caustics on rich PC shader
-  if (uRich > 0.5 && d < 1.6) {
-    float c1 = vnoise(vWorld.xz * 2.6 + vec2(uTime * 0.3, -uTime * 0.22));
-    float c2 = vnoise(vWorld.xz * 2.0 - vec2(uTime * 0.24, uTime * 0.28));
-    float caust = smoothstep(0.5, 0.9, c1 * c2 * 2.0) * (1.0 - smoothstep(0.15, 1.5, d));
-    col += caust * 0.13 * (1.0 - 0.65 * uNight) * vec3(0.75, 0.95, 1.0);
-  }
-
-  if (uRich > 0.5) {
-    // open-sea texture: fine wind ripples and the odd whitecap riding the swell
+    // gentle open-sea wind chop shading (no whitecap dots)
     vec2 wq = vWorld.xz * mat2(0.8, -0.6, 0.6, 0.8);
-    float chop = vnoise(wq * vec2(1.1, 3.4) + vec2(uTime * 0.35, uTime * 0.5)) * 0.6 + vnoise(wq * vec2(2.3, 6.5) - vec2(uTime * 0.3, -uTime * 0.7)) * 0.4;
-    float far = 1.0 - smoothstep(18.0, 60.0, length(vWorld.xz));
-    col *= 1.0 + (chop - 0.5) * 0.24 * t2 * far;
-    float crestLine = smoothstep(0.7, 0.84, chop) * smoothstep(0.52, 0.78, vnoise(vWorld.xz * 0.32 + vec2(uTime * 0.09, uTime * 0.05)));
-    col = mix(col, uFoam, crestLine * 0.24 * t2 * far * (1.0 - 0.5 * uNight));
-    col *= 1.0 - 0.42 * gtCloud(vWorld.xz);
+    float chop = vnoise(wq * vec2(0.85, 2.1) + vec2(uTime * 0.22, uTime * 0.3)) * 0.65 + vnoise(wq * vec2(1.5, 3.6) - vec2(uTime * 0.18, -uTime * 0.38)) * 0.35;
+    float far = 1.0 - smoothstep(20.0, 68.0, length(vWorld.xz));
+    col *= 1.0 + (chop - 0.5) * 0.13 * t2 * far;
+    col *= 1.0 - 0.28 * gtCloud(vWorld.xz);
   }
 
-  // Shore foam: a crisp lapping line, a soft trailing wash, and a few slow smooth bands (no noisy squiggles).
-  float lap = 0.5 + 0.5 * sin(uTime * 0.9 + d * 5.0 + swell * 2.0);
-  float edge = 0.13 + 0.07 * lap;
-  float foam = 1.0 - smoothstep(edge * 0.5, edge, d);
-  float wash = (1.0 - smoothstep(edge, edge + 0.3, d)) * 0.3;
-  float band = smoothstep(0.6, 0.96, sin(d * 6.5 - uTime * 1.1) * 0.5 + 0.5);
-  band *= (1.0 - smoothstep(0.25, 0.85, d)) * (0.7 + 0.3 * vnoise(vWorld.xz * 1.1 + uTime * 0.05)) * 0.32;
-  if (uRich > 0.5) {
-    // breakup: lacy foam edge plus a thin second wave line trailing the shore
-    float lace = vnoise(vWorld.xz * 3.2 + vec2(uTime * 0.12, -uTime * 0.1));
-    foam *= 0.7 + 0.5 * lace;
-    float crest = smoothstep(0.05, 0.0, abs(d - (0.38 + 0.2 * lap))) * (0.35 + 0.65 * lace) * 0.5;
-    foam += crest;
-  }
-  foam = clamp(foam + wash + band, 0.0, 1.0);
+  // Shore foam: thin, crisp, slightly broken white line moving gently at the coast + one faint second line.
+  float lap = 0.5 + 0.5 * sin(uTime * 0.95 + swell * 2.4);
+  float break1 = vnoise(vWorld.xz * 2.9 + vec2(uTime * 0.08, -uTime * 0.07));
+  float linePos = 0.095 + 0.055 * lap;
+  float foam = smoothstep(0.068, 0.014, abs(d - linePos)) * smoothstep(0.16, 0.48, break1);
+  foam = max(foam, (1.0 - smoothstep(0.0, 0.06, d)) * (0.55 + 0.45 * break1));
+  float lap2 = 0.5 + 0.5 * sin(uTime * 0.82 - 1.3 + swell * 1.9);
+  float break2 = vnoise(vWorld.xz * 2.2 - vec2(uTime * 0.06, uTime * 0.09));
+  float line2 = smoothstep(0.052, 0.01, abs(d - (0.31 + 0.13 * lap2))) * smoothstep(0.32, 0.7, break2) * 0.34;
+  foam = clamp(foam + line2, 0.0, 1.0);
 
-  // Fresnel sky reflection & soft sun/moon sheen on rich PC shader (analytic smooth normals, no noise)
+  // Fresnel sky reflection & broad soft sun glint (no speckle noise)
   if (uRich > 0.5) {
     vec2 q = vWorld.xz;
-    float a1 = q.x * 1.7 + q.y * 0.9 + uTime * 0.8;
-    float a2 = -q.x * 1.1 + q.y * 1.9 - uTime * 0.65;
-    float a3 = q.x * 2.6 - q.y * 2.1 + uTime * 1.1;
-    float nx = (1.7 * cos(a1) - 1.1 * cos(a2) + 1.3 * cos(a3)) * 0.016;
-    float nz = (0.9 * cos(a1) + 1.9 * cos(a2) - 1.05 * cos(a3)) * 0.016;
+    float a1 = q.x * 1.15 + q.y * 0.65 + uTime * 0.55;
+    float a2 = -q.x * 0.8 + q.y * 1.3 - uTime * 0.48;
+    float a3 = q.x * 1.8 - q.y * 1.45 + uTime * 0.75;
+    float nx = (1.15 * cos(a1) - 0.8 * cos(a2) + 0.9 * cos(a3)) * 0.016;
+    float nz = (0.65 * cos(a1) + 1.3 * cos(a2) - 0.72 * cos(a3)) * 0.016;
     vec3 N = normalize(vNormal + vec3(nx, 0.0, nz));
     vec3 V = normalize(uCamPos - vWorld);
     float fres = pow(1.0 - max(0.0, dot(N, V)), 3.2);
-    float deepish = 0.55 + 0.45 * t2;
-    col = mix(col, mix(uSky, uDeep, 0.3), fres * 0.4 * deepish * (1.0 - foam));
+    float deepish = 0.5 + 0.5 * t2;
+    col = mix(col, mix(uSky, uDeep, 0.32), fres * 0.22 * deepish * (1.0 - foam));
     vec3 H = normalize(normalize(uLightDir) + V);
     float nh = max(0.0, dot(N, H));
-    float spec = pow(nh, 36.0) * 0.22 + pow(nh, 190.0) * 0.5;
-    col += uLightColor * spec * (0.5 + 0.25 * uNight) * (1.0 - foam);
-    // sparse sun glints that twinkle where the facets face the light
-    float gn = vnoise(q * 7.0 + vec2(uTime * 0.55, -uTime * 0.4)) * vnoise(q * 11.0 - vec2(uTime * 0.4, uTime * 0.3));
-    float glint = smoothstep(0.56, 0.72, gn) * smoothstep(0.8, 0.97, nh);
-    col += uLightColor * glint * 0.25 * (1.0 - foam);
+    float spec = pow(nh, 16.0) * 0.095 + pow(nh, 64.0) * 0.16;
+    col += uLightColor * spec * (0.58 * (1.0 - 0.52 * uNight)) * (1.0 - foam);
   }
 
-  col = mix(col, uFoam, foam * 0.93);
-
-  vec2 sp = vWorld.xz * 2.2;
-  float spark = smoothstep(0.82, 0.98, vnoise(sp + uTime * 0.4) * vnoise(sp * 1.3 - uTime * 0.3) * 1.25);
-  col += spark * 0.05 * (1.0 - foam);
-  // moonlight glitter: sharper, brighter, cool-white sparkles
-  float glit = smoothstep(0.86, 0.99, vnoise(sp * 1.8 + vec2(uTime * 0.5, -uTime * 0.35)) * vnoise(sp * 1.1 - uTime * 0.25) * 1.3);
-  col += glit * uNight * 0.28 * vec3(0.72, 0.86, 1.0) * (1.0 - foam);
+  col = mix(col, uFoam, foam * 0.9);
 
   for (int i = 0; i < ${RIPPLES}; i++) {
     vec3 rp = uRipples[i];
     float age = uTime - rp.z;
     if (age > 0.0 && age < 1.8) {
       float dd = abs(length(vWorld.xz - rp.xy) - age * 0.9);
-      col += smoothstep(0.06, 0.0, dd) * (1.0 - age / 1.8) * 0.45;
+      col += smoothstep(0.11, 0.0, dd) * (1.0 - age / 1.8) * 0.15;
     }
   }
 
-  float alpha = max(mix(0.6, 1.0, smoothstep(0.0, 2.2, d)), foam);
+  // Opaque shallow water prevents the pale fog clear colour from leaking around shores as a grey halo.
+  float alpha = max(mix(0.96, 1.0, smoothstep(0.0, 0.5, d)), foam);
   gl_FragColor = vec4(col, alpha);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
@@ -255,10 +233,10 @@ export function createSea(field: LandField, segs = 176, rich = true): Sea {
       THREE.UniformsLib.fog,
       {
         uTime: { value: 0 },
-        uDeep: { value: new THREE.Color(0x1f78a8) },
-        uShallow: { value: new THREE.Color(0x4fd4c8) },
-        uFoam: { value: new THREE.Color(0xffffff) },
-        uSky: { value: new THREE.Color(0xcfeaf2) },
+        uDeep: { value: new THREE.Color(0x3f708a) },
+        uShallow: { value: new THREE.Color(0x66aab0) },
+        uFoam: { value: new THREE.Color(0xf2f4f2) },
+        uSky: { value: new THREE.Color(0xc3d4dc) },
         uLightDir: { value: new THREE.Vector3(0.4, 0.85, 0.35) },
         uLightColor: { value: new THREE.Color(0xfff0d8) },
         uCamPos: { value: new THREE.Vector3(0, 14, 18) },

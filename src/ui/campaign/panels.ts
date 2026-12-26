@@ -1,8 +1,10 @@
 // The side panel for whatever is selected. HTML strings only; lists.ts and island.ts hold the rest.
-import { costOf, guardOf, outputAt, slotsAt, spotBonus, whyNot, workersAt } from '../../campaign';
+import { costOf, guardOf, isSheltered, outputAt, powerOf, slotsAt, spotBonus, unservedReactors, whyNot, workersAt } from '../../campaign';
 import { BEACON_AGE, BEACON_PARTS, FACTION_LEADERS, JOBS, LEADERS, SOLDIERS_PER_SHIP, STANCES } from '../../campaign/data';
 import type { Campaign, Person, Res, Stance } from '../../campaign/types';
 import { AGES, BUILDINGS } from '../../core';
+import { key as hexKey, neighbors } from '../../core/hex';
+import { POWER, STORAGE } from '../../core/power';
 import type { CellKey } from '../../core/types';
 import { esc } from '../dom';
 import { islandHtml } from './island';
@@ -32,9 +34,9 @@ export interface Panel {
 
 export const header = (art: string, title: string, sub: string): string =>
   `<span class="gt-cp-part" data-key="art">${art}</span><div class="gt-cp-htext" data-key="text"><h2>${esc(title)}</h2><p>${sub}</p></div>` +
-  `<button type="button" class="gt-cp-x" data-key="x" data-cmd="close" aria-label="Close panel">\u00d7</button>`;
+  `<button type="button" class="fr-close gt-cp-x" data-key="x" data-cmd="close" aria-label="Close panel">\u00d7</button>`;
 
-export const section = (key: string, label: string, body: string): string => `<section class="gt-cp-sec" data-key="${key}">${label ? `<h3 class="gt-label">${esc(label)}</h3>` : ''}${body}</section>`;
+export const section = (key: string, label: string, body: string): string => `<section class="gt-cp-sec" data-key="${key}">${label ? `<h3 class="gt-cp-sec-h">${esc(label)}</h3>` : ''}${body}</section>`;
 
 export const pips = (done: number, of: number, label: string): string =>
   `<span class="gt-cp-pips" role="img" aria-label="${esc(label)}">${Array.from({ length: of }, (_, i) => `<i${i < done ? ' class="on"' : ''}></i>`).join('')}</span>`;
@@ -110,12 +112,36 @@ function buildingPanel(c: Campaign, key: CellKey, forms: Forms, thumb: Thumb): P
   let body = '';
   if (damaged) {
     const a = { type: 'repair' as const, at };
-    body += section('fire', '', `<p class="gt-cp-warn">Burnt. Nobody can work here until it is repaired.</p>${action({ label: 'Repair', key: 'repair', action: a, why: whyNot(c, 0, a), cost: costOf(c, 0, a), store: you.store })}`);
+    body += section('fire', '', `<p class="gt-cp-warn">Burnt or damaged. Nobody can work here until it is repaired.</p>${action({ label: 'Repair', key: 'repair', action: a, why: whyNot(c, 0, a), cost: costOf(c, 0, a), store: you.store })}`);
+  }
+  const power = powerOf(c, 0);
+  const pInfo = POWER[b.kind];
+  if (pInfo?.uses && power.short) {
+    const what = info.homes && info.makes ? 'Makes and houses half' : info.homes ? 'Houses half' : 'Makes half';
+    body += section('power', '', `<p class="gt-cp-warn">Not enough power. ${what} until you build more power.</p>`);
+  }
+  if (b.kind === 'reactor' && !damaged && unservedReactors(c, 0).some((x) => x.q === at.q && x.r === at.r)) {
+    const safe = isSheltered(c, 0, at);
+    const msg = safe
+      ? 'No place for waste. Costs 6 joy. The Shelter nearby stops leaks.'
+      : 'No place for waste. Costs 6 joy and can leak each turn. Build a Cask Yard, Deep Vault or Shelter.';
+    body += section('waste', '', `<p class="gt-cp-warn">${msg}</p>`);
   }
   const facts: string[] = [];
   if (info.homes) facts.push(`Room for <b>${info.homes[level] ?? info.homes.at(-1)}</b> people`);
   if (info.joy) facts.push(`Joy <b>${plus(info.joy[level] ?? info.joy.at(-1)!)}</b>`);
-  if (info.guard) facts.push(`Each guard adds <b>${info.guard}</b> defence`);
+  if (info.guard) facts.push(info.slots ? `Each guard adds <b>${info.guard}</b> defence` : `Adds <b>${info.guard}</b> defence with no worker`);
+  if (pInfo?.makes) {
+    const base = pInfo.makes[Math.min(b.level, pInfo.makes.length) - 1];
+    const madePower = b.kind === 'hydro' ? base * neighbors(at).filter((n) => (c.cells[hexKey(n)]?.terrain ?? 'water') === 'water').length : base;
+    facts.push(`Makes <b>${madePower}</b> power`);
+  }
+  if (pInfo?.uses) facts.push(`Uses <b>${pInfo.uses[Math.min(b.level, pInfo.uses.length) - 1]}</b> power`);
+  if (STORAGE[b.kind]) facts.push(`Holds waste for <b>${STORAGE[b.kind]}</b> reactors`);
+  if (b.kind === 'reactor' && b.level >= 2) facts.push('Stops Winter joy loss when staffed');
+  if (b.kind === 'shelter') facts.push('Stops leaks within 2 steps');
+  if (b.kind === 'isotopelab') facts.push('Wounds heal twice as fast when staffed');
+  if (b.kind === 'maglevhub') facts.push('Trade trips take 1 less turn when staffed');
   const made = resChips(outputAt(c, key), true);
   if (info.makes) facts.unshift(made ? `<span class="gt-cp-made">Now: ${made}</span>` : 'Makes nothing until someone works here');
   body += section('now', '', `${facts.map((f) => `<p class="gt-cp-fact">${f}</p>`).join('')}<p class="gt-cp-note-text">${esc(info.text)}</p>`);

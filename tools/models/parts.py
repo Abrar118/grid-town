@@ -3,6 +3,7 @@ import math
 from mathutils import Matrix, Vector as V
 
 from kit import Mesh, trs
+from parts_nuclear import OPS as NUCLEAR_OPS
 
 # game palette
 CREAM, PEACH, SAND2, WHITE = 0xF6EAD2, 0xF0D0A8, 0xF3DDC0, 0xFAF5EA
@@ -532,6 +533,8 @@ def _build(K: Mesh, p):
         crate(K, p["x"], p["y"], p["z"], p["s"], p["ry"])
     elif op == "lamp":
         lamp(K, p["x"], p["z"], p["h"])
+    elif op in NUCLEAR_OPS:
+        NUCLEAR_OPS[op](K, p)
     else:
         raise ValueError(op)
 

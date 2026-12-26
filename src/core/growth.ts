@@ -1,4 +1,4 @@
-import { adjacentCells, hasPolicy, isFrozen, isKind, nearCells, totalScore } from './scoring';
+import { adjacentCells, hasPolicy, isFrozen, isKind, isTainted, maglevsAt, nearCells, totalScore } from './scoring';
 import { buildingName } from './data';
 import type { Cell, GameEvent, GameState, Level } from './types';
 
@@ -61,6 +61,14 @@ export function growthNeeds(state: GameState, cell: Cell): GrowthNeed[] | null {
       return [n('Quarry touching', count('quarry'))];
     case 'tenement1':
       return [n('Market within 2 steps', nearCount('market')), n('Factory within 2 steps', nearCount('factory'))];
+    case 'reactor1':
+      return [n('Isotope Lab within 2 steps', nearCount('isotopelab'))];
+    case 'habspire1':
+      return [n('Exchange or market within 2 steps', nearCount('exchange') + nearCount('market'))];
+    case 'habspire2':
+      return [n('Maglev stops here', maglevsAt(state, cell))];
+    case 'exchange1':
+      return [n('Hab Tower within 2 steps', nearCount('habspire', 2)), n('Rail Station or Maglev Hub within 2 steps', nearCount('railstation') + nearCount('maglevhub'))];
     default:
       return null;
   }
@@ -68,7 +76,7 @@ export function growthNeeds(state: GameState, cell: Cell): GrowthNeed[] | null {
 
 /** Does this building meet its growth rule right now? */
 export function canGrow(state: GameState, cell: Cell): boolean {
-  if (!cell.building || cell.burning !== undefined || isFrozen(state, cell)) return false;
+  if (!cell.building || cell.burning !== undefined || isFrozen(state, cell) || isTainted(state, cell)) return false;
   return growthNeeds(state, cell)?.every((x) => x.have >= x.need) ?? false;
 }
 

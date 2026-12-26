@@ -30,8 +30,11 @@ export const chapterAll = (chapter: number): LevelDef[] => [...LEVELS, ...RIDDLE
 export const chapterStars = (p: ArcadeProgress, chapter: number): number => chapterAll(chapter).reduce((a, l) => a + (p.bestStars[l.id] ?? 0), 0);
 export const chapterMax = (chapter: number): number => chapterAll(chapter).length * 3;
 
-/** Main levels open in order; a riddle opens once the level before it is behind you. */
-export const levelOpen = (p: ArcadeProgress, l: LevelDef): boolean => (l.riddle ? p.highestUnlocked > (l.after ?? 0) || (p.bestStars[l.after ?? 0] ?? 0) > 0 : l.id <= p.highestUnlocked);
+/** Main levels open in order (and beating the one before opens the next, so players who finished 30 see 31 open). */
+export const levelOpen = (p: ArcadeProgress, l: LevelDef): boolean =>
+  l.riddle
+    ? p.highestUnlocked > (l.after ?? 0) || (p.bestStars[l.after ?? 0] ?? 0) > 0
+    : l.id <= p.highestUnlocked || (p.bestStars[l.id - 1] ?? 0) > 0;
 
 export const chestState = (p: ArcadeProgress, c: Chest): 'locked' | 'ready' | 'open' =>
   p.chests.includes(c.id) ? 'open' : chapterStars(p, c.chapter) >= c.cost ? 'ready' : 'locked';

@@ -43,7 +43,7 @@ export interface Faction {
   id: FactionId;
   leader: LeaderId;
   store: Store;
-  /** 0 (stone) to 5 (modern), index into AGES. */
+  /** 0 (stone) to 6 (nuclear), index into AGES. */
   age: number;
   boons: BoonId[];
   /** Hex of the Town Hall. */

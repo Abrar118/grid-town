@@ -1,4 +1,4 @@
-import { generateArchipelago, straightBridgeSea } from './archipelago';
+import { generateArchipelago } from './archipelago';
 import { AGES, AGE_TURNS, BASE_KINDS, BUILDINGS, POLICIES, POWERS, SEASONS, SEASON_TARGETS, buildingName } from './data';
 import { DISTRICT_COINS, districtById, districtSpots, districtsAt } from './districts';
 import { resolveGrowth } from './growth';
@@ -7,11 +7,13 @@ import { generateIsland, isBuildable } from './island';
 import { getLevel, type ObjectiveCondition } from './levels';
 import { CHEST_COINS, CLASSIC_MARVELS, MOONSTONE_POINTS, scatterMarvels } from './marvels';
 import { hasRelic } from './relics';
+import { netOfIsland, powerNets, isFuture, wasteShort } from './power';
 import { nextRandom, seedRng } from './rng';
-import { hasPolicy, isKind, isWater, recomputePollution, scoreCell, totalScore } from './scoring';
+import { hasPolicy, isBlocked, isKind, isWater, recomputePollution, scoreCell, totalScore } from './scoring';
 import {
   FREEZE_TURNS, STORMS, STORM_BONUS, STORM_COINS, STORM_DISTRICT, STORM_EVERY, STORM_MISS, STORM_WISH,
 } from './storms';
+import { maglevBlocked, maglevError, maglevPath } from './transit';
 import type {
   AgeInfo,
   Building,
@@ -22,7 +24,9 @@ import type {
   GameMode,
   GameState,
   Hex,
+  IslandPlan,
   Level,
+  MaglevLine,
   ObjectiveStatus,
   PlacementPreview,
   PolicyId,
@@ -60,6 +64,9 @@ const ARCADE_FIRE_TURN = 4;
 const FIRE_BURN_TURNS = 2;
 export const EXTINGUISH_COST = 3;
 export const BRIDGE_COST_PER_HEX = 4;
+/** Turns of warning before an unserved reactor leaks, and turns the ground around it stays fenced off. */
+export const LEAK_TURNS = 5;
+export const TAINT_TURNS = 15;
 const NEAR_REQUEST_KINDS: BuildingKind[] = ['garden', 'market', 'farm'];
 
 const HAND_SIZE = 4;
@@ -80,6 +87,7 @@ const POWER_CHOICES = 3;
 
 const ALL_KINDS = Object.keys(BUILDINGS) as BuildingKind[];
 const ageOfKind = (k: BuildingKind): number => AGES.findIndex((a) => a.id === BUILDINGS[k].age);
+const NUCLEAR = AGES.findIndex((a) => a.id === 'nuclear');
 
 /** Effective game mode, safe for old saves without `mode`. */
 export function gameMode(state: GameState): GameMode {
@@ -98,7 +106,7 @@ export function endlessTarget(seasonNum: number): number {
   return total;
 }
 
-/** Index into AGES: fixed in Arcade, Modern in Free, one age per AGE_TURNS otherwise. */
+/** Index into AGES: fixed in Arcade, the last in Free, one age per AGE_TURNS otherwise (only Endless goes past Modern). */
 const ageIndex = (state: GameState): number => {
   const mode = gameMode(state);
   if (mode === 'free') return AGES.length - 1;
@@ -106,19 +114,27 @@ const ageIndex = (state: GameState): number => {
     const lvl = getLevel(state.levelId);
     if (lvl) return Math.max(0, AGES.findIndex((a) => a.id === lvl.age));
   }
-  return Math.min(AGES.length - 1, Math.floor(state.turn / AGE_TURNS));
+  return Math.min(mode === 'endless' ? NUCLEAR : NUCLEAR - 1, Math.floor(state.turn / AGE_TURNS));
 };
 
 export function currentAge(state: GameState): AgeInfo {
   return AGES[ageIndex(state)];
 }
 
-/** Kinds that can be drawn: mode-specific rules. */
+/** Bridge types, roads, railways and maglevs: Free build and the Nuclear Age levels. */
+export const nuclearTools = (state: GameState): boolean =>
+  gameMode(state) === 'free' || (gameMode(state) === 'arcade' && ageIndex(state) === NUCLEAR);
+
+/** Kinds that can be drawn: mode-specific rules. A Megacity only comes with its island. */
 function eligibleKinds(state: GameState, age = ageIndex(state)): BuildingKind[] {
   const mode = gameMode(state);
-  if (mode === 'free') return ALL_KINDS;
-  if (mode === 'arcade') return ALL_KINDS.filter((k) => ageOfKind(k) <= age);
-  return [...BASE_KINDS, ...state.unlocked.filter((k) => ageOfKind(k) <= age)];
+  const byHand = ALL_KINDS.filter((k) => k !== 'megacity');
+  if (mode === 'free') return byHand;
+  // Before the Nuclear Age no level offers the newer kinds, even those of an earlier age.
+  if (mode === 'arcade') return byHand.filter((k) => ageOfKind(k) <= age && (age === NUCLEAR || !isFuture(k)));
+  const own = [...BASE_KINDS, ...state.unlocked.filter((k) => ageOfKind(k) <= age)];
+  if (mode !== 'endless') return own;
+  return [...own, ...byHand.filter((k) => isFuture(k) && k !== 'maglevhub' && ageOfKind(k) <= age)];
 }
 
 /** Arcade helper: boost bag copies of kinds directly needed by the level objective so 16-turn runs can draw them. */
@@ -160,6 +176,21 @@ function arcadeBoosts(state: GameState): Partial<Record<BuildingKind, number>> {
         if (cond.kind === 'tenement') bump('tenement', Math.max(10, cond.count * 2));
         if (cond.kind === 'pasture') bump('pasture', 6);
         if (cond.kind === 'solar') bump('solar', 6);
+        if (cond.kind === 'habspire' && (cond.minLevel ?? 1) >= 2) {
+          bump('habspire', 8);
+          bump('exchange', 4);
+          bump('market', 5);
+        }
+        break;
+      case 'maglevs':
+        bump('maglevhub', 4);
+        break;
+      case 'poweredAtEnd':
+        bump('solar', 4);
+        bump('reactor', 3);
+        break;
+      case 'noLeak':
+        bump('caskyard', 4);
         break;
       case 'kindOnEachIsland':
         bump(cond.kind, Math.max(4, lvl.islands.count * 2));
@@ -197,6 +228,9 @@ const HELPERS: Partial<Record<BuildingKind, BuildingKind[]>> = {
   factory: ['quarry'],
   fishinghut: ['market'],
   tenement: ['market', 'factory'],
+  habspire: ['exchange', 'market'],
+  exchange: ['habspire', 'railstation', 'maglevhub'],
+  reactor: ['isotopelab'],
 };
 
 /** Arcade: kinds that would move an unfinished objective forward (empty when none is about cards). */
@@ -220,7 +254,19 @@ export function neededKinds(state: GameState): Set<BuildingKind> {
         want.add('harbor');
         break;
       case 'connectAll':
-        if (lvl.islands.connection === 'ship' || lvl.islands.connection === 'mixed') want.add('harbor');
+        if (lvl.islands.connection === 'ship' || lvl.islands.connection === 'mixed') {
+          want.add('harbor');
+          if (nuclearTools(state)) want.add('maglevhub');
+        }
+        break;
+      case 'maglevs':
+        if (islandIds(state).some((id) => !isIslandConnected(state, id))) want.add('maglevhub');
+        break;
+      case 'poweredAtEnd':
+        for (const k of ['solar', 'reactor', 'hydro', 'coalplant'] as const) want.add(k);
+        break;
+      case 'noLeak':
+        if (wasteShort(state)) for (const k of ['caskyard', 'vault'] as const) want.add(k);
         break;
       case 'distinctKinds':
         for (const k of eligibleKinds(state)) if (!kinds.has(k)) want.add(k);
@@ -513,6 +559,11 @@ function computeConnectedIslands(state: GameState): number[] {
     const cb = state.cells[key(br.to)];
     if (ca && cb) link(ca.islandId ?? 0, cb.islandId ?? 0);
   }
+  for (const m of state.maglevs ?? []) {
+    const ca = state.cells[key(m.from)];
+    const cb = state.cells[key(m.to)];
+    if (ca && cb) link(ca.islandId ?? 0, cb.islandId ?? 0);
+  }
   for (const sr of shipRoutes(state)) link(sr.islands[0], sr.islands[1]);
 
   const seen = new Set<number>([0]);
@@ -534,7 +585,7 @@ export function isIslandConnected(state: GameState, islandId: number): boolean {
 }
 
 /** Updates `connectedIslands` and emits `islandConnected` for any newly linked islands. */
-function syncConnectivity(state: GameState, via: 'bridge' | 'ship', events: GameEvent[]): GameState {
+function syncConnectivity(state: GameState, via: 'bridge' | 'ship' | 'maglev', events: GameEvent[]): GameState {
   const prev = new Set(state.connectedIslands ?? [0]);
   const next = computeConnectedIslands(state);
   for (const id of next) {
@@ -543,57 +594,16 @@ function syncConnectivity(state: GameState, via: 'bridge' | 'ship', events: Game
   return { ...state, connectedIslands: next };
 }
 
-/** Coins for a bridge over `hexes` of sea. */
-export const bridgeCost = (state: GameState, hexes: number): number =>
-  gameMode(state) === 'free' ? 0 : hexes * (BRIDGE_COST_PER_HEX - (hasRelic(state, 'ferry-token') ? 1 : 0));
+/** A bridge runs over this hex. */
+const underBridge = (state: GameState, h: Hex): boolean => (state.bridges ?? []).some((b) => b.sea.some((x) => x.q === h.q && x.r === h.r));
 
-/** Why a bridge from `from` to `to` is illegal, or null when valid. */
-export function bridgeError(state: GameState, from: Hex, to: Hex): string | null {
-  if (state.phase !== 'placing') return `phase is ${state.phase}`;
-  const mode = gameMode(state);
-  if (mode !== 'free' && ageIndex(state) < 1) return 'bridges require Bronze Age';
-  const a = state.cells[key(from)];
-  const b = state.cells[key(to)];
-  if (!a || !b) return 'must connect two land cells';
-  if (a.terrain === 'water' || b.terrain === 'water') return 'cannot anchor a bridge on water';
-  const ia = a.islandId ?? 0;
-  const ib = b.islandId ?? 0;
-  if (ia === ib) return 'must connect two different islands';
-  if (!isIslandConnected(state, ia) && !isIslandConnected(state, ib)) return 'one end must be on a connected island';
-  const sea = straightBridgeSea(state.cells, from, to);
-  if (!sea) return 'must be a straight line of 1-3 sea hexes';
-  const exists = (state.bridges ?? []).some((br) => {
-    const same = (br.from.q === from.q && br.from.r === from.r && br.to.q === to.q && br.to.r === to.r);
-    const rev = (br.from.q === to.q && br.from.r === to.r && br.to.q === from.q && br.to.r === from.r);
-    return same || rev;
-  });
-  if (exists) return 'bridge already exists';
-  const cost = bridgeCost(state, sea.length);
-  if (state.coins < cost) return `need ${cost} coins`;
-  return null;
-}
-
-export const canBuildBridge = (state: GameState, from: Hex, to: Hex): boolean => bridgeError(state, from, to) === null;
-
-/** Builds a straight bridge across 1-3 sea hexes. Uses no turn. */
-export function buildBridge(state: GameState, from: Hex, to: Hex): StepResult {
-  const err = bridgeError(state, from, to);
-  if (err) throw new Error(`Cannot build bridge: ${err}`);
-  const sea = straightBridgeSea(state.cells, from, to)!;
-  const cost = bridgeCost(state, sea.length);
-  const bridge = { from: { q: from.q, r: from.r }, to: { q: to.q, r: to.r }, sea };
-  const events: GameEvent[] = [{ type: 'bridgeBuilt', from: bridge.from, to: bridge.to, sea, cost }];
-  let s: GameState = {
-    ...state,
-    coins: state.coins - cost,
-    bridges: [...(state.bridges ?? []), bridge],
-  };
-  s = syncConnectivity(s, 'bridge', events);
-  return { state: s, events };
-}
+/** A Harbor or (with maglevs) a Maglev Hub may go on an island that is not connected yet. */
+const opensIsland = (state: GameState, kind: BuildingKind): boolean =>
+  (kind === 'harbor' && shipsEnabled(state)) || (kind === 'maglevhub' && nuclearTools(state));
 
 /** Terrain and placement limits of a kind at `h`, as if the cell had `terrain`. */
 function kindFits(state: GameState, h: Hex, kind: BuildingKind, terrain: Terrain): boolean {
+  if (kind === 'megacity') return false; // only by raising its island
   const terrains = BUILDINGS[kind].terrains;
   if (terrains && !terrains.includes(terrain)) return false;
   switch (BUILDINGS[kind].limit) {
@@ -612,10 +622,10 @@ function kindFits(state: GameState, h: Hex, kind: BuildingKind, terrain: Terrain
 export function canPlace(state: GameState, h: Hex, kind?: BuildingKind): boolean {
   if (state.phase !== 'placing') return false;
   const c = state.cells[key(h)];
-  if (!c || c.locked || c.building !== null || !isBuildable(c.terrain)) return false;
+  if (!c || c.locked || c.building !== null || isBlocked(state, c) || !isBuildable(c.terrain)) return false;
   const iid = c.islandId ?? 0;
-  // On multi-island maps, only connected islands are buildable — except Harbors (Industrial+/Free) so far islands can open ship routes.
-  if (!isIslandConnected(state, iid) && !(kind === 'harbor' && shipsEnabled(state))) return false;
+  // On multi-island maps, only connected islands are buildable — except for what can open up a far island.
+  if (!isIslandConnected(state, iid) && !(kind && opensIsland(state, kind))) return false;
   return !kind || kindFits(state, h, kind, c.terrain);
 }
 
@@ -772,7 +782,7 @@ function runRequests(state: GameState, events: GameEvent[]): GameState {
   const reqEvery = gameMode(s) === 'arcade' ? ARCADE_REQUEST_EVERY : REQUEST_EVERY;
   const reqDelay = gameMode(s) === 'arcade' ? ARCADE_REQUEST_DELAY : REQUEST_DELAY;
   if (s.turn % reqEvery !== reqEvery - 1 || open.length >= MAX_REQUESTS) return s;
-  const homes = Object.values(s.cells).filter((c) => isHome(c.building) && !open.some((r) => r.at.q === c.q && r.at.r === c.r));
+  const homes = Object.values(s.cells).filter((c) => isHome(c.building) && c.building.kind !== 'megacity' && !open.some((r) => r.at.q === c.q && r.at.r === c.r));
   if (homes.length === 0) return s;
   let rng = s.rng;
   const roll = (n: number): number => {
@@ -889,7 +899,7 @@ const flammable = (c: Cell | undefined): c is Cell =>
   !c.locked &&
   c.burning === undefined &&
   c.terrain !== 'sand' &&
-  (c.terrain === 'forest' || (c.building !== null && c.building.kind !== 'garden'));
+  (c.terrain === 'forest' || (c.building !== null && c.building.kind !== 'garden' && c.building.kind !== 'megacity'));
 
 /** Touching a Well, or (for a building) within 2 of a Watchtower, keeps a cell from catching fire. */
 const fireSafe = (cells: Record<CellKey, Cell>, c: Cell): boolean =>
@@ -1005,6 +1015,72 @@ export function extinguish(state: GameState, h: Hex): StepResult {
   return { state: s, events: [{ type: 'extinguished', at: { q: h.q, r: h.r }, cost }] };
 }
 
+// ---- Waste and maglev upkeep ----------------------------------------------------------------------------------------
+
+/** One turn of reactor waste: warnings while it has no place to go, then a leak that fences off the ground around. */
+function runLeak(state: GameState, events: GameEvent[]): GameState {
+  let cells = state.cells;
+  for (const [k, c] of Object.entries(state.cells)) {
+    if (c.tainted === undefined || c.tainted > state.turn) continue;
+    if (cells === state.cells) cells = { ...cells };
+    const { tainted: _tainted, ...clean } = c;
+    cells[k] = clean;
+  }
+  const s = cells === state.cells ? state : { ...state, cells };
+  const short = powerNets(s).filter((n) => n.reactors > n.storage);
+  const { leakIn, ...calmed } = s;
+  if (short.length === 0) return leakIn === undefined ? s : calmed;
+  // The newest reactor on each of those nets is the one too many.
+  const sources = short.map((n) =>
+    Object.values(s.cells)
+      .filter((c) => c.building?.kind === 'reactor' && n.islands.includes(c.islandId ?? 0))
+      .reduce((a, b) => (b.building!.placedTurn >= a.building!.placedTurn ? b : a)),
+  );
+  const left = leakIn === undefined ? LEAK_TURNS + (hasRelic(s, 'lead-seal') ? 2 : 0) : leakIn - 1;
+  if (left > 0) {
+    for (const c of sources) events.push({ type: 'leakWarning', at: { q: c.q, r: c.r }, turns: left });
+    return { ...s, leakIn: left };
+  }
+  cells = { ...s.cells };
+  for (const c of sources) {
+    const sheltered = hexesInRadius(c, 2).some((n) => s.cells[key(n)]?.building?.kind === 'shelter');
+    const hit = sheltered ? [] : neighbors(c).filter((n) => (s.cells[key(n)]?.terrain ?? 'water') !== 'water');
+    for (const h of hit) cells[key(h)] = { ...cells[key(h)], tainted: s.turn + TAINT_TURNS };
+    events.push({ type: 'leak', at: { q: c.q, r: c.r }, cells: hit });
+  }
+  return { ...calmed, cells, stats: { ...s.stats, leaks: (s.stats.leaks ?? 0) + sources.length } };
+}
+
+/**
+ * After any change: maglevs that lost a building go, lines that a tower or mountain now blocks find a new way,
+ * and the leak countdown stops once the waste has a place again.
+ */
+function tidy(state: GameState, events: GameEvent[]): GameState {
+  let s = state;
+  let changed = false;
+  const lines: MaglevLine[] = [];
+  for (const m of s.maglevs ?? []) {
+    const gone = [m.from, m.to].find((h) => !s.cells[key(h)]?.building);
+    if (gone) {
+      events.push({ type: 'linkRemoved', what: 'maglev', at: gone });
+      changed = true;
+      continue;
+    }
+    const path = m.path.some((h) => maglevBlocked(s, h, [key(m.from), key(m.to)])) ? maglevPath(s, m.from, m.to) : null;
+    changed ||= !!path;
+    lines.push(path ? { ...m, path } : m);
+  }
+  if (changed) {
+    s = { ...s, maglevs: lines };
+    s = { ...s, connectedIslands: computeConnectedIslands(s) };
+  }
+  if (s.leakIn !== undefined && !wasteShort(s)) {
+    const { leakIn: _leakIn, ...calmed } = s;
+    s = calmed;
+  }
+  return s;
+}
+
 // ---- Arcade objectives & stars -------------------------------------------------------------------------------------
 
 /** "2 Bakeries", "3 Mills", "1 House". */
@@ -1081,8 +1157,9 @@ export function evaluateCondition(state: GameState, cond: ObjectiveCondition): O
       const floodOk = (state.stats.washedAway ?? 0) === 0 && (state.stats.floodShrank ?? 0) === 0;
       if (cond.hazard === 'fire') return { done: fireOk, label: 'No fire losses', current: fireOk ? 1 : 0, needed: 1 };
       if (cond.hazard === 'flood') return { done: floodOk, label: 'No flood losses', current: floodOk ? 1 : 0, needed: 1 };
-      const ok = fireOk && floodOk;
-      return { done: ok, label: 'No flood or fire losses', current: ok ? 1 : 0, needed: 1 };
+      // Where reactors can stand, a leak is a hazard too.
+      const ok = fireOk && floodOk && !state.stats.leaks;
+      return { done: ok, label: nuclearTools(state) ? 'No flood, fire or leak losses' : 'No flood or fire losses', current: ok ? 1 : 0, needed: 1 };
     }
     case 'distinctKinds': {
       const cur = new Set(buildings.map(({ b }) => b.kind)).size;
@@ -1103,8 +1180,26 @@ export function evaluateCondition(state: GameState, cond: ObjectiveCondition): O
       return { done: count === 0, label: `No ${bName(cond.kind)} standing`, current: count === 0 ? 1 : 0, needed: 1 };
     }
     case 'allAges': {
-      const ages = new Set(buildings.map(({ b }) => BUILDINGS[b.kind].age));
-      return { done: ages.size >= AGES.length, label: 'Represent every age', current: ages.size, needed: AGES.length };
+      // The six ages before the Nuclear Age.
+      const ages = new Set(buildings.map(({ b }) => BUILDINGS[b.kind].age).filter((a) => a !== 'nuclear'));
+      return { done: ages.size >= NUCLEAR, label: 'Represent every age', current: ages.size, needed: NUCLEAR };
+    }
+    case 'maglevs': {
+      const cur = (state.maglevs ?? []).length;
+      return { done: cur >= cond.count, label: cond.count === 1 ? 'Build a maglev' : `Build ${cond.count} maglevs`, current: cur, needed: cond.count };
+    }
+    case 'ways': {
+      const cur = Object.values(state.cells).filter((c) => c.way === cond.way).length;
+      const name = cond.way === 'road' ? 'road' : 'rail';
+      return { done: cur >= cond.count, label: `Lay ${cond.count} ${name} ${cond.count === 1 ? 'hex' : 'hexes'}`, current: cur, needed: cond.count };
+    }
+    case 'poweredAtEnd': {
+      const ok = powerNets(state).every((n) => !n.short);
+      return { done: ok, label: 'No power shortage', current: ok ? 1 : 0, needed: 1 };
+    }
+    case 'noLeak': {
+      const ok = !state.stats.leaks;
+      return { done: ok, label: 'No reactor leak', current: ok ? 1 : 0, needed: 1 };
     }
     case 'grow':
       return { done: state.stats.grown >= cond.count, label: `Grow ${cond.count} buildings`, current: state.stats.grown, needed: cond.count };
@@ -1151,6 +1246,12 @@ export function hasPlayableAction(state: GameState): boolean {
   if (state.hand.some((card) => cells.some((c) => canPlace(state, c, card.kind)))) return true;
   if (state.rerolls > 0 && cells.some((c) => canPlace(state, c))) return true;
   if (cells.some((c) => canBuy(state, c))) return true;
+  // A maglev out to a building on an unconnected island opens more room.
+  if (gameMode(state) === 'arcade' && nuclearTools(state)) {
+    const built = cells.filter((c) => c.building);
+    const far = built.filter((c) => !isIslandConnected(state, c.islandId ?? 0));
+    if (far.some((to) => built.some((from) => maglevError(state, from, to) === null))) return true;
+  }
   for (const id of state.powers ?? []) {
     if (id === 'rain-charm') return true;
     for (const c of cells) {
@@ -1210,7 +1311,9 @@ export function place(state: GameState, handIndex: number, h: Hex): StepResult {
     s = runFlood(s, events);
     s = runFire(s, events);
     s = runStorm(s, events);
+    s = runLeak(s, events);
   }
+  s = tidy(s, events);
   s = { ...s, cells: recomputePollution(s.cells) };
   s.score = totalScore(s);
 
@@ -1278,7 +1381,7 @@ function goalsMet(s: GameState): boolean {
 /** An objective that no extra turn can repair (a loss that already happened). */
 function objectiveBroken(s: GameState): boolean {
   const lvl = s.levelId !== undefined ? getLevel(s.levelId) : undefined;
-  return !!lvl?.objective.some((c) => (c.type === 'surviveHazard' || c.type === 'noCottageDrop') && !evaluateCondition(s, c).done);
+  return !!lvl?.objective.some((c) => (c.type === 'surviveHazard' || c.type === 'noCottageDrop' || c.type === 'noLeak') && !evaluateCondition(s, c).done);
 }
 
 /** Judges the season: win, loss, borrowed time, or on to the Town Council and the next season. */
@@ -1397,7 +1500,7 @@ function markStorm(state: GameState): GameState {
   };
   const open = Object.values(state.cells).filter(
     (c) =>
-      !c.locked && isBuildable(c.terrain) && isIslandConnected(state, c.islandId ?? 0) &&
+      !c.locked && !isBlocked(state, c) && isBuildable(c.terrain) && isIslandConnected(state, c.islandId ?? 0) &&
       (!info.coastOnly || neighbors(c).some((n) => isWater(state.cells[key(n)] ?? null))),
   );
   const marks: Hex[] = [];
@@ -1519,7 +1622,9 @@ export function placeAny(state: GameState, kind: BuildingKind, h: Hex): StepResu
     s = runRecovery(s, events);
     s = runFlood(s, events);
     s = runFire(s, events);
+    s = runLeak(s, events);
   }
+  s = tidy(s, events);
   s = { ...s, cells: recomputePollution(s.cells) };
   s.score = totalScore(s);
 
@@ -1534,7 +1639,8 @@ export function placeAny(state: GameState, kind: BuildingKind, h: Hex): StepResu
 /** Rescores after a building changed outside a turn, reporting each cell's score change. */
 function rescore(state: GameState, next: GameState, events: GameEvent[]): GameState {
   const before = buildingScores(state);
-  const s: GameState = { ...next, cells: recomputePollution(next.cells) };
+  const tidied = tidy(next, events);
+  const s: GameState = { ...tidied, cells: recomputePollution(tidied.cells) };
   s.score = totalScore(s);
   const after = buildingScores(s);
   for (const ck of new Set([...before.keys(), ...after.keys()])) {
@@ -1542,6 +1648,20 @@ function rescore(state: GameState, next: GameState, events: GameEvent[]): GameSt
     if (delta !== 0) events.push({ type: 'scoreDelta', at: { q: s.cells[ck].q, r: s.cells[ck].r }, delta });
   }
   return s;
+}
+
+/** Scores a change to bridges, roads, railways or maglevs. No turn is used; a new maglev can set off growth. */
+export function applyLinkChange(state: GameState, next: GameState, events: GameEvent[], via?: 'bridge' | 'maglev'): StepResult {
+  let s = via ? syncConnectivity(next, via, events) : { ...next, connectedIslands: computeConnectedIslands(next) };
+  if (via === 'maglev') {
+    s = growAll(s, events);
+    if (s.storm && s.storm.hp > 0) {
+      s = damageStorm(s, events.reduce((n, e) => n + (e.type === 'grew' ? e.chainStep : 0), 0), events);
+    }
+  }
+  s = rescore(state, s, events);
+  if (gameMode(s) !== 'free' && s.score > state.score) s = settle(s, state.score, events);
+  return { state: s, events };
 }
 
 /** Free-build: price of raising the building at `h` one level, or null when it is missing, burning or at its top level. */
@@ -1570,13 +1690,35 @@ export function upgradeBuilding(state: GameState, h: Hex): StepResult {
   return { state: rescore(state, raised, events), events };
 }
 
-/** Free-build: clears the building at `h`. Uses no turn and refunds nothing. */
+/** Some reactor on this Cask Yard's net would be left with nowhere to put its waste. */
+function caskNeeded(state: GameState, c: Cell): boolean {
+  if (c.building?.kind !== 'caskyard') return false;
+  const net = netOfIsland(state, c.islandId ?? 0)!;
+  return net.reactors > net.storage - 2;
+}
+
+const CASK_NEEDED = 'The reactors still need this Cask Yard';
+
+/** Why the building at `h` can't be removed, or null when it can. */
+export function removeError(state: GameState, h: Hex): string | null {
+  const c = state.cells[key(h)];
+  if (gameMode(state) !== 'free' || !c?.building) return 'There is nothing to remove';
+  return caskNeeded(state, c) ? CASK_NEEDED : null;
+}
+
+/** Free-build: clears the building at `h` (and the maglevs that end there). Uses no turn and refunds nothing. */
 export function removeBuilding(state: GameState, h: Hex): StepResult {
   const k = key(h);
-  const c = state.cells[k];
-  if (gameMode(state) !== 'free' || !c?.building) throw new Error(`Nothing to remove at ${k}`);
-  const cleared = { ...state, cells: { ...state.cells, [k]: { ...calm(c), building: null } } };
-  cleared.requests = state.requests.filter((r) => key(r.at) !== k);
+  const err = removeError(state, h);
+  if (err) throw new Error(`Cannot remove at ${k}: ${err}`);
+  const cells = { ...state.cells, [k]: { ...calm(state.cells[k]), building: null } };
+  // A Megacity gives its whole island back.
+  for (const [ck, c] of Object.entries(cells)) {
+    if (c.annex !== k) continue;
+    const { annex: _annex, ...free } = c;
+    cells[ck] = free;
+  }
+  const cleared = { ...state, cells, requests: state.requests.filter((r) => key(r.at) !== k) };
   const events: GameEvent[] = [];
   const s = rescore(state, cleared, events);
   return { state: { ...s, connectedIslands: computeConnectedIslands(s) }, events };
@@ -1593,37 +1735,43 @@ export function setFreeHazards(state: GameState, enabled: boolean): GameState {
   if (enabled) return { ...state, freeHazards: true };
   const cells: Record<CellKey, Cell> = {};
   for (const [k, c] of Object.entries(state.cells)) {
-    cells[k] = c.burning !== undefined || c.fireWarning || c.floodWarning ? { ...calm(c), fireWarning: false, floodWarning: false } : c;
+    const { tainted: _tainted, ...clean } = c;
+    cells[k] = c.burning !== undefined || c.fireWarning || c.floodWarning ? { ...calm(clean), fireWarning: false, floodWarning: false } : clean;
   }
-  return { ...state, cells, freeHazards: false };
+  const { leakIn: _leakIn, ...rest } = state;
+  const s: GameState = { ...rest, cells, freeHazards: false };
+  s.score = totalScore(s);
+  return s;
 }
 
-/** Radius of a raised island: 19 hexes. */
-export const FREE_ISLAND_RADIUS = 2;
+/** Radius of a raised island, by plan (natural: 19 hexes). */
+export const ISLAND_RADIUS: Record<IslandPlan, number> = { natural: 2, power: 2, city: 3, megacity: 1 };
+export const FREE_ISLAND_RADIUS = ISLAND_RADIUS.natural;
 /** No island cell may lie farther than this many hexes from the map origin. */
-export const FREE_MAP_RADIUS = 13;
+export const FREE_MAP_RADIUS = 26;
 
-/** The 19 hexes a new island would cover when raised around `center`. */
-export const islandFootprint = (center: Hex): Hex[] => hexesInRadius(center, FREE_ISLAND_RADIUS);
+/** The hexes a new island would cover when raised around `center`. */
+export const islandFootprint = (center: Hex, plan: IslandPlan = 'natural'): Hex[] => hexesInRadius(center, ISLAND_RADIUS[plan]);
 
 /** Why an island cannot be raised around `center`, or null when valid. */
-export function islandError(state: GameState, center: Hex): string | null {
+export function islandError(state: GameState, center: Hex, plan: IslandPlan = 'natural'): string | null {
   if (gameMode(state) !== 'free') return 'islands are only raised in free build';
   if (state.phase !== 'placing') return `phase is ${state.phase}`;
   const origin = { q: 0, r: 0 };
-  for (const h of islandFootprint(center)) {
+  for (const h of islandFootprint(center, plan)) {
     if (state.cells[key(h)]) return 'needs open sea';
     if (neighbors(h).some((n) => state.cells[key(n)])) return 'leave a hex of sea between islands';
     if (distance(origin, h) > FREE_MAP_RADIUS) return 'too far out to sea';
+    if (underBridge(state, h)) return 'a bridge crosses there';
   }
   return null;
 }
 
-export const canRaiseIsland = (state: GameState, center: Hex): boolean => islandError(state, center) === null;
+export const canRaiseIsland = (state: GameState, center: Hex, plan?: IslandPlan): boolean => islandError(state, center, plan) === null;
 
-/** Free-build: raises a new island (grass inside, mostly sand ring, maybe a grove) from the sea. Uses no turn. */
-export function raiseIsland(state: GameState, center: Hex): StepResult {
-  const err = islandError(state, center);
+/** Free-build: raises a new island from the sea (a Megacity comes with its island). Uses no turn. */
+export function raiseIsland(state: GameState, center: Hex, plan: IslandPlan = 'natural'): StepResult {
+  const err = islandError(state, center, plan);
   if (err) throw new Error(`Cannot raise island: ${err}`);
   let rng = state.rng;
   const rand = (): number => {
@@ -1632,30 +1780,47 @@ export function raiseIsland(state: GameState, center: Hex): StepResult {
     return v;
   };
   const islandId = Math.max(...islandIds(state)) + 1;
+  const radius = ISLAND_RADIUS[plan];
   const cells: Record<CellKey, Cell> = { ...state.cells };
-  const fresh: Cell[] = islandFootprint(center).map((h) => {
-    const ring = distance(center, h) === FREE_ISLAND_RADIUS;
+  const fresh: Cell[] = islandFootprint(center, plan).map((h) => {
+    const ring = distance(center, h) === radius;
+    const beach = plan === 'natural' ? ring && rand() < 0.8 : plan === 'power' || ring;
     const c: Cell = {
-      q: h.q, r: h.r, terrain: ring && rand() < 0.8 ? 'sand' : 'grass', variety: rand(),
+      q: h.q, r: h.r, terrain: beach ? 'sand' : 'grass', variety: rand(),
       building: null, locked: false, polluted: false, floodWarning: false, islandId,
     };
     cells[key(h)] = c;
     return c;
   });
-  // One small grove just inside the beach (never the centre, so the middle stays buildable).
-  if (rand() < 0.7) {
-    const inner = fresh.filter((c) => distance(center, c) === 1);
-    const first = inner[Math.floor(rand() * inner.length)];
-    first.terrain = 'forest';
-    if (rand() < 0.5) {
-      const next = neighbors(first).map((n) => cells[key(n)]).filter((c) => c && c.islandId === islandId && distance(center, c) === 1 && c.terrain === 'grass');
-      if (next.length) next[Math.floor(rand() * next.length)].terrain = 'forest';
+  if (plan === 'natural') {
+    // One small grove just inside the beach (never the centre, so the middle stays buildable).
+    if (rand() < 0.7) {
+      const inner = fresh.filter((c) => distance(center, c) === 1);
+      const first = inner[Math.floor(rand() * inner.length)];
+      first.terrain = 'forest';
+      if (rand() < 0.5) {
+        const next = neighbors(first).map((n) => cells[key(n)]).filter((c) => c && c.islandId === islandId && distance(center, c) === 1 && c.terrain === 'grass');
+        if (next.length) next[Math.floor(rand() * next.length)].terrain = 'forest';
+      }
     }
+    if (!fresh.some((c) => c.terrain === 'sand')) fresh.find((c) => distance(center, c) === radius)!.terrain = 'sand';
+  } else if (plan === 'power') {
+    // A lagoon of three touching hexes, and rock on every other corner of the shore.
+    const turn = Math.floor(rand() * 6);
+    const around = neighbors(center);
+    for (const h of [center, around[turn], around[(turn + 1) % 6]]) cells[key(h)].terrain = 'water';
+    const first = rand() < 0.5 ? 0 : 1;
+    for (let i = first; i < 6; i += 2) {
+      cells[key({ q: center.q + 2 * (around[i].q - center.q), r: center.r + 2 * (around[i].r - center.r) })].terrain = 'mountain';
+    }
+  } else if (plan === 'megacity') {
+    const home = key(center);
+    for (const c of fresh) if (key(c) !== home) c.annex = home;
+    cells[home].building = { kind: 'megacity', level: 1, placedTurn: state.turn };
   }
-  if (!fresh.some((c) => c.terrain === 'sand')) fresh.find((c) => distance(center, c) === FREE_ISLAND_RADIUS)!.terrain = 'sand';
-  const s: GameState = { ...state, rng, cells };
   const events: GameEvent[] = [{ type: 'islandRaised', islandId, at: { q: center.q, r: center.r }, cells: fresh.map((c) => ({ q: c.q, r: c.r })) }];
-  return { state: { ...s, connectedIslands: computeConnectedIslands(s) }, events };
+  const risen: GameState = { ...state, rng, cells };
+  return { state: rescore(state, { ...risen, connectedIslands: computeConnectedIslands(risen) }, events), events };
 }
 
 export function reroll(state: GameState): StepResult {
@@ -1792,10 +1957,11 @@ function checkPowerError(state: GameState, id: PowerId, a: PowerArgs, requireHel
   const kindOk = !!a.kind && powerKinds(state).includes(a.kind);
   switch (id) {
     case 'wild-plot':
-      if (c.building) return 'cell is not empty';
+      if (c.building || isBlocked(state, c)) return 'cell is not empty';
+      if (underBridge(state, c)) return 'a bridge runs over it';
       if (!kindOk) return 'kind not available';
-      // Like canPlace: only connected islands are open to building (a Harbor may open a ship route once ships are enabled).
-      if (!isIslandConnected(state, c.islandId ?? 0) && !(a.kind === 'harbor' && shipsEnabled(state))) return 'island is not connected';
+      // Like canPlace: only connected islands are open to building (bar a Harbor or Maglev Hub).
+      if (!isIslandConnected(state, c.islandId ?? 0) && !opensIsland(state, a.kind!)) return 'island is not connected';
       return kindFits(state, c, a.kind!, 'grass') ? null : `${a.kind} cannot go here`;
     case 'axe':
       return c.terrain === 'forest' ? null : 'not a forest';
@@ -1803,13 +1969,18 @@ function checkPowerError(state: GameState, id: PowerId, a: PowerArgs, requireHel
       return c.terrain === 'mountain' ? null : 'not a mountain';
     case 'drain':
       if (c.terrain !== 'water') return 'not water';
+      if (underBridge(state, c)) return 'a bridge runs over it';
       return neighbors(c).every((n) => state.cells[key(n)]) ? null : 'the sea cannot be drained';
     case 'remodel':
       if (!c.building || c.burning !== undefined) return 'no building to remodel';
+      if (c.building.kind === 'megacity') return 'a Megacity cannot be remodelled';
+      if (isBlocked(state, c)) return 'this ground is fenced off';
+      if (caskNeeded(state, c)) return CASK_NEEDED;
       if (!kindOk || a.kind === c.building.kind) return 'kind not available';
       return kindFits(state, c, a.kind!, c.terrain) ? null : `${a.kind} cannot go here`;
     case 'move': {
       if (!c.building || c.burning !== undefined) return 'no building to move';
+      if (c.building.kind === 'megacity') return 'a Megacity cannot be moved';
       if (!a.to || (a.to.q === c.q && a.to.r === c.r)) return 'no target cell';
       const emptied = { ...state, cells: { ...state.cells, [key(c)]: { ...c, building: null } } };
       return canPlace(emptied, a.to, c.building.kind) ? null : 'cannot move there';
@@ -1882,6 +2053,7 @@ function applyPower(state: GameState, id: PowerId, a: PowerArgs, consume: boolea
     const hit = events.reduce((n, e) => n + (e.type === 'grew' ? e.chainStep : e.type === 'district' ? STORM_DISTRICT : 0), 0);
     s = damageStorm(s, hit, events);
   }
+  s = tidy(s, events);
   s = { ...s, cells: recomputePollution(s.cells) };
   s.score = totalScore(s);
   const after = buildingScores(s);

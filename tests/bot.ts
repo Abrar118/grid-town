@@ -1,6 +1,6 @@
 import {
-  BLESSING_COST, arcadeStars, buildBridge, buyBlessing, buyLand, canBuy, canBuyBlessing, canExtinguish, canPlace, choosePolicy,
-  choosePower, distance, extinguish, newGame, objectiveProgress, place, powerKinds, powerError, previewPlacement, reroll, suggestMove, usePower,
+  BLESSING_COST, arcadeStars, buildBridge, buildMaglev, buyBlessing, buyLand, canBuy, canBuyBlessing, canExtinguish, canPlace, choosePolicy,
+  choosePower, distance, extinguish, layWay, newGame, objectiveProgress, place, powerKinds, powerError, previewPlacement, reroll, suggestMove, usePower,
 } from '../src/core';
 import type { GameState, PolicyId, PowerArgs, PowerId, UnlockableKind } from '../src/core';
 
@@ -135,6 +135,8 @@ export function playArcadeBot(levelId: number, seed: number, opts: { ignoreTarge
     if (!move || move.type === 'undo') throw new Error(`No advice on level ${levelId} seed ${seed}`);
     if (move.type === 'place') state = place(state, move.handIndex, move.at).state;
     else if (move.type === 'bridge') state = buildBridge(state, move.from, move.to).state;
+    else if (move.type === 'maglev') state = buildMaglev(state, move.from, move.to).state;
+    else if (move.type === 'way') state = layWay(state, move.at, move.way).state;
     else if (move.type === 'extinguish') state = extinguish(state, move.at).state;
     else state = reroll(state).state;
   }

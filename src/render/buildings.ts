@@ -14,8 +14,13 @@ export interface BuildCtx {
   detail?: MeshDetail;
 }
 
+/** Buildings are drawn this much larger than they were modelled. */
+export const BUILD_SCALE = 1.25;
+
 export interface BuildingModel {
   group: THREE.Group;
+  /** Short of power: the window lights stay dark. */
+  setPowered(on: boolean): void;
   /** Meshes that belong in the pick list (not puffs). */
   meshes: THREE.Mesh[];
   tick?(t: number): void;
@@ -123,6 +128,33 @@ const PUFFS: Record<string, PuffSpec[]> = {
   smithy2: [smoke(-0.18, 1.12, -0.22, 0.28, 1.6, 0.65), smoke(0.18, 1.12, -0.22, 0.32, 1.6, 0.65)],
   factory1: [smoke(-0.22, 1.05, -0.2, 0.26, 1.7), smoke(-0.08, 1.05, -0.22, 0.31, 1.7)],
   factory2: [smoke(-0.26, 1.05, -0.22, 0.26, 1.7), smoke(-0.12, 1.05, -0.24, 0.31, 1.7), smoke(0.44, 0.56, -0.22, 0.22, 1.8, 0.5)],
+  coalplant1: [smoke(-0.33, 1.33, -0.3, 0.24, 1.9, 0.7), smoke(-0.07, 1.2, -0.37, 0.29, 1.7, 0.65)],
+  // steam rolling out of the cooling tower
+  reactor2: [
+    {
+      n: 7,
+      speed: 0.13,
+      place: (i, ph, o) => {
+        o.x = ph * 0.3 + Math.sin(ph * 5 + i * 2.4) * 0.05;
+        o.y = 1.64 + ph * 0.75;
+        o.z = -0.27 + Math.cos(i * 2.1) * 0.05;
+        o.s = 2.3 + ph * 3;
+        o.a = (1 - ph) * 0.75 * Math.min(1, ph * 7);
+      },
+    },
+  ],
+  // spray at the foot of the three spillways
+  hydro1: [-0.27, 0, 0.27].map((x, s) => ({
+    n: 3,
+    speed: 0.75,
+    place: (i: number, ph: number, o: Puff) => {
+      o.x = x + Math.sin(i * 2.6 + s) * 0.04;
+      o.y = 0.07 + Math.sin(ph * Math.PI) * 0.07;
+      o.z = 0.12 + 0.5 * x * x + ph * 0.07;
+      o.s = 0.25 + ph * 0.45;
+      o.a = (1 - ph) * 0.75;
+    },
+  })),
 };
 
 /** Where the windmill sails turn. */
@@ -146,6 +178,7 @@ export function createBuilding(kind: BuildingKind, level: Level, ctx: BuildCtx):
   const meshes: THREE.Mesh[] = [];
   let tick: ((t: number) => void) | undefined;
   let winMat: THREE.MeshLambertMaterial | null = null;
+  let powered = true;
 
   const add = (geo: THREE.BufferGeometry | undefined, mat: THREE.Material, bucket: string, shadow: boolean, into: THREE.Object3D = group): void => {
     if (!geo) return;
@@ -159,8 +192,9 @@ export function createBuilding(kind: BuildingKind, level: Level, ctx: BuildCtx):
 
   if (parts.lit) add(parts.lit, materialFor(name, 'lit'), 'lit', true);
   if (parts.leaf) add(parts.leaf, materialFor(name, 'leaf'), 'leaf', true);
-  add(parts.glow, ctx.mats.glow, 'glow', false);
-  add(parts.glass, ctx.mats.glass, 'glass', false);
+  // glow parts carry their own colour (warm lamps, teal light lines)
+  add(parts.glow, parts.glow?.getAttribute('color') ? ctx.mats.neon : ctx.mats.glow, 'glow', false);
+  add(parts.glass, name.startsWith('maglevhub') ? ctx.mats.dome : ctx.mats.glass, 'glass', false);
   if (parts.win) {
     // Window panes get their own material so each building can switch its lights on at a slightly different time.
     winMat = ctx.mats.win.clone();
@@ -204,7 +238,7 @@ export function createBuilding(kind: BuildingKind, level: Level, ctx: BuildCtx):
     const inner = tick;
     tick = (t) => {
       inner?.(t);
-      wm.emissiveIntensity = smoothstep(0.14 + d * 0.3, 0.42 + d * 0.3, U.night.value) * 2.4;
+      wm.emissiveIntensity = powered ? smoothstep(0.14 + d * 0.3, 0.42 + d * 0.3, U.night.value) * 1.55 : 0;
     };
   }
 
@@ -212,6 +246,9 @@ export function createBuilding(kind: BuildingKind, level: Level, ctx: BuildCtx):
     group,
     meshes,
     tick,
+    setPowered: (on) => {
+      powered = on;
+    },
     dispose: () => {
       // model geometry and textures are shared between all buildings of a kind
       for (const g of extraGeoms) g.dispose();

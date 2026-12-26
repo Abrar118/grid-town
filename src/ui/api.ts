@@ -1,8 +1,9 @@
-import type { BuildingKind, GameState, Level, PolicyId, PowerId, PlacementPreview, RelicId, ScoreBreakdown, Hex, Cell, DistrictId, StormStrike } from '../core/types';
+import type { BridgeType, BuildingKind, GameState, Hex, IslandPlan, Level, PolicyId, PowerId, PlacementPreview, RelicId, ScoreBreakdown, Cell, DistrictId, StormStrike } from '../core/types';
 import type { GrowthNeed } from '../core/growth';
 import type { GraphicsSettings } from '../render/graphics';
 import type { ArcadeProgress, EndlessBest } from '../storage';
 import type { StoryScene } from './arcade';
+import type { LinkTool } from './nuclear-ui';
 import type { KindRequest } from './powers';
 import type { PowerMode } from './powers-logic';
 import type { World } from './world';
@@ -35,6 +36,12 @@ export interface UIHandlers {
   onSelectFreeKind(kind: BuildingKind | null): void;
   /** Free build: aim (true) or cancel (false) raising a new island. */
   onSelectFreeIsland(on: boolean): void;
+  /** Free build: pick which island plan to raise. */
+  onSelectIslandPlan(plan: IslandPlan): void;
+  /** Free build / Nuclear Arcade: pick a link tool (null cancels). */
+  onSelectLinkTool(tool: LinkTool | null): void;
+  /** Free build / Nuclear Arcade: pick which bridge type to build. */
+  onSelectBridgeType(type: BridgeType): void;
   /** Free build: open (or close) a placed building's details, raise it a level for coins, or clear it. */
   onInspect(hex: Hex | null): void;
   onUpgrade(hex: Hex): void;
@@ -98,6 +105,9 @@ export interface RunSummary {
 export interface FreeView {
   undos: number;
   inspect: Hex | null;
+  linkTool?: LinkTool | null;
+  bridgeType?: BridgeType;
+  islandPlan?: IslandPlan;
 }
 
 export interface TooltipInfo {

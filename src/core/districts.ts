@@ -1,6 +1,6 @@
 import { key, neighbors } from './hex';
 import { isBuildable } from './island';
-import { isKind } from './scoring';
+import { isBlocked, isKind } from './scoring';
 import type { BuildingKind, DistrictId, DistrictInfo, GameState, Hex } from './types';
 
 /** Coins paid with every district. */
@@ -66,7 +66,7 @@ export function districtSpots(state: GameState): { id: DistrictId; kind: Buildin
   const left = DISTRICTS.filter((x) => !have.has(x.id));
   const spots = new Map<string, { id: DistrictId; kind: BuildingKind; at: Hex }>();
   for (const c of Object.values(state.cells)) {
-    if (c.building || c.locked || !isBuildable(c.terrain)) continue;
+    if (c.building || c.locked || isBlocked(state, c) || !isBuildable(c.terrain)) continue;
     const ring = neighbors(c);
     for (let i = 0; i < 6; i++) {
       const a = state.cells[key(ring[i])]?.building;

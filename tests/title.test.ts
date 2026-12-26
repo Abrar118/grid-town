@@ -38,9 +38,14 @@ describe('title menu', () => {
     for (const m of ['random', 'daily', 'endless', 'endless-new', 'free', 'free-new']) expect(html).toContain(`data-mode="${m}"`);
   });
 
-  it('does not offer Free build to a new player', () => {
-    expect(keys(info(), 'quick')).toEqual(['random', 'daily', 'endless', 'back']);
+  it('always offers Free build, worded for players with or without a saved town', () => {
+    expect(keys(info(), 'quick')).toEqual(['random', 'daily', 'endless', 'free', 'back']);
+    const freshFree = title.titleMenus(info()).quick.find((it) => it.key === 'free')!;
+    expect(freshFree.label).toBe('Free build');
+    expect(freshFree.hidden).toBeFalsy();
     expect(title.menuHtml(info())).not.toContain('data-mode="free-new"');
+    const savedFree = title.titleMenus(info({ hasFreeTown: true })).quick.find((it) => it.key === 'free')!;
+    expect(savedFree.label).toBe('My free town');
     expect(keys(info({ hasFreeTown: true }), 'quick')).toContain('free-new');
   });
 

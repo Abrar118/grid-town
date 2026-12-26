@@ -55,6 +55,18 @@ const JOB: Record<BuildingKind | 'soldier' | 'envoy' | 'sailor' | 'idle', string
   well: LEAF,
   park: LEAF,
   hospital: HOUSE_PLUS,
+  coalplant: `<circle cx="9" cy="5" r="3" fill="#cfd4d6"/><circle cx="20" cy="4" r="2.500" fill="#cfd4d6"/><path d="M6 19V9h5v10M17 19V8h5v11" fill="#8c949c"/><path d="M4 19h24v10H4z" fill="#b9573f"/><g fill="#ffd75e"><rect x="8" y="22" width="4" height="4"/><rect x="20" y="22" width="4" height="4"/></g>`,
+  hydro: `<path d="M3 10h26v19H3z" fill="#d8cfc0"/><path d="M7 10v19M13 10v19M19 10v19M25 10v19" fill="none" stroke="#6fb3d6" stroke-width="3"/><path d="M3 10q13-6 26 0" fill="none" stroke="#f4efe4" stroke-width="3"/><path d="M3 26q6 4 13 0t13 0v3H3z" fill="#6fb3d6"/>`,
+  reactor: `<path d="M7 29V15a9 9 0 0 1 18 0v14z" fill="#f4efe4"/><path d="M7 17h18" fill="none" stroke="#f2c14e" stroke-width="3"/><path d="M3 29h26" fill="none" stroke-width="3"/><circle cx="16" cy="12" r="3" fill="#5fe0d2"/><rect x="13" y="21" width="6" height="8" fill="#9aa5ae"/>`,
+  caskyard: `<rect x="3" y="23" width="26" height="6" rx="1.500" fill="#9aa5ae"/><g fill="#d8cfc0"><rect x="5" y="9" width="6" height="14" rx="2"/><rect x="13" y="9" width="6" height="14" rx="2"/><rect x="21" y="9" width="6" height="14" rx="2"/></g><path d="M5 14h6M13 14h6M21 14h6M5 19h6M13 19h6M21 19h6" fill="none" stroke="#f5c12e" stroke-width="2.500"/>`,
+  vault: `<path d="M3 29C3 14 9 6 16 6s13 8 13 23z" fill="#9aa5ae"/><circle cx="16" cy="21" r="7" fill="#cfd8dd"/><path d="M16 14v14M9 21h14" fill="none" stroke="#3b424d" stroke-width="2"/>`,
+  isotopelab: `<rect x="4" y="16" width="24" height="13" rx="2" fill="#f4efe4"/><path d="M9 16a7 7 0 0 1 14 0z" fill="#9fdce6"/><path d="M5 20h22" fill="none" stroke="#5fe0d2" stroke-width="2.500"/><circle cx="16" cy="24" r="2.500" fill="#5fe0d2"/>`,
+  shelter: `<path d="M3 28C3 16 9 11 16 11s13 5 13 17z" fill="#6fae46"/><path d="M10 28v-8a6 6 0 0 1 12 0v8z" fill="#9aa5ae"/><path d="M16 20v8M11 24h10" fill="none" stroke="#3b424d" stroke-width="2"/><circle cx="16" cy="8" r="2" fill="#f5c12e"/>`,
+  habspire: `<path d="M12 29V9h8v20M7 29V15h18v14" fill="#dcc29a"/><path d="M14 9V4h4v5" fill="#f2c14e"/><g fill="#5fe0d2" stroke="none"><rect x="10" y="18" width="3" height="2"/><rect x="19" y="18" width="3" height="2"/><rect x="10" y="22" width="3" height="2"/><rect x="19" y="22" width="3" height="2"/><rect x="14.500" y="12" width="3" height="2"/></g>`,
+  exchange: `<rect x="5" y="10" width="9" height="19" rx="1" fill="#3b424d"/><rect x="18" y="6" width="9" height="23" rx="1" fill="#5b6675"/><path d="M5 14h9M18 11h9M18 17h9" fill="none" stroke="#f2c14e" stroke-width="2"/><path d="M8 19h3M8 24h3M21 22h3" fill="none" stroke="#9fdce6" stroke-width="2"/>`,
+  skyfarm: `<path d="M16 4v25" fill="none" stroke="#9aa5ae" stroke-width="3"/><g fill="#6fae46"><rect x="5" y="22" width="22" height="5" rx="2"/><rect x="7" y="14" width="18" height="5" rx="2"/><rect x="9" y="6" width="14" height="5" rx="2"/></g><path d="M6 23h20M8 15h16M10 7h12" fill="none" stroke="#f2c14e" stroke-width="1.500"/>`,
+  maglevhub: `<path d="M3 20h26v4H3z" fill="#f4efe4"/><path d="M3 22h26" fill="none" stroke="#5fe0d2" stroke-width="2"/><path d="M6 20V13a10 10 0 0 1 20 0v7z" fill="#9fdce6"/><path d="M10 24v5M22 24v5" fill="none" stroke-width="3"/>`,
+  megacity: `<path d="M3 29L7 19h18l4 10z" fill="#dcc29a"/><path d="M8 19l3-8h10l3 8z" fill="#e8cfa8"/><path d="M13 11l3-8 3 8z" fill="#f2c14e"/><path d="M6 24h20M10 15h12" fill="none" stroke="#5fe0d2" stroke-width="2"/>`,
   soldier: SWORD,
   envoy: `<rect x="3" y="7" width="26" height="19" rx="2" fill="#fdf3dc"/><path d="M3 9l13 10L29 9" fill="none"/><circle cx="16" cy="19" r="4.500" fill="#c2402f"/>`,
   sailor: `<path d="M16 1v30M1 16h30M5.500 5.500l21 21M26.500 5.500l-21 21" fill="none" stroke-width="3"/><circle cx="16" cy="16" r="9" fill="none" stroke-width="6"/><circle cx="16" cy="16" r="9" fill="none" stroke="#c98a50" stroke-width="2.500"/><circle cx="16" cy="16" r="3" fill="#e8b53a"/>`,
@@ -68,7 +80,7 @@ const STANCE: Record<Stance, string> = {
 };
 
 export type UiIcon =
-  | 'joy' | 'people' | 'home' | 'sword' | 'guard' | 'ship' | 'warship' | 'turn' | 'age' | 'beacon' | 'gift' | 'handshake' | 'news';
+  | 'joy' | 'people' | 'home' | 'sword' | 'guard' | 'ship' | 'warship' | 'turn' | 'age' | 'beacon' | 'gift' | 'handshake' | 'news' | 'power';
 
 const HULL = `<path d="M2 22h28l-5 7H8z" fill="#8a5a32"/>`;
 
@@ -86,6 +98,7 @@ const UI: Record<UiIcon, string> = {
   gift: `<path d="M5 15h22v14H5z" fill="#c2402f"/><path d="M3 9h26v6H3z" fill="#d9573f"/><path d="M16 9v20" fill="none" stroke="#ffd75e" stroke-width="4"/><path d="M16 9C9 9 6 2 11 3c3 .5 5 3 5 6 0-3 2-5.500 5-6 5-1 2 6-5 6z" fill="#ffd75e"/>`,
   handshake: `<path d="M1 9h7v13H1z" fill="#3f9c8f"/><path d="M24 9h7v13h-7z" fill="#c25a3a"/><path d="M8 11l6-2 4 1 6 2v9l-6 5q-2 1-4-1l-6-5z" fill="#f0c9a0"/><path d="M17 10l-5 5q1 3 4 2l3-3 5 5M15 22l3 3M18 19l3 3" fill="none"/>`,
   news: `<path d="M7 5h19v19a4 4 0 0 1-4 4H9z" fill="#fdf3dc"/><path d="M3 24h15a4 4 0 0 0 4 4H7a4 4 0 0 1-4-4z" fill="#d9b978"/><rect x="4" y="2.500" width="23" height="5" rx="2.500" fill="#d9b978"/><path d="M12 12h10M12 16h10M12 20h7" fill="none"/>`,
+  power: `<path d="M19 2L6 18h9l-2 12 13-16h-9z" fill="#ffd75e"/>`,
 };
 
 export const resIcon = (res: Res, size = 18): string => svg(RES[res], size);

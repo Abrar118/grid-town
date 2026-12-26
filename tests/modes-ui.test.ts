@@ -71,8 +71,8 @@ describe('UI mode helpers', () => {
     expect(validTargets(s, { id: 'axe', step: 'target', free: true })).toEqual([{ q: 1, r: 0 }]);
   });
 
-  it('exposes all 30 levels across 6 chapters', () => {
-    expect(LEVELS).toHaveLength(30);
-    expect(CHAPTERS).toHaveLength(6);
+  it('exposes all 35 levels across 7 chapters', () => {
+    expect(LEVELS).toHaveLength(35);
+    expect(CHAPTERS).toHaveLength(7);
   });
 });

@@ -1,4 +1,4 @@
-import { ACHIEVEMENTS, AGES, BUILDINGS, DISTRICTS } from '../core';
+import { ACHIEVEMENTS, AGES, BUILDINGS, DISTRICTS, isFuture } from '../core';
 import type { BuildingKind, DistrictInfo } from '../core/types';
 import type { ThumbnailFn, TitleInfo } from './api';
 import { CardEntry, cardsByAge } from './cards-data';
@@ -148,7 +148,9 @@ export class CardsModal extends Page {
     const age = AGES.find((a) => a.id === info.age)?.name ?? '';
     const status =
       c.status === 'starter'
-        ? 'Starter card'
+        ? isFuture(info.kind)
+          ? 'Nuclear Age / Free build'
+          : 'Starter card'
         : locked
           ? `Locked \u2014 ${c.achievement?.name ?? '?'}: ${c.achievement?.text ?? ''}`
           : `Unlocked${c.achievement ? ` \u2014 ${c.achievement.name}` : ''}`;

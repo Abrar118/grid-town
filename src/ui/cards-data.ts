@@ -1,4 +1,4 @@
-import { ACHIEVEMENTS, AGES, BASE_KINDS, BUILDINGS } from '../core';
+import { ACHIEVEMENTS, AGES, BASE_KINDS, BUILDINGS, isFuture } from '../core';
 import type { AchievementInfo, AgeInfo, BuildingInfo, BuildingKind } from '../core/types';
 
 export interface CardEntry {
@@ -44,7 +44,7 @@ export function placementLines(info: BuildingInfo): string[] {
 export function cardsByAge(unlocked: readonly string[]): { age: AgeInfo; cards: CardEntry[] }[] {
   const have = new Set(unlocked);
   const entry = (info: BuildingInfo): CardEntry => {
-    const starter = BASE_KINDS.includes(info.kind);
+    const starter = BASE_KINDS.includes(info.kind) || isFuture(info.kind);
     return {
       info,
       status: starter ? 'starter' : have.has(info.kind) ? 'unlocked' : 'locked',

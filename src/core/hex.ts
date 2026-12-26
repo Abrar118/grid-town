@@ -38,3 +38,26 @@ export function hexesInRadius(center: Hex, radius: number): Hex[] {
   }
   return out;
 }
+
+/** Hexes strictly between two hexes on the straight line between them (cube lerp). */
+export function hexLineBetween(a: Hex, b: Hex): Hex[] {
+  const d = distance(a, b);
+  const out: Hex[] = [];
+  for (let i = 1; i < d; i++) {
+    const t = i / d;
+    const fq = a.q + (b.q - a.q) * t + 1e-6;
+    const fr = a.r + (b.r - a.r) * t + 1e-6;
+    const fs = -fq - fr;
+    let rq = Math.round(fq);
+    let rr = Math.round(fr);
+    const rs = Math.round(fs);
+    const dq = Math.abs(rq - fq);
+    const dr = Math.abs(rr - fr);
+    const ds = Math.abs(rs - fs);
+    if (dq > dr && dq > ds) rq = -rr - rs;
+    else if (dr > ds) rr = -rq - rs;
+    // + 0 turns -0 into 0, which a save would lose.
+    out.push({ q: rq + 0, r: rr + 0 });
+  }
+  return out;
+}

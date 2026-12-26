@@ -16,7 +16,7 @@ export const BEACON_PARTS = 5;
 export const BEACON_COST: Partial<Store> = { wood: 40, goods: 30, coins: 40, ideas: 20 };
 export const START: Store = { food: 24, wood: 30, goods: 4, coins: 20, ideas: 0 };
 /** Ideas needed to enter each age. */
-export const AGE_COST = [0, 22, 60, 125, 210, 330];
+export const AGE_COST = [0, 22, 60, 125, 210, 330, 1200];
 export const SOLDIER_COST: Partial<Store> = { wood: 4, coins: 4 };
 export const TRADER_COST: Partial<Store> = { wood: 12, coins: 6 };
 export const WARSHIP_COST: Partial<Store> = { wood: 18, coins: 10 };
@@ -74,15 +74,28 @@ export const JOBS: Record<BuildingKind, JobInfo> = {
   well: { joy: [3], cost: { wood: 4 }, text: 'Fresh water makes people happier.' },
   park: { joy: [10], cost: { wood: 12, coins: 8 }, text: 'A big green space for everyone.' },
   hospital: { job: 'Doctor', slots: [2], joy: [6], cost: { wood: 22, coins: 14 }, text: 'Wounds heal twice as fast.' },
+  coalplant: { job: 'Stoker', slots: [2], makes: { goods: 2 }, joy: [-4], cost: { wood: 24, coins: 12 }, text: 'Makes 4 power and smoky goods.' },
+  hydro: { job: 'Engineer', slots: [1], makes: { coins: 3 }, cost: { wood: 28, coins: 14 }, text: 'Makes 1 power per touching water or sea.' },
+  reactor: { job: 'Engineer', slots: [2, 3], makes: { ideas: 4, coins: 4 }, joy: [-3, -3], cost: { wood: 40, goods: 20, coins: 30 }, text: 'Huge power. Needs a Cask Yard or Deep Vault.' },
+  caskyard: { joy: [-1], cost: { wood: 14, coins: 8 }, text: 'Holds waste for 2 reactors.' },
+  vault: { cost: { wood: 30, goods: 20, coins: 20 }, text: 'By a mountain. Holds waste for 6 reactors.' },
+  isotopelab: { job: 'Scientist', slots: [3], makes: { ideas: 6 }, cost: { wood: 30, goods: 10, coins: 20 }, text: 'Lots of ideas. Wounds heal twice as fast.' },
+  shelter: { guard: 4, cost: { wood: 16, goods: 6 }, text: 'Adds 4 defence with no worker. Stops leaks nearby.' },
+  habspire: { homes: [14, 20, 28], cost: { wood: 32, goods: 14, coins: 16 }, text: 'Room for 14 people. Uses power.' },
+  exchange: { job: 'Broker', slots: [3, 5], makes: { coins: 8 }, cost: { wood: 30, goods: 12, coins: 20 }, text: 'Brokers earn lots of coins. Uses power.' },
+  skyfarm: { job: 'Grower', slots: [3], makes: { food: 9 }, cost: { wood: 28, goods: 8, coins: 14 }, text: 'Growers make lots of food. Uses power.' },
+  maglevhub: { job: 'Driver', slots: [2], makes: { coins: 9 }, cost: { wood: 34, goods: 16, coins: 24 }, text: 'Trade trips take 1 less turn. Uses power.' },
+  megacity: { cost: {}, text: 'Not built in the campaign.' },
 };
 
 /** Tabs of the build bar. */
 export const BUILD_TABS: { id: string; name: string; kinds: BuildingKind[] }[] = [
-  { id: 'live', name: 'Homes and joy', kinds: ['cottage', 'tenement', 'garden', 'well', 'park', 'hospital'] },
-  { id: 'food', name: 'Food', kinds: ['farm', 'fishinghut', 'pasture', 'granary', 'windmill'] },
+  { id: 'live', name: 'Homes and joy', kinds: ['cottage', 'tenement', 'habspire', 'garden', 'well', 'park', 'hospital', 'shelter'] },
+  { id: 'food', name: 'Food', kinds: ['farm', 'fishinghut', 'pasture', 'granary', 'windmill', 'skyfarm'] },
   { id: 'make', name: 'Wood and goods', kinds: ['workshop', 'quarry', 'potter', 'smithy', 'factory'] },
-  { id: 'money', name: 'Money', kinds: ['market', 'teahouse', 'inn', 'lighthouse', 'harbor', 'railstation'] },
-  { id: 'learn', name: 'Ideas', kinds: ['shrine', 'school', 'chapel', 'solar'] },
+  { id: 'money', name: 'Money', kinds: ['market', 'teahouse', 'inn', 'lighthouse', 'harbor', 'railstation', 'exchange', 'maglevhub'] },
+  { id: 'learn', name: 'Ideas', kinds: ['shrine', 'school', 'chapel', 'isotopelab'] },
+  { id: 'power', name: 'Power', kinds: ['coalplant', 'hydro', 'reactor', 'caskyard', 'vault', 'solar'] },
   { id: 'guard', name: 'Defence', kinds: ['watchtower', 'castle'] },
 ];
 

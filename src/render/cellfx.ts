@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { MeshDetail } from './graphics';
 import type { CellInfo } from './terrain';
 import { clamp, easeOutCubic, hash, lerp } from './hex';
+import { U } from './materials';
 
 const _m = new THREE.Matrix4();
 const _q = new THREE.Quaternion();
@@ -62,7 +63,52 @@ export class CellFx {
   private readonly flameGeo = new THREE.ConeGeometry(0.15, 0.62, 7, 1).translate(0, 0.31, 0);
   private readonly emberGeo = new THREE.IcosahedronGeometry(0.035, 0);
   private readonly scorchGeo = new THREE.CircleGeometry(0.9, 6, Math.PI / 6).rotateX(-Math.PI / 2);
-  private readonly mistMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.55, depthWrite: false });
+  private readonly mistGeo = new THREE.PlaneGeometry(3.2, 3.2).rotateX(-Math.PI / 2);
+  private readonly mistMat = new THREE.ShaderMaterial({
+    uniforms: { uTime: U.time, uNight: U.night },
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      varying vec3 vWorld;
+      varying float vAmt;
+      void main() {
+        vUv = uv;
+        vAmt = 1.0;
+        #ifdef USE_INSTANCING_COLOR
+          vAmt = instanceColor.r;
+        #endif
+        vec4 wp = instanceMatrix * vec4(position, 1.0);
+        vWorld = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform float uNight;
+      varying vec2 vUv;
+      varying vec3 vWorld;
+      varying float vAmt;
+      float mh(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float mn(vec2 p) {
+        vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(mh(i), mh(i + vec2(1.0, 0.0)), f.x), mix(mh(i + vec2(0.0, 1.0)), mh(i + vec2(1.0, 1.0)), f.x), f.y);
+      }
+      void main() {
+        vec2 p = vUv * 2.0 - 1.0;
+        float r = length(p);
+        if (r > 1.0) discard;
+        vec2 w = vWorld.xz * 0.9 + vec2(uTime * 0.04, -uTime * 0.025);
+        float n = mn(w) * 0.55 + mn(w * 2.1 + vec2(5.2, 1.7)) * 0.3 + mn(w * 4.3 - vec2(2.1, 4.4)) * 0.15;
+        float edge = (1.0 - smoothstep(0.18, 0.96, r + (n - 0.5) * 0.45));
+        float wisp = smoothstep(0.24, 0.78, n);
+        float a = edge * (0.28 + 0.72 * wisp) * 0.48 * vAmt;
+        if (a < 0.01) discard;
+        vec3 col = mix(vec3(0.86, 0.9, 0.93), vec3(0.34, 0.44, 0.58), uNight);
+        gl_FragColor = vec4(col, a);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+  });
   private readonly smogMat = new THREE.MeshBasicMaterial({ color: 0x77716b, transparent: true, opacity: 0.4, depthWrite: false });
   private readonly ringMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
   private readonly filmMat = new THREE.MeshBasicMaterial({ color: 0x6fd0f0, transparent: true, opacity: 0.45, depthWrite: false });
@@ -78,7 +124,6 @@ export class CellFx {
     this.puffDetail = detail;
     const old = this.puffGeo;
     this.puffGeo = new THREE.IcosahedronGeometry(0.3, detail === 'high' ? 2 : 1);
-    if (this.mist) this.mist.geometry = this.puffGeo;
     if (this.smog) this.smog.geometry = this.puffGeo;
     if (this.fireSmoke) this.fireSmoke.geometry = this.puffGeo;
     if (this.wisps) this.wisps.geometry = this.puffGeo;
@@ -99,7 +144,8 @@ export class CellFx {
       this.group.add(m);
       return m;
     };
-    this.mist = make(this.puffGeo, this.mistMat, n * 3, 3);
+    this.mist = make(this.mistGeo, this.mistMat, n, 3);
+    this.mist.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(n * 3), 3);
     this.smog = make(this.puffGeo, this.smogMat, n * 2, 3);
     this.film = make(this.filmGeo, this.filmMat, n, 2);
     this.ring = make(this.ringGeo, this.ringMat, n, 3);
@@ -150,15 +196,16 @@ export class CellFx {
       const base = c.topY + c.sink;
       const la = c.lockAmt;
       if (la > 0.01) {
-        for (let k = 0; k < 3; k++) {
-          const h = seeds[c.idx * 3 + k];
-          const ang = h * 6.283 + t * (0.1 + h * 0.12);
-          const rad = 0.12 + 0.5 * ((h * 7.3) % 1);
-          const s = (0.65 + 0.55 * ((h * 13.1) % 1)) * Math.pow(la, 0.7);
-          _p.set(c.x + Math.cos(ang) * rad, base + 0.14 + (1 - la) * 0.55 + 0.04 * Math.sin(t * 0.8 + h * 9), c.z + Math.sin(ang) * rad);
-          _m.compose(_p, ID, _s.set(s * 1.15, s * 0.5, s * 1.15));
-          mist.setMatrixAt(nm++, _m);
-        }
+        const h = seeds[c.idx * 3];
+        const s = 0.92 + 0.28 * ((h * 7.3) % 1);
+        const dx = Math.sin(t * 0.07 + h * 12) * 0.12;
+        const dz = Math.cos(t * 0.06 + h * 9) * 0.12;
+        _p.set(c.x + dx, base + 0.16 + (1 - la) * 0.35 + (h % 0.05), c.z + dz);
+        _m.compose(_p, ID, _s.set(s, 1, s * (0.9 + 0.2 * h)));
+        mist.setMatrixAt(nm, _m);
+        _c.setRGB(la, la, la);
+        mist.setColorAt(nm, _c);
+        nm++;
       }
       const pa = c.polAmt;
       if (pa > 0.01) {
@@ -191,7 +238,10 @@ export class CellFx {
     this.updateFire(t);
     mist.count = nm;
     mist.visible = nm > 0;
-    if (nm) mist.instanceMatrix.needsUpdate = true;
+    if (nm) {
+      mist.instanceMatrix.needsUpdate = true;
+      if (mist.instanceColor) mist.instanceColor.needsUpdate = true;
+    }
     smog.count = ns;
     smog.visible = ns > 0;
     if (ns) smog.instanceMatrix.needsUpdate = true;
@@ -328,6 +378,7 @@ export class CellFx {
     this.puffGeo.dispose();
     this.ringGeo.dispose();
     this.filmGeo.dispose();
+    this.mistGeo.dispose();
     this.mistMat.dispose();
     this.smogMat.dispose();
     this.ringMat.dispose();

@@ -31,6 +31,10 @@ Do as much as you can pay for, then press End turn. Then people work, ships sail
 5. **Raid or conquer.** Warships carry 4 soldiers each. Charge beats archers, archers beat a shield wall, a shield wall beats a charge. Guards in towers and castles defend.
 6. **Enter the next age** when you have the ideas, and pick one lasting boon out of three.
 
+## The Nuclear Age
+
+The seventh age adds power plants, waste storage, towers and labs (`megacity` stays out of Campaign). Power counts per island using the shared `POWER` table; rivals always have enough, and a shortage halves what the new buildings make and house on Haven. A staffed Twin Reactor cancels the Winter joy loss, an Isotope Lab heals wounds twice as fast, a Shelter adds 4 defence without workers and protects nearby buildings from leaks, and a Maglev Hub shortens trade trips by one turn. Unserved reactors cost 6 joy each, warn before leaking, and have a 10% chance each turn to damage themselves and touching buildings.
+
 ## Battles on screen
 
 When a raid lands, the camera flies to the beach, the lists step aside, and both sides fight there. Then a report shows the soldiers, the stances and the result. Raiders pick an open beach without a building when there is one.

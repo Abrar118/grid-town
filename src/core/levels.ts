@@ -1,6 +1,6 @@
 import { LEVEL_TUNING } from './level-tuning';
 import { RIDDLES } from './riddles';
-import type { AgeId, BuildingKind, Level, MarvelId, StormId } from './types';
+import type { AgeId, BuildingKind, Level, MarvelId, StormId, Way } from './types';
 
 export type IslandFlavour = 'balanced' | 'coast' | 'mountain' | 'pond';
 /** Outline of a single-island map. */
@@ -46,7 +46,11 @@ export type ObjectiveCondition =
   | { type: 'chain'; length: number }
   | { type: 'districts'; count: number }
   | { type: 'wishes'; count: number }
-  | { type: 'calmStorm' };
+  | { type: 'calmStorm' }
+  | { type: 'maglevs'; count: number }
+  | { type: 'poweredAtEnd' }
+  | { type: 'noLeak' }
+  | { type: 'ways'; way: Way; count: number };
 
 /** A riddle: the whole hand is known from the start, nothing is random and one good answer is stored. */
 export interface RiddleDef {
@@ -279,10 +283,30 @@ export const CHAPTERS: ChapterInfo[] = [
       d('wren', 'I will brew the big kettle. Looks like we have a harbor full of company.', 'happy'),
     ],
   },
+  {
+    id: 7,
+    age: 'nuclear',
+    name: 'Towers of Light',
+    opening: [
+      d('pip', 'The fleet is back! Wait—what are those bright ceramic blueprints Oda unrolled?', 'surprised'),
+      d('oda', 'Taller homes for everyone who came home, with hanging gardens and clean light on every floor.', 'happy'),
+      d('archivist', 'Such towers drink power faster than windmills alone. We will need steady grids to keep every window lit.', 'neutral'),
+      d('wren', 'And across the deepest channels, no stone bridge can span. Maglev beams can glide right over the swells.', 'neutral'),
+      d('architect', 'Reactors for strength, Cask Yards for safety, and bright lines joining every shore.', 'happy'),
+      d('pip', 'A whole city glowing over the night sea! Let us build it!', 'happy'),
+    ],
+    closing: [
+      d('pip', 'Every window is glowing teal and gold across the dark water—it looks like the stars moved down to stay!', 'surprised'),
+      d('wren', 'No more fog hiding the reefs, and the maglev hums like a harp from shore to shore.', 'happy'),
+      d('oda', 'Strong homes, clean air, safe casks under the rock. Even the goats stopped squinting at the streetlights.', 'happy'),
+      d('architect', 'Old stone and bright ceramic, side by side on one quiet sea.', 'happy'),
+      d('archivist', 'The chronicle has a gleaming new chapter now. Rest well, Architect—the grid holds steady through the night.', 'happy'),
+    ],
+  },
 ];
 
 /**
- * 30 Arcade levels (5 per age, 2 seasons of 8 turns each).
+ * 35 Arcade levels (5 per age, 2 seasons of 8 to 10 turns each).
  * Default startSeason follows (2*(n-1)) % 4 so every age shows all four seasons at least twice.
  * Levels 12, 22, 26 and 27 need another start season for their twist, so 13, 23 and 28 take the other one.
  * Every age still shows each season at least twice.
@@ -884,6 +908,124 @@ export const LEVELS: LevelDef[] = [
       d('archivist', 'The Long Storm is over. The lost fleet is coming home.', 'happy'),
     ],
     { boss: true, startCoins: 20, turns: 10, marvels: ['ruins', 'ruins', 'chest', 'spring'], storm: { id: 'long-storm', hp: 22 } },
+  ),
+
+  // ── Chapter 7: Nuclear — "Towers of Light" ─────────────────────────────────
+  mk(
+    31,
+    'First Current',
+    'nuclear',
+    7,
+    0,
+    { count: 1, radii: [3], gaps: [], connection: 'none', flavour: 'coast', shape: 'atoll', needPond: true },
+    [
+      { type: 'buildCount', kind: 'habspire', count: 2, minLevel: 2 },
+      { type: 'poweredAtEnd' },
+    ],
+    'Big towers need steady current. Grow two Hab Towers beside Markets or Exchanges and end with no power shortage.',
+    [
+      d('oda', 'Our newest blocks reach the clouds—if the lights stay on!', 'surprised'),
+      d('archivist', 'Each Hab Tower drinks power. Pair them with Solar, Hydro, or a plant so no window goes dark.', 'neutral'),
+      d('architect', 'Two bright Hab Towers, fully powered at dusk.', 'happy'),
+    ],
+    [
+      d('pip', 'Look at those rows of tiny golden windows shimmering across the lagoon!', 'happy'),
+      d('oda', 'Not a single flickering bulb in the whole ring.', 'happy'),
+    ],
+    { turns: 9, marvels: ['spring', 'moonstone'] },
+  ),
+  mk(
+    32,
+    'The Long Line',
+    'nuclear',
+    7,
+    2,
+    { count: 2, radii: [2, 2], gaps: [6], connection: 'ship', flavour: 'coast' },
+    [
+      { type: 'maglevs', count: 1 },
+      { type: 'connectAll' },
+    ],
+    'Six sea hexes lie between these two shores—far beyond any bridge. Place a Maglev Hub on the far island and link both with a maglev.',
+    [
+      d('wren', 'Six sea hexes wide! No bridge in our ledger can reach that far.', 'surprised'),
+      d('architect', 'Then we fly above the waves. A Maglev Hub anchors the far shore, and one teal beam joins them.', 'neutral'),
+    ],
+    [
+      d('pip', 'It glided right over the whitecaps without a single splash!', 'happy'),
+      d('wren', 'Smooth as silk, and faster than a brisk tailwind.', 'happy'),
+    ],
+    { startCoins: 12, turns: 9, marvels: ['ruins', 'chest'] },
+  ),
+  mk(
+    33,
+    'Warm Core',
+    'nuclear',
+    7,
+    0,
+    { count: 1, radii: [3], gaps: [], connection: 'none', flavour: 'coast', needMountain: true },
+    [
+      { type: 'buildCount', kind: 'reactor', count: 1 },
+      { type: 'buildCount', kind: 'caskyard', count: 1 },
+      { type: 'noLeak' },
+    ],
+    'A Reactor powers half a skyline, yet its waste counts down five turns until it leaks. Raise a Cask Yard in time and keep the ground clean.',
+    [
+      d('archivist', 'Power this strong asks for patience. Without a Cask Yard or Deep Vault on the net, waste fences off the shore.', 'worried'),
+      d('pip', 'So we build the Reactor by the water and seal its casks right away?', 'neutral'),
+      d('architect', 'Not a single patch fenced off. Clean ground all the way through summer.', 'happy'),
+    ],
+    [
+      d('oda', 'Quiet dome by the tide, neat rows of sealed casks, and flowers blooming right past the fence.', 'happy'),
+    ],
+    { turns: 9, marvels: ['chest', 'spring'] },
+  ),
+  mk(
+    34,
+    'Four Crossings',
+    'nuclear',
+    7,
+    2,
+    { count: 4, radii: [2, 2, 1, 1], gaps: [1, 4, 2], connection: 'mixed', flavour: 'coast' },
+    [
+      { type: 'ways', way: 'road', count: 3 },
+      { type: 'minBridges', count: 1 },
+      { type: 'maglevs', count: 1 },
+      { type: 'connectAll' },
+    ],
+    'Four shores wait to move as one. Lay three road hexes, span a near channel with a bridge, and run a maglev across the deep strait.',
+    [
+      d('oda', 'Cars want lanes, trains want rails, and the far pair wants a maglev over the deep blue.', 'happy'),
+      d('wren', 'Road bridges for the near gaps, teal beams for the wide water. Link all four!', 'neutral'),
+    ],
+    [
+      d('pip', 'Little cars zipping over the bridge while the maglev hums past overhead!', 'happy'),
+      d('archivist', 'Four islands beating like one steady city.', 'happy'),
+    ],
+    { startCoins: 20, turns: 10, marvels: ['ruins', 'chest', 'moonstone'] },
+  ),
+  mk(
+    35,
+    'City of Lights',
+    'nuclear',
+    7,
+    0,
+    { count: 2, radii: [2, 2], gaps: [1], connection: 'bridge', flavour: 'coast', needMountain: true },
+    [
+      { type: 'buildCount', kind: 'habspire', count: 1, minLevel: 3 },
+      { type: 'calmStorm' },
+    ],
+    'Blackout freezes, withers and burns across the skyline. Raise a Hab Tower, dock a maglev to grow a Hab Spire, and calm the storm.',
+    [
+      d('wren', 'Static rolling in off the sea—Blackout is trying to snuff every lantern on the grid.', 'worried'),
+      d('archivist', 'It freezes, withers and burns in turn. Growing the town wears it down.', 'neutral'),
+      d('architect', 'Dock a maglev at a Hab Tower to raise a Hab Spire, and keep the lights burning.', 'happy'),
+    ],
+    [
+      d('pip', 'The Blackout broke! Look how high the Hab Spire shines over the dark bay!', 'surprised'),
+      d('wren', 'You can spot that golden crown ten leagues out to sea.', 'happy'),
+      d('archivist', 'From driftwood to a city of lights—our chronicle is complete.', 'happy'),
+    ],
+    { boss: true, startCoins: 20, turns: 10, marvels: ['ruins', 'chest', 'moonstone', 'spring'], storm: { id: 'blackout', hp: 20 } },
   ),
 ];
 

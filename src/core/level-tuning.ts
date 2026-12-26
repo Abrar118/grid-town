@@ -36,4 +36,9 @@ export const LEVEL_TUNING: Record<number, LevelTuning> = {
   28: { seeds: [1, 33, 9], targets: [42, 83], stars: [83, 107, 130] },
   29: { seeds: [14, 18, 23], targets: [18, 67], stars: [67, 86, 105] },
   30: { seeds: [31, 24, 36], targets: [34, 96], stars: [96, 123, 150] },
+  31: { seeds: [34, 26, 35], targets: [36, 102], stars: [102, 129, 155] },
+  32: { seeds: [35, 16, 3], targets: [15, 59], stars: [59, 75, 90] },
+  33: { seeds: [36, 4, 6], targets: [32, 76], stars: [76, 96, 115] },
+  34: { seeds: [28, 11, 12], targets: [21, 73], stars: [73, 92, 110] },
+  35: { seeds: [13, 31, 29], targets: [53, 122], stars: [122, 154, 185] },
 };

@@ -279,7 +279,7 @@ The Campaign has its own rules: [campaign-design.md](campaign-design.md). Full d
 
 - **Modes (`GameState.mode`):** `'classic' | 'daily' | 'arcade' | 'endless' | 'free'`. Old saves without `mode` are treated as `'daily'` if `state.daily` is true, else `'classic'`.
 - **Arcade (`src/core/levels.ts`, `src/core/archipelago.ts`):**
-  - 30 levels across 6 chapters (5 per age), each 2 seasons of 8 turns (some 9 or 10), with a fixed age and deck = base + all kinds with `age <= level.age` (ignores achievement unlocks).
+  - 35 levels across 7 chapters (5 per age), each 2 seasons of 8 turns (some 9 or 10), with a fixed age and deck = base + all kinds with `age <= level.age` (ignores achievement unlocks).
   - Hazards scaled to Arcade seasons: floods on turns 3 & 6, fire warning turn 3 / ignition turn 4, requests every 4th turn due 4 later.
   - The bag holds extra copies of the kinds an objective needs, and after 3 draws without a needed card the next one is dealt.
   - Multi-island maps (`archipelago.ts`, radius ≤ 7) use verified axial layouts with 60° seeded rotation. Single-island levels may be a crescent, atoll, hourglass, star or ridge. Sea gaps are absent from `cells`, so rendering and `isWater` rules work directly. Classic and daily islands come from `island.ts`.

@@ -1,11 +1,12 @@
 // How the rival leaders play. They use the same actions and pay the same prices as the player.
 import { BUILDINGS } from '../core/data';
 import { key } from '../core/hex';
+import { POWER } from '../core/power';
 import type { BuildingKind, Hex } from '../core/types';
 import { BEACON_AGE, BUILD_TABS, CARGO, DIFFICULTIES, JOBS, LEADERS, RES_VALUE, type LeaderInfo } from './data';
 import { autoAssign, perform, wantOf, type Rand } from './actions';
 import {
-  allyHelp, armyPower, boonOffer, buildable, buildingsOf, freeTraders, freeWarships, guardOf, homesOf, incomeOf, isDamaged, joyOf, landOf, makesPer, nextAge, price, shipSlots, siteProblem, slotsAt, soldiersOf, spotBonus, standing, whyNot, workersAt,
+  allyHelp, armyPower, boonOffer, buildable, buildingsOf, freeTraders, freeWarships, guardOf, homesOf, incomeOf, isDamaged, joyOf, landOf, makesPer, nextAge, powerOf, price, shipSlots, siteProblem, slotsAt, soldiersOf, spotBonus, standing, whyNot, workersAt,
 } from './rules';
 import type { Action, BoonId, Campaign, CampaignEvent, FactionId, Res } from './types';
 import { bestStance, winChance } from './war';
@@ -79,9 +80,19 @@ function homeMove(d: Campaign, f: FactionId, who: LeaderInfo): Action | null {
 
   const inc = incomeOf(d, f);
   const want = wantOf(d, f);
+  const power = powerOf(d, f);
+  // Store reactor waste before it leaks, and keep Haven powered.
+  if (power.unserved > 0) {
+    const a = make(['caskyard', 'vault'], (k) => (k === 'vault' ? 6 : 2));
+    if (a) return a;
+  }
+  if (power.short) {
+    const a = make(['reactor', 'coalplant', 'solar', 'hydro'], (k) => (k === 'reactor' && power.storage <= power.reactors ? 0 : (POWER[k]?.makes?.[0] ?? 0)));
+    if (a) return a;
+  }
   // Homes first, then happy people, then work for whoever is free.
   if (homesOf(d, f) - me.people.length < 1) {
-    const a = improve(['cottage', 'tenement']) ?? make(['tenement', 'cottage'], (k) => JOBS[k].homes![0]);
+    const a = improve(['cottage', 'tenement', 'habspire']) ?? make(['habspire', 'tenement', 'cottage'], (k) => JOBS[k].homes![0]);
     if (a) return a;
   }
   if (joyOf(d, f) < 48) {
@@ -90,12 +101,13 @@ function homeMove(d: Campaign, f: FactionId, who: LeaderInfo): Action | null {
   }
   if (idle > 0 || open === 0) {
     const taste: Partial<Record<Res, number>> = { ideas: 0.8 + 0.8 * who.learn, coins: 0.7 + 0.5 * who.trade, goods: 0.7 + 0.5 * who.trade };
+    const safePower = KINDS_FOR('power').filter((k) => k !== 'caskyard' && k !== 'vault' && (k !== 'reactor' || power.storage > power.reactors));
     const a = make(
-      [...KINDS_FOR('food'), ...KINDS_FOR('make'), ...KINDS_FOR('money'), ...KINDS_FOR('learn')],
+      [...KINDS_FOR('food'), ...KINDS_FOR('make'), ...KINDS_FOR('money'), ...KINDS_FOR('learn'), ...safePower],
       (k, bonus) => (1 + Math.max(0, bonus)) * Object.entries(makesPer(me, k)).reduce((n, [r, v]) => n + v * want[r as Res] * (taste[r as Res] ?? 1), 0) * (r2(inc.food) && KINDS_FOR('food').includes(k) ? 1.8 : 1),
     );
     if (a) return a;
-    const b = improve(['farm', 'workshop', 'market', 'fishinghut', 'smithy', 'shrine', 'chapel']);
+    const b = improve(['farm', 'workshop', 'market', 'fishinghut', 'smithy', 'shrine', 'chapel', 'exchange', 'reactor']);
     if (b) return b;
   }
   const room = landOf(d, f).some((x) => !x.locked && !x.building && (x.terrain === 'grass' || x.terrain === 'sand'));

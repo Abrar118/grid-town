@@ -33,7 +33,7 @@ const SQRT3 = Math.sqrt(3);
 const LEVEL_AT = [[-12, -4], [-6.5, 0.5], [-0.5, -4.5], [5.5, 0.3], [12, -3.7]];
 const RIDDLE_AT = [[-9.5, 7.3], [4.6, 8.4]];
 const CHEST_AT = [[-1.4, 4.3], [11.8, 5]];
-const SEASONS: SeasonId[] = ['spring', 'summer', 'monsoon', 'winter', 'summer', 'spring'];
+const SEASONS: SeasonId[] = ['spring', 'summer', 'monsoon', 'winter', 'summer', 'spring', 'winter'];
 /** What grows between the landmarks, per chapter. */
 const GROUND: Terrain[][] = [
   ['grass', 'sand', 'grass', 'forest'],
@@ -42,7 +42,10 @@ const GROUND: Terrain[][] = [
   ['forest', 'grass', 'forest', 'water'],
   ['sand', 'mountain', 'grass', 'sand'],
   ['grass', 'water', 'forest', 'sand'],
+  ['water', 'sand', 'grass', 'mountain'],
 ];
+/** Iconic skyline landmarks for the Nuclear Age world map (night-lit towers, never a whole-island megacity). */
+const NUCLEAR_TOWERS: BuildingKind[] = ['habspire', 'maglevhub', 'reactor', 'exchange', 'skyfarm'];
 
 const rand = (a: number, b: number, c = 0): number => {
   const v = Math.sin(a * 127.1 + b * 311.7 + c * 74.7) * 43758.5453;
@@ -111,7 +114,12 @@ export function buildWorld(chapter: number, p: ArcadeProgress, portrait = false)
     }),
   ].map((n) => (n.stars > 0 ? { ...n, state: 'done' as const } : n));
 
-  const kinds = Object.values(BUILDINGS).filter((b) => b.age === getChapter(chapter)!.age).map((b) => b.kind);
+  const kinds =
+    chapter === 7
+      ? NUCLEAR_TOWERS
+      : Object.values(BUILDINGS)
+          .filter((b) => b.age === getChapter(chapter)!.age && b.kind !== 'megacity')
+          .map((b) => b.kind);
   const cells: Record<string, Cell> = {};
   const list: Cell[] = [];
   nodes.forEach((n, i) => {
@@ -143,7 +151,8 @@ export function buildWorld(chapter: number, p: ArcadeProgress, portrait = false)
         } else if (n.type === 'riddle') cell.marvel = 'ruins';
         else if (n.stars > 0) build(kinds[i % kinds.length], n.stars);
       } else if (n.type !== 'chest' && put <= n.stars) {
-        build((['cottage', 'garden', 'cottage'] as const)[put - 1], Math.min(3, 1 + Math.floor(chapter / 2)));
+        const flanks: readonly BuildingKind[] = chapter === 7 ? ['habspire', 'exchange', 'solar'] : ['cottage', 'garden', 'cottage'];
+        build(flanks[put - 1], Math.min(3, 1 + Math.floor(chapter / 2)));
       }
       cells[key(h)] = cell;
       list.push(cell);

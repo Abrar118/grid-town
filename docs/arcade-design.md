@@ -2,10 +2,10 @@
 
 ## Arcade
 
-- 30 levels in order, 5 per chapter, one chapter per age. Beating level n opens level n+1.
+- 35 levels in order, 5 per chapter, one chapter per age. Beating level n opens level n+1.
 - A level is 2 seasons of 8 turns (some levels have 9 or 10). It plays Spring then Summer, or Monsoon then Winter. Fire (Summer and Winter) and floods (Monsoon) follow the season.
 - Each season has a score goal. The level also has objectives. To win, meet both goals and have every objective done at the end.
-- Stars: 1, 2 or 3 by final score, with thresholds set per level (`src/core/level-tuning.ts`). Best stars are saved.
+- Stars: 1, 2 or 3 by final score, with thresholds set per level (`src/core/level-tuning.ts`, and chapter 7 inside `src/core/levels.ts`). Best stars are saved.
 - Deck: the base 5 plus every card of the level's age or earlier. Achievement unlocks are ignored.
 - Hand of 4, 2 rerolls and 1 undo a season, Blessings on, one Town Council between the two seasons.
 - Districts, special hexes, hints and borrowed time: see [design.md](design.md).
@@ -14,7 +14,7 @@
 
 One chapter at a time, drawn by the game's 3D renderer (`src/ui/world.ts`, `src/ui/worldmap.ts`).
 
-- Each chapter has an islet for each of its 5 levels, 2 riddles and 2 chests.
+- Each chapter has an islet for each of its 5 levels, its riddles (2 per chapter in chapters 1–6) and 2 chests.
 - Islets you have not reached are in mist. Bridges appear between open ones.
 - Stars put up buildings on a level's islet. An unbeaten boss's storm waits over its islet.
 - Pins show the level number (a crown for a boss), a lock, "?" for a riddle, and stars.
@@ -59,6 +59,11 @@ Clicking a level opens its card: a small map of the island, objectives, special 
 | 28 | Sunlit Roofs | Spr, 8 | 1 | 3 Solar Farms, no Factory | 2 Hot Springs, Moonstone |
 | 29 | Silver Rails | Spr, 8 | 4 | A Rail Station on every connected island | Ruins, Treasure, Moonstone |
 | **30** | The Great Beacon | Mon, 10 | 4, mixed | Connect all, a building from every age, calm the Long Storm | 2 Ruins, Treasure, Hot Spring |
+| 31 | First Current | Spr, 9 | 1 atoll | 2 Hab Towers, no power shortage at end | Hot Spring, Moonstone |
+| 32 | The Long Line | Mon, 9 | 2, gap 6+ | 1 maglev, connect all | Ruins, Treasure |
+| 33 | Warm Core | Spr, 9 | 1 | 1 Reactor, 1 Cask Yard, no leak | Treasure, Hot Spring |
+| 34 | Four Crossings | Mon, 10 | 4, mixed | 3 road hexes, 1 bridge, 1 maglev, connect all | Ruins, Treasure, Moonstone |
+| **35** | City of Lights | Spr, 10 | 2 | 1 Hab Spire, calm Blackout | Ruins, Treasure, Moonstone, Hot Spring |
 
 ## Islands and connections
 
@@ -79,6 +84,7 @@ Each boss level has a storm (`src/core/storms.ts`). It marks hexes in advance, m
 | 20 | Grandfather Frost | Freeze | 2 | 20 |
 | 25 | The Black Squall | Wither, ignite in turn | 2 | 18 |
 | 30 | The Long Storm | Wither, freeze, ignite in turn | 2 | 22 |
+| 35 | Blackout | Freeze, wither, ignite in turn | 2 | 20 |
 
 - **Wither:** the building loses a level; a level 1 building is gone. **Ignite:** it catches fire. **Freeze:** it scores nothing and cannot grow for 3 turns.
 - A Shrine, Watchtower, Lighthouse, Chapel or Castle (grown or not) shelters everything within 2 steps, itself included. Ignite also fails on anything that cannot burn or is fire-safe.
@@ -103,6 +109,8 @@ A chapter's chests open at 5 and 11 stars, counted over its levels and riddles. 
 | 5 | 11 | Architect's Ruler | Start holding a Move card |
 | 6 | 5 | Storm Glass | The storm loses 1 more strength on each turn you hit it |
 | 6 | 11 | Tide Clock | Borrowed time lasts 5 turns |
+| 7 | 5 | Copper Coil | Maglev lines cost 2 fewer coins |
+| 7 | 11 | Lead Seal | Unserved reactors wait 2 more turns before a leak |
 
 ## Riddles
 
@@ -131,14 +139,14 @@ A chapter's chests open at 5 and 11 stars, counted over its levels and riddles. 
 - A hand that fits nowhere is swapped for free. A full town is judged at once.
 - Each level has 3 islands. A loss keeps the island; New island moves to the next. A win also moves the level on to its next island.
 - After 2 losses in a row on a level, the **Helping Hand** is offered: season goals 15% lower, 4 more coins, +1 reroll a season. It takes no relic slot. Star scores stay the same.
-- After 3 losses in a row on the newest level, Captain Wren can **sail past** it: the next level opens, with no stars. Not on level 30.
+- After 3 losses in a row on the newest level, Captain Wren can **sail past** it: the next level opens, with no stars. Not on level 35.
 
 ## How "there is always a solution" is proven
 
 - `scripts/tune-levels.mjs` plays each level on seeds 1 to 40 with a bot that follows the game's hints and uses Blessings and power cards. It takes no relics. It keeps the islands where every objective is done without borrowed time.
 - It ranks those by score, skips the top 20% and picks the next 3.
 - 3 stars: 94% of the lowest of the three scores, rounded down to a multiple of 5.
-- 1 star: a share of the 3-star score by chapter (50, 54, 57, 60, 62, 64%). 2 stars: halfway between.
+- 1 star: a share of the 3-star score by chapter (50, 54, 57, 60, 62, 64, 66%). 2 stars: halfway between.
 - Season 1 goal: 70% of the lowest first-season score, at most half the 1-star score. Season 2 goal: the 1-star score.
 - `tests/levels-solvable-1`, `-2` and `-3` (through `tests/prove-levels.ts`) replay all 3 islands of every level with the real goals. Each must end in a win with 3 stars.
 - `scripts/make-riddles.mjs` searches islands and hands, stores an answer for each riddle and sets the goal from it. `tests/riddles.test.ts` follows the hints and must reach 3 stars.
@@ -157,7 +165,7 @@ npm test -- levels-solvable riddles
 
 You are the Architect of a people who washed ashore on a scattered archipelago after the Long Storm. The old Archivist remembers a legend: whoever unites all the islands and relights the **Great Beacon** will guide the lost fleet home. Pip, Mayor Oda and Captain Wren join along the way. Each chapter has an opening and closing scene, and each level and riddle has a short intro and outro. Scenes can be skipped.
 
-Chapters: Stone "Ashore", Bronze "Across the Water", Iron "Fire and Stone", Medieval "The Crown of Islands", Industrial "Smoke and Sails", Modern "The Great Beacon".
+Chapters: Stone "Ashore", Bronze "Across the Water", Iron "Fire and Stone", Medieval "The Crown of Islands", Industrial "Smoke and Sails", Modern "The Great Beacon", Nuclear "Towers of Light".
 
 ## Screens
 

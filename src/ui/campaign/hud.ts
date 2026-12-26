@@ -1,26 +1,44 @@
-// The always-on parts: top bar, island buttons, notices, panel buttons and the build bar. HTML strings only.
-import { buildable, costOf, foodNeed, homesOf, incomeOf, islandName, joyParts, nextAge, standing } from '../../campaign';
+// The always-on parts: top strip, bottom command dock (minimap, medallion build tabs, recessed trays, lists, End turn), island rail and notices. HTML strings only.
+import { buildable, costOf, foodNeed, homesOf, incomeOf, islandName, joyParts, nextAge, powerOf, seasonOf, standing } from '../../campaign';
 import { BUILD_TABS, FREEDOM_COST, JOBS, LAST_TURN, RESOURCES, RES_NAMES } from '../../campaign/data';
 import type { Campaign, FactionId, Res } from '../../campaign/types';
 import { AGES, BUILDINGS } from '../../core';
-import type { BuildingKind, Hex } from '../../core/types';
+import { STORAGE } from '../../core/power';
+import type { BuildingKind, Hex, SeasonId } from '../../core/types';
 import { esc } from '../dom';
-import { resIcon, uiIcon } from './icons';
+import { MINIMAP_BEZEL, SEASON_ICONS, spriteImg } from '../frame/icons';
+import { jobIcon, uiIcon } from './icons';
+import { cpResImg, cpStatImg } from './sprites';
 import { renderLeader } from './leaders';
 import type { Selection } from './ui';
 import { buildingName, costHtml, hexOf, idlePeople, leaderOf, num, plural, plus, resText, type Thumb } from './util';
+
+const SEASON_IDS: SeasonId[] = ['spring', 'summer', 'monsoon', 'winter'];
+const SEASON_NAMES: Record<SeasonId, string> = { spring: 'Spring', summer: 'Summer', monsoon: 'Monsoon', winter: 'Winter' };
+const TAB_SHORT: Record<string, string> = {
+  live: 'Homes',
+  food: 'Food',
+  make: 'Goods',
+  money: 'Coins',
+  learn: 'Ideas',
+  power: 'Power',
+  guard: 'Defence',
+};
+const TAB_ICON: Record<string, string> = {
+  live: uiIcon('home', 18),
+  food: cpResImg('food', 18),
+  make: cpResImg('goods', 18),
+  money: cpStatImg('coin', 18),
+  learn: cpResImg('ideas', 18),
+  power: cpStatImg('power', 18),
+  guard: uiIcon('guard', 18),
+};
 
 /** Turns of stock left before a falling resource runs out, or null when it is not falling. */
 export function runsOut(stock: number, perTurn: number): number | null {
   return perTurn < 0 ? Math.floor(stock / -perTurn) : null;
 }
 const LOW_AT = 5;
-
-const joyFace = (joy: number): string => {
-  const mouth = joy >= 60 ? 'M7 14q5 5 10 0' : joy >= 35 ? 'M7.5 15.5h9' : 'M7 17q5-5 10 0';
-  const fill = joy >= 60 ? '#f6d166' : joy >= 35 ? '#f0c58a' : '#e79a7c';
-  return `<svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="${fill}" stroke="#6b4a22" stroke-width="1.5"/><circle cx="8.5" cy="9.5" r="1.4" fill="#3a2a1a"/><circle cx="15.5" cy="9.5" r="1.4" fill="#3a2a1a"/><path d="${mouth}" fill="none" stroke="#3a2a1a" stroke-width="1.7" stroke-linecap="round"/></svg>`;
-};
 
 export function resourcesHtml(c: Campaign): string {
   const you = c.factions[0];
@@ -35,7 +53,8 @@ export function resourcesHtml(c: Campaign): string {
     if (r === 'ideas') tip += ' Ideas take you to the next age.';
     if (r === 'wood') tip += ' Used to build.';
     if (low) tip += left === 0 ? ' It runs out next turn!' : ` It runs out in ${plural(left, 'turn')}.`;
-    return `<div class="gt-cp-r${low ? ' low' : ''}" data-key="res-${r}" title="${esc(tip)}" role="img" aria-label="${esc(tip)}">${resIcon(r, 24)}<span><b>${num(stock)}</b><em class="${d > 0 ? 'pos' : d < 0 ? 'neg' : 'zero'}">${plus(d)}</em></span></div>`;
+    const icon = cpResImg(r, 22);
+    return `<div class="gt-cp-r${low ? ' low' : ''}" data-key="res-${r}" title="${esc(tip)}" role="img" aria-label="${esc(tip)}">${icon}<span><b>${num(stock)}</b><em class="${d > 0 ? 'pos' : d < 0 ? 'neg' : 'zero'}">${plus(d)}</em></span></div>`;
   }).join('');
 }
 
@@ -45,31 +64,102 @@ export function townHtml(c: Campaign): string {
   const n = you.people.length;
   const people = `${n} ${n === 1 ? 'person' : 'people'}, room for ${homes}. ${n >= homes ? 'Build homes so more can come.' : 'New people come when there is food and room.'}`;
   const joy = [`Joy: ${Math.round(you.joy)} of 100`, ...joyParts(c, 0).map((p) => `${p.label}: ${plus(p.value)}`)].join('\n');
+  const p = powerOf(c, 0);
+  const powerTip = p.short
+    ? `Power: ${p.made} made, ${p.used} used. Not enough power. New buildings make and house half.`
+    : `Power: ${p.made} made, ${p.used} used.` + (p.unserved ? ` ${plural(p.unserved, 'reactor')} need${p.unserved === 1 ? 's' : ''} a Cask Yard or Deep Vault.` : '');
+  const pct = p.made > 0 ? Math.min(1, p.used / p.made) : p.used > 0 ? 1 : 0;
+  const power = p.active
+    ? `<div class="gt-cp-r gt-cp-pow${p.short ? ' low' : ''}" data-key="power" title="${esc(powerTip)}" role="img" aria-label="${esc(powerTip)}">${cpStatImg('power', 20)}<div class="fr-gauge gt-cp-pow-gauge${p.short ? ' short' : ''}"><div class="fr-gauge-fill" style="transform: scaleX(${pct.toFixed(3)})"></div><div class="fr-gauge-ticks"></div><div class="fr-gauge-gloss"></div></div><span><b>${p.made}/${p.used}</b><em>${p.short ? 'Low power' : 'Power'}</em></span></div>`
+    : '';
   return (
-    `<div class="gt-cp-r${n >= homes ? ' full' : ''}" data-key="people" title="${esc(people)}" role="img" aria-label="${esc(people)}">${uiIcon('people', 24)}<span><b>${n}/${homes}</b><em>people</em></span></div>` +
-    `<div class="gt-cp-r${you.joy < 35 ? ' low' : ''}" data-key="joy" title="${esc(joy)}" role="img" aria-label="${esc(joy)}">${joyFace(you.joy)}<span><b>${Math.round(you.joy)}</b><em>joy</em></span></div>`
+    `<div class="gt-cp-r${n >= homes ? ' full' : ''}" data-key="people" title="${esc(people)}" role="img" aria-label="${esc(people)}">${cpStatImg('people', 22)}<span><b>${n}/${homes}</b><em>People</em></span></div>` +
+    `<div class="gt-cp-r${you.joy < 35 ? ' low' : ''}" data-key="joy" title="${esc(joy)}" role="img" aria-label="${esc(joy)}">${cpStatImg('joy', 22)}<span><b>${Math.round(you.joy)}</b><em>Joy</em></span></div>` +
+    power
   );
 }
 
 export function ageHtml(c: Campaign): string {
   const you = c.factions[0];
-  const name = AGES[you.age].name;
+  const name = AGES[you.age].name.replace(/ Age$/, '');
   const next = nextAge(c, 0);
-  if (!next) return `<div class="gt-cp-agename" data-key="agename"><span class="gt-label">Age</span><b>${esc(name)}</b></div>`;
+  if (!next) return `<div class="gt-cp-agename" data-key="agename"><span>Age</span><b>${esc(name)}</b></div>`;
   const have = Math.floor(you.store.ideas);
   if (have >= next.cost) {
-    return `<button type="button" class="gt-cp-ageup" data-key="ageup" data-cmd="age" aria-label="Enter the ${esc(next.name)}" title="Costs ${next.cost} ideas. Pick one lasting boon."><span>Enter the</span> <b>${esc(next.name)}</b></button>`;
+    return `<button type="button" class="fr-plate primary gt-cp-ageup" data-key="ageup" data-cmd="age" aria-label="Enter the ${esc(next.name)}" title="Costs ${next.cost} ideas. Pick one lasting boon."><span>Enter</span> <b>${esc(next.name.replace(/ Age$/, ''))}</b></button>`;
   }
   const tip = `${have} of ${next.cost} ideas for the ${next.name}.`;
   return (
-    `<div class="gt-cp-agename" data-key="agename" title="${esc(tip)}"><span class="gt-label">${esc(name)}</span>` +
-    `<div class="gt-bar" role="progressbar" aria-label="${esc(tip)}" aria-valuemin="0" aria-valuemax="${next.cost}" aria-valuenow="${have}">` +
-    `<div class="gt-bar-fill" style="transform: scaleX(${Math.min(1, have / next.cost).toFixed(3)})"></div>` +
-    `<span class="gt-bar-text">${resIcon('ideas', 13)} ${have} / ${next.cost}</span></div></div>`
+    `<div class="gt-cp-agename" data-key="agename" title="${esc(tip)}">` +
+    `<div class="gt-cp-ageline"><b>${esc(name)}</b><em>${have}/${next.cost}</em></div>` +
+    `<div class="fr-gauge gt-cp-agegauge" role="progressbar" aria-label="${esc(tip)}" aria-valuemin="0" aria-valuemax="${next.cost}" aria-valuenow="${have}">` +
+    `<div class="fr-gauge-fill" style="transform: scaleX(${Math.min(1, have / next.cost).toFixed(3)})"></div>` +
+    `<div class="fr-gauge-ticks"></div><div class="fr-gauge-gloss"></div></div></div>`
   );
 }
 
-export const turnHtml = (c: Campaign): string => `<span class="gt-label">Turn</span><b>${Math.min(c.turn, LAST_TURN)}/${LAST_TURN}</b>`;
+export function turnHtml(c: Campaign): string {
+  const s = SEASON_IDS[seasonOf(c.turn)];
+  return (
+    `${spriteImg(SEASON_ICONS[s], 22, 'gt-cp-sico')}` +
+    `<span class="gt-cp-turn-txt"><b>${SEASON_NAMES[s]}</b><em>Turn ${Math.min(c.turn, LAST_TURN)}/${LAST_TURN}</em></span>`
+  );
+}
+
+/** Round brass-bezel island chart in the left end of the bottom dock. */
+export function chartHtml(c: Campaign, sel: Selection): string {
+  const spots: { f: FactionId; cx: number; cy: number; land: string; hall: string }[] = [];
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  const toXY = (h: Hex): [number, number] => [Math.sqrt(3) * (h.q + h.r / 2), 1.5 * h.r];
+  for (const f of c.factions) {
+    const [hx, hy] = toXY(hexOf(f.hall));
+    if (hx < minX) minX = hx;
+    if (hx > maxX) maxX = hx;
+    if (hy < minY) minY = hy;
+    if (hy > maxY) maxY = hy;
+  }
+  const pad = 7;
+  const span = Math.max(maxX - minX + pad * 2, maxY - minY + pad * 2, 16);
+  const midX = (minX + maxX) / 2;
+  const midY = (minY + maxY) / 2;
+  const mapX = (x: number): number => 50 + ((x - midX) / span) * 78;
+  const mapY = (y: number): number => 50 + ((y - midY) / span) * 78;
+  const byIsle = new Map<number, [number, number][]>();
+  for (const cell of Object.values(c.cells)) {
+    if (cell.islandId === undefined || cell.terrain === 'water') continue;
+    const list = byIsle.get(cell.islandId) ?? [];
+    const [x, y] = toXY(cell);
+    list.push([mapX(x), mapY(y)]);
+    byIsle.set(cell.islandId, list);
+  }
+  for (const f of c.factions) {
+    const pts = byIsle.get(f.id) ?? [];
+    const [hx, hy] = toXY(hexOf(f.hall));
+    const cx = mapX(hx);
+    const cy = mapY(hy);
+    const land = pts.map(([x, y]) => `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="2.7" fill="${f.id === 0 ? '#7f9a4b' : '#6b7a4a'}"/>`).join('');
+    const active = sel?.type === 'island' && sel.id === f.id;
+    const hall = `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${active ? 4.8 : 3.8}" fill="${leaderOf(c, f.id).css}" stroke="${active ? '#f4e8ca' : '#1b1108'}" stroke-width="${active ? 1.8 : 1.1}"/>`;
+    spots.push({ f: f.id, cx, cy, land, hall });
+  }
+  const dots = spots.map((s) => `${s.land}${s.hall}`).join('');
+  const hits = spots
+    .map((s) => {
+      const who = leaderOf(c, s.f);
+      const st = standingOf(c, s.f);
+      const label = st === 'you' ? `${who.island}, your island` : `${who.island}, ${who.name}`;
+      return `<button type="button" class="gt-cp-chart-hit" data-key="chart-${s.f}" data-cmd="island" data-arg="${s.f}" style="left:${s.cx.toFixed(1)}%;top:${s.cy.toFixed(1)}%" aria-label="${esc(label)}" title="${esc(label)}"></button>`;
+    })
+    .join('');
+  return (
+    `<img class="gt-cp-chart-bezel" src="${MINIMAP_BEZEL}" alt="" draggable="false" aria-hidden="true">` +
+    `<div class="gt-cp-chart-face"><svg viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="49" fill="#1b3a47"/>${dots}</svg>${hits}</div>` +
+    `<span class="gt-cp-chart-lbl">Chart</span>`
+  );
+}
 
 // ---------- Islands ----------
 
@@ -118,15 +208,18 @@ export function noticesOf(c: Campaign): Notice[] {
   const out: Notice[] = [];
   const fire = c.damaged.find((k) => c.cells[k]?.islandId === 0);
   if (fire) out.push({ id: 'fire', tone: 'bad', icon: FLAME, text: `The ${buildingName(c, fire).toLowerCase()} is burnt`, select: { type: 'cell', key: fire }, focus: hexOf(fire) });
+  const p = powerOf(c, 0);
+  if (p.short) out.push({ id: 'power', tone: 'bad', icon: cpStatImg('power', 20), text: 'Not enough power', kind: 'coalplant' });
+  if (p.unserved > 0) out.push({ id: 'waste', tone: 'bad', icon: jobIcon('caskyard', 20), text: 'Reactor waste needs storage', kind: 'caskyard' });
   const foe = c.raids.filter((r) => r.to === 0 && r.owner !== 0 && !r.returning).sort((a, b) => a.left - b.left)[0];
   if (foe) out.push({ id: 'raid', tone: 'bad', icon: uiIcon('warship', 20), text: `${islandName(c, foe.owner)} ships: ${plural(foe.left, 'turn')} away`, select: { type: 'panel', id: 'army' } });
   const left = runsOut(you.store.food, incomeOf(c, 0).food);
   const idle = idlePeople(c).length;
   if (left !== null && left <= LOW_AT) {
     const text = left === 0 ? 'Food is running out!' : `Food runs out in ${plural(left, 'turn')}`;
-    out.push({ id: 'food', tone: 'bad', icon: resIcon('food', 20), text, ...(idle ? { select: { type: 'panel', id: 'people' } as Selection } : { kind: 'farm' as const }) });
+    out.push({ id: 'food', tone: 'bad', icon: cpResImg('food', 20), text, ...(idle ? { select: { type: 'panel', id: 'people' } as Selection } : { kind: 'farm' as const }) });
   }
-  if (idle) out.push({ id: 'idle', tone: 'info', icon: uiIcon('people', 20), text: `${plural(idle, 'person', 'people')} without work`, select: { type: 'panel', id: 'people' } });
+  if (idle) out.push({ id: 'idle', tone: 'info', icon: cpStatImg('people', 20), text: `${plural(idle, 'person', 'people')} without work`, select: { type: 'panel', id: 'people' } });
   const next = nextAge(c, 0);
   if (next && you.store.ideas >= next.cost) out.push({ id: 'age', tone: 'good', icon: uiIcon('age', 20), text: `Ready for the ${next.name}`, age: true });
   if (you.overlord !== undefined && you.store.coins >= FREEDOM_COST) {
@@ -145,10 +238,10 @@ export const noticesHtml = (list: Notice[]): string =>
     .join('');
 
 const NAV = [
-  { id: 'people', name: 'People', key: 'P', icon: 'people' },
-  { id: 'trade', name: 'Trade', key: 'T', icon: 'ship' },
-  { id: 'army', name: 'Army', key: 'R', icon: 'sword' },
-  { id: 'news', name: 'News', key: 'N', icon: 'news' },
+  { id: 'people', name: 'People', key: 'P', icon: cpStatImg('people', 20) },
+  { id: 'trade', name: 'Trade', key: 'T', icon: uiIcon('ship', 20) },
+  { id: 'army', name: 'Army', key: 'R', icon: uiIcon('sword', 20) },
+  { id: 'news', name: 'News', key: 'N', icon: uiIcon('news', 20) },
 ] as const;
 
 export function navHtml(c: Campaign, sel: Selection): string {
@@ -156,7 +249,7 @@ export function navHtml(c: Campaign, sel: Selection): string {
   return NAV.map((n) => {
     const on = sel?.type === 'panel' && sel.id === n.id;
     const badge = n.id === 'people' && idle ? `<i class="gt-cp-count">${idle}</i>` : '';
-    return `<button type="button" class="gt-cp-tabbtn" data-key="nav-${n.id}" data-cmd="panel" data-arg="${n.id}" aria-pressed="${on}" title="${n.name} (${n.key})" aria-label="${n.name}${badge ? `, ${idle} without work` : ''}">${uiIcon(n.icon, 22)}<span>${n.name}</span>${badge}</button>`;
+    return `<button type="button" class="fr-tool-btn gt-cp-tabbtn${on ? ' active' : ''}" data-key="nav-${n.id}" data-cmd="panel" data-arg="${n.id}" aria-pressed="${on}" title="${n.name} (${n.key})" aria-label="${n.name}${badge ? `, ${idle} without work` : ''}">${n.icon}<span>${n.name}</span>${badge}</button>`;
   }).join('');
 }
 
@@ -170,7 +263,8 @@ export function yieldText(kind: BuildingKind): string {
   const makes = j.makes ? RESOURCES.filter((r) => j.makes![r]).map((r) => resText(r, j.makes![r]!)).join(', ') : '';
   if (j.job && makes) return `${j.job}: ${makes}`;
   if (j.homes) return `Room for ${j.homes[0]}`;
-  if (j.guard) return `${j.job}: +${j.guard} defence`;
+  if (j.guard) return j.slots ? `${j.job}: +${j.guard} defence` : `Guard +${j.guard} (no worker)`;
+  if (STORAGE[kind]) return `Waste for ${STORAGE[kind]} reactors`;
   if (j.joy) return `Joy ${plus(j.joy[0])}`;
   return j.job ?? j.text;
 }
@@ -181,7 +275,11 @@ export function buildCards(c: Campaign, tab: string): BuildingKind[] {
 }
 
 export function tabsHtml(tab: string): string {
-  return BUILD_TABS.map((t) => `<button type="button" class="gt-cp-tab" data-key="tab-${t.id}" data-cmd="tab" data-arg="${t.id}" aria-pressed="${t.id === tab}">${esc(t.name)}</button>`).join('');
+  return BUILD_TABS.map((t) => {
+    const on = t.id === tab;
+    const short = TAB_SHORT[t.id] ?? t.name;
+    return `<button type="button" class="fr-medallion gt-cp-tab${on ? ' active' : ''}" data-key="tab-${t.id}" data-cmd="tab" data-arg="${t.id}" aria-pressed="${on}" aria-label="${esc(t.name)}" title="${esc(t.name)}"><span class="fr-medallion-disk">${TAB_ICON[t.id] ?? ''}</span><span class="gt-cp-tab-lbl">${esc(short)}</span></button>`;
+  }).join('');
 }
 
 export function cardsHtml(c: Campaign, tab: string, picked: BuildingKind | null, thumb: Thumb): string {
@@ -192,17 +290,19 @@ export function cardsHtml(c: Campaign, tab: string, picked: BuildingKind | null,
     const name = BUILDINGS[kind].names[0];
     const why = short.length ? `Need ${short.join(', ')} more` : '';
     const art = thumb(kind, 1);
+    const on = picked === kind;
     return (
-      `<button type="button" class="gt-cp-card" data-key="card-${kind}" data-cmd="kind" data-arg="${kind}" aria-pressed="${picked === kind}"${why && picked !== kind ? ' aria-disabled="true"' : ''} title="${esc(`${name}. ${JOBS[kind].text}`)}">` +
+      `<button type="button" class="fr-tray gt-cp-card${on ? ' selected' : ''}" data-key="card-${kind}" data-cmd="kind" data-arg="${kind}" aria-pressed="${on}"${why && !on ? ' aria-disabled="true"' : ''} title="${esc(`${name}. ${JOBS[kind].text}${why ? ` ${why}.` : ` ${yieldText(kind)}.`}`)}">` +
       `<span class="gt-cp-art">${art ? `<img src="${esc(art)}" alt="" draggable="false">` : ''}</span>` +
-      `<b>${esc(name)}</b><span class="gt-cp-costs">${costHtml(cost, you.store)}</span>` +
-      `<small class="${why ? 'why' : ''}">${esc(why || yieldText(kind))}</small>` +
-      `<kbd aria-hidden="true">${i + 1}</kbd></button>`
+      `<span class="gt-cp-costs">${costHtml(cost, you.store)}</span>` +
+      `<span class="fr-strip gt-cp-cname">${esc(name)}</span>` +
+      `<small class="gt-cp-sr ${why ? 'why' : ''}">${esc(why || yieldText(kind))}</small>` +
+      `<kbd class="fr-kbd" aria-hidden="true">${i + 1}</kbd></button>`
     );
   });
   const tabKinds = (BUILD_TABS.find((t) => t.id === tab) ?? BUILD_TABS[0]).kinds;
   const later = tabKinds.filter((k) => AGES.findIndex((a) => a.id === BUILDINGS[k].age) === you.age + 1 && !buildable(c, 0).includes(k));
-  if (later.length) cards.push(`<p class="gt-cp-locked" data-key="locked"><span class="gt-label">${esc(AGES[you.age + 1].name)}</span>${esc(later.map((k) => BUILDINGS[k].names[0]).join(', '))}</p>`);
-  if (!cards.length) cards.push('<p class="gt-cp-locked" data-key="none">Nothing here yet. It comes in a later age.</p>');
+  if (later.length) cards.push(`<p class="gt-cp-locked" data-key="locked"><b>${esc(AGES[you.age + 1].name.replace(/ Age$/, ''))}</b><span>${esc(later.map((k) => BUILDINGS[k].names[0]).join(', '))}</span></p>`);
+  if (!cards.length) cards.push('<p class="gt-cp-locked" data-key="none"><span>Later age</span></p>');
   return cards.join('');
 }

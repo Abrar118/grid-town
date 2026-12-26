@@ -2,6 +2,7 @@
 import { AGES, BUILDINGS, buildingName } from '../core/data';
 import { newGame } from '../core/game';
 import { distance, key, neighbors, parseKey } from '../core/hex';
+import { POWER, STORAGE } from '../core/power';
 import { nextRandom, seedRng } from '../core/rng';
 import { scoreCell } from '../core/scoring';
 import type { BuildingKind, Cell, CellKey, GameState, Hex } from '../core/types';
@@ -17,8 +18,22 @@ const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.m
 
 // ---- land and buildings ----
 
-export const landOf = (c: Campaign, f: FactionId): Cell[] => Object.values(c.cells).filter((x) => x.islandId === f);
-export const buildingsOf = (c: Campaign, f: FactionId): Cell[] => landOf(c, f).filter((x) => x.building);
+export function landOf(c: Campaign, f: FactionId): Cell[] {
+  const out: Cell[] = [];
+  for (const k in c.cells) {
+    const x = c.cells[k];
+    if (x.islandId === f) out.push(x);
+  }
+  return out;
+}
+export function buildingsOf(c: Campaign, f: FactionId): Cell[] {
+  const out: Cell[] = [];
+  for (const k in c.cells) {
+    const x = c.cells[k];
+    if (x.islandId === f && x.building) out.push(x);
+  }
+  return out;
+}
 export const isHall = (c: Campaign, k: CellKey): boolean => c.factions.some((f) => f.hall === k);
 export const isDamaged = (c: Campaign, k: CellKey): boolean => c.damaged.includes(k);
 
@@ -79,8 +94,64 @@ export function makesPer(f: Faction, kind: BuildingKind): Partial<Store> {
   return out;
 }
 
+/** Power and waste totals for one island. Rivals always have enough power. */
+export interface IslandPower {
+  made: number;
+  used: number;
+  short: boolean;
+  /** True once a power building or a user of power exists on this island. */
+  active: boolean;
+  reactors: number;
+  storage: number;
+  unserved: number;
+}
+
+export function powerOf(c: Campaign, f: FactionId): IslandPower {
+  let made = 0;
+  let used = 0;
+  let active = false;
+  let reactors = 0;
+  let storage = 0;
+  const hall = c.factions[f].hall;
+  for (const k in c.cells) {
+    const x = c.cells[k];
+    if (x.islandId !== f || !x.building || k === hall) continue;
+    const { kind, level } = x.building;
+    // Waste stays while a reactor is out of service, and sealed casks stay sealed.
+    if (kind === 'reactor') reactors++;
+    storage += STORAGE[kind] ?? 0;
+    const p = POWER[kind];
+    if (!p) continue;
+    active = true;
+    if (isDamaged(c, k)) continue;
+    const at = (v: number[]): number => v[Math.min(level, v.length) - 1];
+    if (p.uses) used += at(p.uses);
+    if (!p.makes) continue;
+    const wet = kind !== 'hydro' ? 1 : neighbors(x).filter((n) => (c.cells[key(n)]?.terrain ?? 'water') === 'water').length;
+    made += at(p.makes) * wet;
+  }
+  const short = f === 0 && used > made;
+  return { made, used, short, active, reactors, storage, unserved: Math.max(0, reactors - storage) };
+}
+
+/** Non-damaged reactors on this island without waste storage. */
+export function unservedReactors(c: Campaign, f: FactionId): Cell[] {
+  const list = buildingsOf(c, f);
+  const reactors = list.filter((x) => x.building!.kind === 'reactor');
+  const storage = list.reduce((n, x) => n + (STORAGE[x.building!.kind] ?? 0), 0);
+  return reactors.slice(storage).filter((x) => !isDamaged(c, key(x)));
+}
+
+/** True when a standing Shelter sits within 2 steps of `at`. */
+export const isSheltered = (c: Campaign, f: FactionId, at: Hex): boolean =>
+  buildingsOf(c, f).some((x) => x.building!.kind === 'shelter' && !isDamaged(c, key(x)) && distance(x, at) <= 2);
+
+/** A staffed Twin Reactor cancels Winter joy loss. */
+export const hasTwinReactor = (c: Campaign, f: FactionId): boolean =>
+  buildingsOf(c, f).some((x) => x.building!.kind === 'reactor' && x.building!.level >= 2 && !isDamaged(c, key(x)) && workersAt(c, key(x)).length > 0);
+
 /** What a building makes each turn with these workers (default: the people there now). */
-export function outputAt(c: Campaign, k: CellKey, workers: Person[] = workersAt(c, k)): Partial<Store> {
+export function outputAt(c: Campaign, k: CellKey, workers: Person[] = workersAt(c, k), shortPower?: boolean): Partial<Store> {
   const cell = c.cells[k];
   const f = c.factions[cell?.islandId ?? -1];
   if (!cell?.building || !f || isDamaged(c, k)) return {};
@@ -91,13 +162,28 @@ export function outputAt(c: Campaign, k: CellKey, workers: Person[] = workersAt(
   if (!workers.length || !Object.keys(makes).length) return {};
   const hands = workers.reduce((n, p) => n + 1 + 0.1 * (p.trade === kind ? skillOf(p) : 0), 0);
   const factor = hands * (1 + spotBonus(c, f.id, kind, cell)) * (1 + 0.15 * (level - 1)) * joyFactor(f.joy) * rival;
-  return Object.fromEntries(Object.entries(makes).map(([r, n]) => [r, Math.max(1, Math.round(n * factor))]));
+  const short = Boolean(POWER[kind]?.uses && (shortPower ?? powerOf(c, f.id).short));
+  return Object.fromEntries(
+    Object.entries(makes).map(([r, n]) => {
+      const v = Math.max(1, Math.round(n * factor));
+      return [r, short ? Math.floor(v / 2) : v];
+    }),
+  );
 }
 
 // ---- the island as a whole ----
 
-export const homesOf = (c: Campaign, f: FactionId): number =>
-  buildingsOf(c, f).reduce((n, x) => n + (c.factions[f].hall === key(x) ? HALL_INFO.homes : isDamaged(c, key(x)) ? 0 : (JOBS[x.building!.kind].homes?.[x.building!.level - 1] ?? 0)), 0);
+export const homesOf = (c: Campaign, f: FactionId): number => {
+  const short = powerOf(c, f).short;
+  return buildingsOf(c, f).reduce((n, x) => {
+    const k = key(x);
+    if (c.factions[f].hall === k) return n + HALL_INFO.homes;
+    if (isDamaged(c, k)) return n;
+    const { kind, level } = x.building!;
+    const h = JOBS[kind].homes?.[level - 1] ?? 0;
+    return n + (short && POWER[kind]?.uses ? Math.floor(h / 2) : h);
+  }, 0);
+};
 
 export const seasonOf = (turn: number): number => Math.floor((turn - 1) / 5) % 4;
 
@@ -128,7 +214,8 @@ export function joyParts(c: Campaign, f: FactionId): { label: string; value: num
   add('War', -4 * me.war.length);
   add('Serving another island', me.overlord !== undefined ? -8 : 0);
   add('Fires', -4 * c.damaged.filter((k) => c.cells[k].islandId === f).length);
-  add('Winter', seasonOf(c.turn) === 3 ? -4 : 0);
+  add('Reactor waste', -6 * powerOf(c, f).unserved);
+  add('Winter', seasonOf(c.turn) === 3 && !hasTwinReactor(c, f) ? -4 : 0);
   return parts;
 }
 
@@ -147,10 +234,16 @@ export function soldierStrength(c: Campaign, f: FactionId, who: Person[] = soldi
   return (1 + 0.2 * me.age + Math.min(0.3, 0.1 * smiths) + 0.1 * skill) * (has(me, 'drill') ? 1.25 : 1) * (LEADERS[me.leader].might ?? 1);
 }
 
-/** Strength of the hall, towers and walls, without soldiers. */
+/** Strength of the hall, towers, shelters and walls, without soldiers. */
 export function guardOf(c: Campaign, f: FactionId): number {
   const me = c.factions[f];
-  const towers = buildingsOf(c, f).reduce((n, x) => n + (isDamaged(c, key(x)) ? 0 : (JOBS[x.building!.kind].guard ?? 0) * workersAt(c, key(x)).length), 0);
+  const towers = buildingsOf(c, f).reduce((n, x) => {
+    const k = key(x);
+    if (isDamaged(c, k)) return n;
+    const info = JOBS[x.building!.kind];
+    if (!info.guard) return n;
+    return n + (info.slots ? info.guard * workersAt(c, k).length : info.guard);
+  }, 0);
   return Math.round(HALL_INFO.guard + (has(me, 'militia') ? 8 : 0) + towers * (1 + 0.15 * me.age));
 }
 
@@ -173,7 +266,8 @@ const TRIBUTE = 0.2;
 /** Everything made in a turn, before people eat and soldiers are paid. */
 export function grossOf(c: Campaign, f: FactionId): Store {
   const out = emptyStore();
-  for (const x of buildingsOf(c, f)) for (const [r, n] of Object.entries(outputAt(c, key(x)))) out[r as Res] += n;
+  const short = f === 0 && powerOf(c, f).short;
+  for (const x of buildingsOf(c, f)) for (const [r, n] of Object.entries(outputAt(c, key(x), undefined, short))) out[r as Res] += n;
   return out;
 }
 
@@ -225,7 +319,8 @@ export function boonOffer(c: Campaign, f: FactionId): BoonId[] {
 
 const AGE_ORDER = AGES.map((a) => a.id);
 export const ageOfKind = (kind: BuildingKind): number => AGE_ORDER.indexOf(BUILDINGS[kind].age);
-export const buildable = (c: Campaign, f: FactionId): BuildingKind[] => (Object.keys(JOBS) as BuildingKind[]).filter((k) => ageOfKind(k) <= c.factions[f].age);
+export const buildable = (c: Campaign, f: FactionId): BuildingKind[] =>
+  (Object.keys(JOBS) as BuildingKind[]).filter((k) => k !== 'megacity' && ageOfKind(k) <= c.factions[f].age);
 
 // ---- other islands ----
 
@@ -250,16 +345,17 @@ export function unity(c: Campaign): { joined: number; needed: number } {
   return { joined, needed: c.factions.length - 1 };
 }
 
-const staffed = (c: Campaign, f: FactionId, kind: BuildingKind): boolean => buildingsOf(c, f).some((x) => x.building!.kind === kind && workersAt(c, key(x)).length > 0);
-export const hasHospital = (c: Campaign, f: FactionId): boolean => staffed(c, f, 'hospital');
+const staffed = (c: Campaign, f: FactionId, kind: BuildingKind): boolean => buildingsOf(c, f).some((x) => x.building!.kind === kind && !isDamaged(c, key(x)) && workersAt(c, key(x)).length > 0);
+export const hasHospital = (c: Campaign, f: FactionId): boolean => staffed(c, f, 'hospital') || staffed(c, f, 'isotopelab');
 export const hasLighthouse = (c: Campaign, f: FactionId): boolean => staffed(c, f, 'lighthouse');
+export const hasMaglevHub = (c: Campaign, f: FactionId): boolean => staffed(c, f, 'maglevhub');
 
 const far = (c: Campaign, a: FactionId, b: FactionId): number => distance(parseKey(c.factions[a].hall), parseKey(c.factions[b].hall));
 /** Turns a raid needs to get there. */
 export const raidTurns = (c: Campaign, f: FactionId, to: FactionId): number => (far(c, f, to) > 11 ? 3 : 2);
 /** Turns between two cargoes of a trade route. */
 export const routeTurns = (c: Campaign, f: FactionId, to: FactionId): number =>
-  Math.max(1, raidTurns(c, f, to) - (has(c.factions[f], 'shipwrights') ? 1 : 0) - (hasLighthouse(c, f) ? 1 : 0));
+  Math.max(1, raidTurns(c, f, to) - (has(c.factions[f], 'shipwrights') ? 1 : 0) - (hasLighthouse(c, f) ? 1 : 0) - (hasMaglevHub(c, f) ? 1 : 0));
 
 /** Cargo sizes of one trip, about 12 coins' worth. What they want counts for more; what they sell costs less. */
 export function price(c: Campaign, f: FactionId, to: FactionId, give: Res, get: Res): { give: number; get: number } {
@@ -333,7 +429,9 @@ export function siteProblem(c: Campaign, f: FactionId, kind: BuildingKind, at: H
   const info = BUILDINGS[kind];
   if (info.terrains && !info.terrains.includes(x.terrain)) return 'This goes on sand';
   if (info.limit === 'mountain' && !neighbors(at).some((n) => c.cells[key(n)]?.terrain === 'mountain')) return 'This must touch a mountain';
-  if (info.limit === 'coast' && !neighbors(at).some((n) => !c.cells[key(n)])) return 'This must touch the sea';
+  if (info.limit === 'coast' && !neighbors(at).some((n) => !c.cells[key(n)] || (kind === 'hydro' && c.cells[key(n)]?.terrain === 'water'))) {
+    return kind === 'hydro' ? 'This must touch water or the sea' : 'This must touch the sea';
+  }
   if (info.limit === 'single' && buildingsOf(c, f).some((o) => o.building!.kind === kind)) return 'Only one on each island';
   return null;
 }
@@ -345,6 +443,7 @@ export function whyNot(c: Campaign, f: FactionId, a: Action): string | null {
   const reason = ((): string | null => {
     switch (a.type) {
       case 'build':
+        if (a.kind === 'megacity') return 'Not built in the campaign';
         return ageOfKind(a.kind) > me.age ? `Needs the ${AGES[ageOfKind(a.kind)].name}` : siteProblem(c, f, a.kind, a.at);
       case 'improve':
       case 'repair':
@@ -354,7 +453,14 @@ export function whyNot(c: Campaign, f: FactionId, a: Action): string | null {
         if (!x?.building || x.islandId !== f) return 'Nothing of yours is built there';
         if (a.type === 'repair') return isDamaged(c, k) ? null : 'It is in good shape';
         if (me.hall === k) return 'The Town Hall stays as it is';
-        if (a.type === 'remove') return null;
+        if (a.type === 'remove') {
+          const cap = STORAGE[x.building.kind] ?? 0;
+          if (cap > 0) {
+            const p = powerOf(c, f);
+            if (p.reactors > 0 && p.storage - cap < p.reactors) return 'Your reactors need this for their waste';
+          }
+          return null;
+        }
         if (isDamaged(c, k)) return 'Repair it first';
         if (x.building.level >= BUILDINGS[x.building.kind].maxLevel) return 'It is as good as it gets';
         const need = x.building.level === 1 ? 1 : 3;

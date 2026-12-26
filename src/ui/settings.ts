@@ -26,17 +26,17 @@ const ROWS: readonly Row[] = [
   {
     key: 'meshDetail',
     label: 'Geometry',
-    sub: 'Beveled hexes, smoother sea & denser meadows',
+    sub: 'Hex and sea detail',
     opts: [
       { value: 'low', label: 'Low' },
       { value: 'medium', label: 'Medium' },
-      { value: 'high', label: 'High Poly' },
+      { value: 'high', label: 'High' },
     ],
   },
   {
     key: 'shadows',
     label: 'Shadows',
-    sub: 'Soft shadow map detail & walking resident shadows',
+    sub: 'Shadow sharpness',
     opts: [
       { value: 'off', label: 'Off' },
       { value: 'low', label: 'Soft' },
@@ -46,8 +46,8 @@ const ROWS: readonly Row[] = [
   },
   {
     key: 'postFx',
-    label: 'Post-FX & Bloom',
-    sub: '4× MSAA, warm glow on windows, lanterns & sparks',
+    label: 'Bloom',
+    sub: 'Warm light glow',
     opts: [
       { value: 'false', label: 'Off' },
       { value: 'true', label: 'On' },
@@ -55,8 +55,8 @@ const ROWS: readonly Row[] = [
   },
   {
     key: 'ambientFx',
-    label: 'Ambient Effects',
-    sub: 'Night stars, petals, snowfall & water reflections',
+    label: 'Weather',
+    sub: 'Snow, petals & stars',
     opts: [
       { value: 'false', label: 'Off' },
       { value: 'true', label: 'On' },
@@ -65,17 +65,17 @@ const ROWS: readonly Row[] = [
   {
     key: 'renderScale',
     label: 'Resolution',
-    sub: 'Canvas pixel sharpness on HiDPI / 4K screens',
+    sub: 'Display sharpness',
     opts: [
       { value: '1', label: '1×' },
       { value: '1.5', label: '1.5×' },
-      { value: '2', label: '2× Native' },
+      { value: '2', label: '2×' },
     ],
   },
   {
     key: 'showFps',
     label: 'FPS Counter',
-    sub: 'Show live frame rate in the bottom-right corner',
+    sub: 'Show frame rate',
     opts: [
       { value: 'false', label: 'Off' },
       { value: 'true', label: 'Show' },
@@ -90,9 +90,9 @@ export interface SoundControls {
 }
 
 const SOUND_ROWS = [
-  { key: 'master', label: 'Master volume', sub: 'Everything at once' },
-  { key: 'effects', label: 'Effects', sub: 'Placing, growth, coins, hazards' },
-  { key: 'ambience', label: 'Ambience', sub: 'Sea, wind, birds, crickets & rain' },
+  { key: 'master', label: 'Master', sub: 'All game audio' },
+  { key: 'effects', label: 'Effects', sub: 'Build & coin sounds' },
+  { key: 'ambience', label: 'Ambience', sub: 'Sea, wind & rain' },
 ] as const;
 
 export class SettingsModal {
@@ -114,7 +114,7 @@ export class SettingsModal {
     const labelRow = el('div', 'gt-settings-label-row');
     labelRow.append(el('div', 'gt-label', 'Graphics'), this.customTag);
     const banner = el('h2', 'gt-brush gt-settings-banner');
-    banner.innerHTML = '<span>Visuals &amp; Performance</span>';
+    banner.innerHTML = '<span>Settings</span>';
     titleWrap.append(labelRow, banner);
 
     const closeBtn = el('button', 'gt-settings-close', '\u00d7');
@@ -148,7 +148,7 @@ export class SettingsModal {
     }
 
     const foot = el('div', 'gt-settings-foot');
-    const hint = el('div', 'gt-gfx-hint', 'WASD / Arrows pan \u00b7 Q / E rotate \u00b7 +/\u2212 zoom \u00b7 H help');
+    const hint = el('div', 'gt-gfx-hint gt-keys', 'WASD / Arrows pan \u00b7 Q / E rotate \u00b7 +/\u2212 zoom \u00b7 H help');
     const done = el('button', 'gt-btn', 'Done');
     done.type = 'button';
     done.dataset.close = '1';
@@ -185,7 +185,7 @@ export class SettingsModal {
 
   /** Add Master / Effects / Ambience sliders under the graphics rows. */
   addSound(sound: SoundControls): void {
-    const box = el('div', 'gt-gfx-rows gt-sound-rows');
+    const box = el('div', 'gt-sound-rows');
     box.appendChild(el('div', 'gt-label', 'Sound'));
     for (const row of SOUND_ROWS) {
       const wrap = el('label', 'gt-gfx-row');
@@ -207,7 +207,7 @@ export class SettingsModal {
       wrap.append(info, range);
       box.appendChild(wrap);
     }
-    this.rowsBox.after(box);
+    this.rowsBox.append(box);
   }
 
   /** "Renderer: WebGL / Ray traced" row; only added once the GPU probe passes. */

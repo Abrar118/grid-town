@@ -1,7 +1,9 @@
 import { baseMood, DIFFICULTIES, GROW_AT, LAST_TURN, LEADERS, RES_NAMES, RES_VALUE, TURNS_PER_SEASON } from './data';
-import { addPerson, checkUnity, finish, news, pay, randOf, tradeReturn, type Rand } from './actions';
+import { addPerson, checkUnity, finish, freeWorkers, news, pay, randOf, tradeReturn, type Rand } from './actions';
 import { rivalTurn } from './rivals';
-import { armyPower, capOf, guardOf, hasHospital, hasLighthouse, homesOf, incomeOf, islandName, joyOf, price, routeTurns, scoreOf, standing, whyNot } from './rules';
+import { armyPower, capOf, guardOf, hasHospital, hasLighthouse, homesOf, incomeOf, isDamaged, isSheltered, islandName, joyOf, price, routeTurns, scoreOf, standing, unservedReactors, whyNot } from './rules';
+import { key, neighbors } from '../core/hex';
+import type { CellKey } from '../core/types';
 import type { ActResult, Campaign, CampaignEvent, FactionId, Offer, OfferKind, Raid, Res } from './types';
 import { battle, shift } from './war';
 import { marketWish } from './world';
@@ -48,6 +50,43 @@ function live(d: Campaign, f: FactionId, ev: CampaignEvent[], rand: Rand): void 
   }
   me.cheer = Math.abs(me.cheer) <= 2 ? 0 : me.cheer - 2 * Math.sign(me.cheer);
   me.joy = joyOf(d, f);
+}
+
+/** Unserved reactors warn the player and have a 10% chance each turn to leak. */
+function checkLeaks(d: Campaign, f: FactionId, ev: CampaignEvent[], rand: Rand): void {
+  const unserved = unservedReactors(d, f);
+  if (!unserved.length) return;
+  const mine = f === 0;
+  if (mine) {
+    const already = d.log.some((e) => e.turn === d.turn && e.text.includes('no place for its waste'));
+    if (!already) {
+      const msg = unserved.length === 1
+        ? 'Your reactor has no place for its waste. Build a Cask Yard or Deep Vault.'
+        : `${unserved.length} reactors have no place for their waste. Build a Cask Yard or Deep Vault.`;
+      news(d, ev, msg, 'bad', 0);
+    }
+  }
+  const me = d.factions[f];
+  for (const r of unserved) {
+    const rk = key(r);
+    if (isDamaged(d, rk)) continue;
+    if (rand() >= 0.1) continue;
+    if (isSheltered(d, f, r)) {
+      if (mine) news(d, ev, 'A leak at your reactor was stopped by the shelter', 'info', 0);
+      continue;
+    }
+    const hit: CellKey[] = [rk];
+    for (const n of neighbors(r)) {
+      const nk = key(n);
+      if (d.cells[nk]?.islandId === f && d.cells[nk].building) hit.push(nk);
+    }
+    for (const hk of hit) {
+      if (hk === me.hall || isDamaged(d, hk)) continue;
+      d.damaged.push(hk);
+      freeWorkers(d, hk);
+    }
+    if (mine) news(d, ev, 'Your reactor leaked! It and nearby buildings are damaged.', 'bad', 0);
+  }
 }
 
 function sailTraders(d: Campaign, ev: CampaignEvent[], rand: Rand): void {
@@ -189,6 +228,7 @@ export function endTurn(c: Campaign): ActResult {
   const ev: CampaignEvent[] = [];
   const rand = randOf(d);
   for (const f of d.factions) live(d, f.id, ev, rand);
+  for (const f of d.factions) checkLeaks(d, f.id, ev, rand);
   sailTraders(d, ev, rand);
   moveRaids(d, ev, rand);
   for (const f of d.factions) if (f.id && d.phase === 'playing') rivalTurn(d, f.id, ev, rand);

@@ -10,7 +10,8 @@ This file is the brief for the models and the rules. Anyone (or any session) can
 | Free build | Everything. It is back on the title screen for everyone. |
 | Campaign | The age and its buildings, with power and waste. No bridges or maglevs between islands. |
 | Endless | The age from turn 60, with its buildings in the deck (not Megacity or Maglev Hub). |
-| Classic, Daily, Arcade | No new buildings. Bridges may point in any direction. |
+| Arcade | A seventh chapter, levels 31 to 35, with the new buildings, maglevs, roads, rails and bridge types. Levels 1 to 30 keep their cards. Bridges may point in any direction. |
+| Classic, Daily | No new buildings. |
 
 ## Bridges
 
@@ -30,16 +31,30 @@ This file is the brief for the models and the rules. Anyone (or any session) can
 | `rail` | track on girders (`bridge4`) | trains |
 | `double` | road below, track on top (`bridge5`) | cars and trains |
 
-In Free build you pick the type. Without a type (Arcade and old saves) it follows the age: timber up to Medieval, stone in Industrial, steel in Modern, road in Nuclear. Long bridges stand on piers (`pier0`), one every 3 sections.
+In Free build and Arcade chapter 7 you pick the type. Without a type (other levels and old saves) it follows the age: timber up to Medieval, stone in Industrial, steel in Modern, road in Nuclear. Long bridges stand on piers (`pier0`), one every 3 sections.
 
-## Roads, rails and maglevs (Free build)
+## Roads, rails and maglevs (Free build and Arcade chapter 7)
 
 - **Road** and **rail** are laid hex by hex on open grass or sand (`Cell.way`). A way hex can't hold a building. It joins every touching hex of the same way, every bridge of a matching type that starts there, and for rail every touching Rail Station.
 - Cars drive on connected road hexes and road decks; trains on connected rail hexes and rail decks. At a dead end they turn back. A lone bridge has traffic too.
 - **Maglev:** pick one building, then another, at any distance, over land and sea (`MaglevLine`). The track runs 1.35 above the ground on pylons, goes around mountains and tall towers, and ends at a stop beside each building. The train glides back and forth. Up to 4 lines per building.
+- **They pay off:** a market or Exchange touching a road scores +1, and a Rail Station touching a railway +2.
+- **In Arcade** they cost coins and no turn: 1 per road or rail hex, and 4 plus 1 per 2 hexes of track for a maglev. A maglev connects islands like a bridge does. A Maglev Hub may be built on an island that is not connected yet, as a Harbor may, so far islands can be reached.
 - Remove works on ways, bridges and maglevs. Undo works as for buildings.
 
-## Islands you can raise
+## Arcade chapter 7
+
+| Level | Teaches | Goal, besides points |
+|---|---|---|
+| 31 | Power | 2 Hab towers, and no power shortage at the end |
+| 32 | Maglevs | Two islands too far for a bridge: connect both with a maglev |
+| 33 | Reactor and waste | A Reactor and a Cask Yard standing, no leak |
+| 34 | Roads and rails | 4 islands: a maglev and a road or rail bridge, connect all |
+| 35 | Boss storm, everything together | Calm the storm and grow a Hab Spire |
+
+Leaks count in turns there. Each level must be provably winnable, like the other 30.
+
+## Islands you can raise (Free build)
 
 | Plan | Size | What it is |
 |---|---|---|

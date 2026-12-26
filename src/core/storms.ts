@@ -37,4 +37,8 @@ export const STORMS: Record<StormId, StormInfo> = {
     id: 'long-storm', name: 'The Long Storm', strikes: ['wither', 'freeze', 'ignite'], marks: 2,
     text: 'The storm that scattered the fleet. It blows, freezes and burns in turn.',
   },
+  blackout: {
+    id: 'blackout', name: 'Blackout', strikes: ['freeze', 'wither', 'ignite'], marks: 2,
+    text: 'A storm of static that dims the skyline. It freezes, withers and burns in turn.',
+  },
 };
