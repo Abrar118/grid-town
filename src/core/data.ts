@@ -366,7 +366,7 @@ export const SEASONS: SeasonInfo[] = [
 ];
 
 /** Total score needed at the end of each season (tuned by tests/balance.test.ts). */
-export const SEASON_TARGETS: number[] = [100, 175, 270, 380];
+export const SEASON_TARGETS: number[] = [95, 190, 320, 480];
 
 export function buildingName(kind: BuildingKind, level: Level): string {
   const names = BUILDINGS[kind].names;

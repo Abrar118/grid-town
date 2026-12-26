@@ -1,9 +1,11 @@
-import type { BuildingKind, GameState, Level, PolicyId, PowerId, PlacementPreview, ScoreBreakdown, Hex, Cell } from '../core/types';
+import type { BuildingKind, GameState, Level, PolicyId, PowerId, PlacementPreview, RelicId, ScoreBreakdown, Hex, Cell, DistrictId, StormStrike } from '../core/types';
+import type { GrowthNeed } from '../core/growth';
 import type { GraphicsSettings } from '../render/graphics';
 import type { ArcadeProgress, EndlessBest } from '../storage';
 import type { StoryScene } from './arcade';
 import type { KindRequest } from './powers';
 import type { PowerMode } from './powers-logic';
+import type { World } from './world';
 
 /** 'free' and 'endless' resume the saved run if there is one; the '-new' ones always start over. */
 export type StartMode = 'random' | 'daily' | 'endless' | 'endless-new' | 'free' | 'free-new';
@@ -11,11 +13,24 @@ export type StartMode = 'random' | 'daily' | 'endless' | 'endless-new' | 'free' 
 export interface UIHandlers {
   onStart(mode: StartMode): void;
   onOpenArcade(): void;
-  onPlayLevel(levelId: number): void;
+  onOpenCampaign(): void;
+  /** `helped` starts it with Helping Hand. */
+  onPlayLevel(levelId: number, helped?: boolean): void;
   onContinueLevel(levelId: number): void;
   onRetryLevel(): void;
   onNextLevel(): void;
   onReadChapter(chapterId: number): void;
+  /** Arcade map: another chapter was picked, a ready chest was clicked, the map was closed. */
+  onShowChapter(chapterId: number): void;
+  onOpenChest(chestId: number): void;
+  onCloseMap(): void;
+  onEquip(relics: RelicId[]): void;
+  /** After a loss: play another island of this level, unlock the next level without stars, or (riddles) take back the last card. */
+  onNewIsland(): void;
+  onSailPast(): void;
+  onStepBack(): void;
+  /** Ask for a good move. */
+  onHint(): void;
   onSelectCard(index: number | null): void;
   onSelectFreeKind(kind: BuildingKind | null): void;
   /** Free build: aim (true) or cancel (false) raising a new island. */
@@ -49,8 +64,13 @@ export interface TitleInfo {
   /** An unfinished Endless run is saved. */
   hasEndlessRun: boolean;
   continueLabel?: string;
+  /** A campaign is saved; `campaignLabel` says how far it is. */
+  hasCampaign?: boolean;
+  campaignLabel?: string;
   bestOverall: number;
   bestToday: number;
+  /** Districts ever formed (the District Book). */
+  districts: DistrictId[];
   /** Kinds unlocked so far (besides the starter cards). */
   unlocked: string[];
   achievements: { id: string; name: string; text: string; earned: boolean; unlocks?: string }[];
@@ -62,7 +82,14 @@ export interface RunSummary {
   snapshot: string | null;
   isNewBest: boolean;
   /** Arcade end screen extras. */
-  arcade?: { stars: 0 | 1 | 2 | 3; bestStars: 0 | 1 | 2 | 3; levelId: number };
+  arcade?: {
+    stars: 0 | 1 | 2 | 3;
+    bestStars: 0 | 1 | 2 | 3;
+    levelId: number;
+    /** Progress after this result was saved, and the chapter's stars before it. */
+    progress: ArcadeProgress;
+    starsBefore: number;
+  };
   /** Endless end screen extras. */
   endless?: { best: EndlessBest; seasons: number; years: number };
 }
@@ -84,6 +111,12 @@ export interface TooltipInfo {
   hex: Hex;
   /** v2: for a locked cell that can be bought: its cost and whether coins suffice (click buys). */
   land: { cost: number; affordable: boolean } | null;
+  /** What the building here still needs to grow (null when it cannot grow any more). */
+  needs?: GrowthNeed[] | null;
+  /** Under storm ice: scores nothing, can't grow. */
+  frozen?: boolean;
+  /** The storm strikes this hex in `turns` placements. */
+  mark?: { strike: StormStrike; turns: number } | null;
   /** v2: open request whose resident lives here. */
   request: { text: string; turnsLeft: number } | null;
 }
@@ -125,8 +158,8 @@ export interface UIApi {
     isNewBest: boolean,
     extra?: Pick<RunSummary, 'arcade' | 'endless'>,
   ): void;
-  openArcadeMap(progress: ArcadeProgress, savedLevelId: number | null, focusChapter?: number): void;
-  openLevelCard(levelId: number, bestStars: number, hasSavedRun: boolean): void;
+  /** Shows the map pins over the 3D world (main draws the world itself). Call again to update. */
+  openArcadeMap(world: World, progress: ArcadeProgress, savedLevelId: number | null): void;
   showStory(scenes: StoryScene[], onDone?: () => void): void;
 }
 

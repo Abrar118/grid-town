@@ -1,9 +1,8 @@
 import {
-  BLESSING_COST, arcadeStars, buildBridge, buyBlessing, buyLand, canBuildBridge, canBuy, canBuyBlessing, canExtinguish, canPlace, choosePolicy,
-  choosePower, distance, extinguish, findBridgeBetween, getLevel, islandIds, isIslandConnected, newGame, objectiveProgress,
-  place, powerKinds, powerError, previewPlacement, reroll, shipRoutes, usePower,
+  BLESSING_COST, arcadeStars, buildBridge, buyBlessing, buyLand, canBuy, canBuyBlessing, canExtinguish, canPlace, choosePolicy,
+  choosePower, distance, extinguish, newGame, objectiveProgress, place, powerKinds, powerError, previewPlacement, reroll, suggestMove, usePower,
 } from '../src/core';
-import type { BuildingKind, GameState, PolicyId, PowerArgs, PowerId, UnlockableKind } from '../src/core';
+import type { GameState, PolicyId, PowerArgs, PowerId, UnlockableKind } from '../src/core';
 
 export interface BotResult {
   state: GameState;
@@ -116,155 +115,35 @@ export interface ArcadeBotResult {
   stars: 0 | 1 | 2 | 3;
   score: number;
   objectivesDone: boolean;
+  /** Score at the end of the first season. */
+  firstSeason: number;
 }
 
-/** Objective-aware greedy bot for Arcade levels: bridges eagerly when needed, prefers cards/hexes that advance objectives. */
-export function playArcadeBot(levelId: number, seed: number): ArcadeBotResult {
-  const lvl = getLevel(levelId);
-  if (!lvl) throw new Error(`Unknown level ${levelId}`);
+/** Plays an Arcade level by following the game's own hints (core/advisor.ts), plus Blessings and wild power cards. */
+export function playArcadeBot(levelId: number, seed: number, opts: { ignoreTargets?: boolean } = {}): ArcadeBotResult {
   let state = newGame(seed, { mode: 'arcade', levelId });
-
-  const needsBridge = lvl.objective.some((c) => c.type === 'connectAll' || c.type === 'connectN' || c.type === 'minBridges' || c.type === 'kindOnEachIsland');
-  const needsShip = lvl.objective.some((c) => c.type === 'shipRoutes' || c.type === 'connectAll');
-  const avoidKinds = new Set<BuildingKind>(lvl.objective.flatMap((c) => (c.type === 'noKind' ? [c.kind] : [])));
-  const noSmoke = lvl.objective.some((c) => c.type === 'noSmokeOnCottages');
-  const allAges = lvl.objective.some((c) => c.type === 'allAges');
-
-  const objectiveScore = (s: GameState): number => {
-    let val = 0;
-    for (const c of objectiveProgress(s)) {
-      if (c.done) val += 1000;
-      else val += (Math.min(c.current, c.needed) / Math.max(1, c.needed)) * 500;
-    }
-    return val;
-  };
-
-  const tryBridge = (s: GameState): GameState => {
-    const ids = islandIds(s);
-    if (ids.length <= 1) return s;
-    const connected = ids.filter((id) => isIslandConnected(s, id));
-    const disconnected = ids.filter((id) => !isIslandConnected(s, id));
-    if (disconnected.length === 0) return s;
-    const needMore =
-      needsBridge ||
-      !Object.values(s.cells).some((c) => isIslandConnected(s, c.islandId ?? 0) && canPlace(s, c));
-    if (!needMore) return s;
-    let best: { from: { q: number; r: number }; to: { q: number; r: number }; len: number } | null = null;
-    for (const a of connected) {
-      for (const b of disconnected) {
-        const br = findBridgeBetween(s.cells, a, b);
-        if (br && canBuildBridge(s, br.from, br.to) && (!best || br.sea.length < best.len)) {
-          best = { from: br.from, to: br.to, len: br.sea.length };
-        }
-      }
-    }
-    return best ? buildBridge(s, best.from, best.to).state : s;
-  };
-
-  const objKinds = (s: GameState): Set<BuildingKind> => {
-    const set = new Set<BuildingKind>();
-    for (const cond of lvl.objective) {
-      if (cond.type === 'buildCount' || cond.type === 'kindOnEachIsland') set.add(cond.kind);
-      if (cond.type === 'shipRoutes') set.add('harbor');
-      if (cond.type === 'buildCount' && (cond.kind === 'smithy' || cond.kind === 'factory') && (cond.minLevel ?? 1) >= 2) set.add('quarry');
-    }
-    if (needsShip && lvl.islands.connection !== 'bridge') set.add('harbor');
-    if (allAges) {
-      const present = new Set(Object.values(s.cells).flatMap((c) => (c.building ? [c.building.kind] : [])));
-      // Keep preferring new kinds if not yet built.
-      for (const c of s.hand) if (!present.has(c.kind)) set.add(c.kind);
-    }
-    return set;
-  };
-
-  const kindOnEachIsland = lvl.objective.find((c) => c.type === 'kindOnEachIsland');
-
+  if (opts.ignoreTargets) state = { ...state, seasonTargets: state.seasonTargets.map(() => 0) };
+  let firstSeason = 0;
   while (state.phase === 'placing' || state.phase === 'choosingPolicy') {
     if (state.phase === 'choosingPolicy') {
+      firstSeason = state.score;
       state = choosePolicy(state, state.policyOffer.find((id) => SCORING_POLICIES.includes(id)) ?? state.policyOffer[0]).state;
       continue;
     }
-
-    // Put out any burning cell to survive fire objectives.
-    for (;;) {
-      const burning = Object.values(state.cells)
-        .filter((c) => c.burning !== undefined && canExtinguish(state, c))
-        .sort((a, b) => (b.building ? 1 : 0) - (a.building ? 1 : 0) || b.burning! - a.burning!)[0];
-      if (!burning) break;
-      state = extinguish(state, burning).state;
-    }
-
-    // Greedily connect islands when coins allow.
-    for (;;) {
-      const bridged = tryBridge(state);
-      if (bridged === state) break;
-      state = bridged;
-    }
-
     state = useBlessings(state);
-
-    const wanted = objKinds(state);
-    const hasHelpfulCard = state.hand.some((c) => wanted.has(c.kind));
-    const objsDone = objectiveProgress(state).every((c) => c.done);
-    // Reroll once if we still need a specific objective kind and none is in hand.
-    if (!objsDone && wanted.size > 0 && !hasHelpfulCard && state.rerolls > 0) {
-      state = reroll(state).state;
-      continue;
-    }
-
-    const baseObj = objectiveScore(state);
-    const curShipCount = shipRoutes(state).length;
-    const curConnected = (state.connectedIslands ?? [0]).length;
-
-    let best: { i: number; q: number; r: number; value: number } | null = null;
-    const seen = new Set<string>();
-    state.hand.forEach((card, i) => {
-      if (seen.has(card.kind)) return;
-      seen.add(card.kind);
-      for (const c of Object.values(state.cells)) {
-        if (!canPlace(state, c, card.kind)) continue;
-        const after = place(state, i, c).state;
-        const scoreDelta = after.score - state.score;
-        const objDelta = objectiveScore(after) - baseObj;
-        let value = scoreDelta + objDelta * 0.5;
-        if (avoidKinds.has(card.kind)) value -= 500;
-        if (wanted.has(card.kind) && !objsDone) value += 20;
-        if (needsBridge && card.kind === 'market' && curConnected < islandIds(state).length) value += 15;
-        if (card.kind === 'harbor' && shipRoutes(after).length > curShipCount) value += 200;
-        if (card.kind === 'harbor' && needsShip && lvl.islands.connection !== 'bridge' && !objsDone) {
-          const iid = c.islandId ?? 0;
-          const islandHasHarbor = Object.values(state.cells).some((x) => (x.islandId ?? 0) === iid && x.building?.kind === 'harbor');
-          if (!islandHasHarbor) value += 120;
-        }
-        if (noSmoke && (card.kind === 'workshop' || card.kind === 'smithy' || card.kind === 'factory')) value -= 25;
-        if (noSmoke && card.kind === 'park') value += 25;
-        if (kindOnEachIsland && card.kind === kindOnEachIsland.kind) {
-          const iid = c.islandId ?? 0;
-          const hasAlready = Object.values(state.cells).some((x) => (x.islandId ?? 0) === iid && x.building?.kind === card.kind);
-          if (!hasAlready) value += 60;
-        }
-        if (!best || value > best.value) best = { i, q: c.q, r: c.r, value };
-      }
-    });
-
-    if (!best) {
-      if (state.rerolls > 0) {
-        state = reroll(state).state;
-        continue;
-      }
-      throw new Error(`Arcade bot found no move on level ${levelId} seed ${seed}`);
-    }
-    state = place(state, (best as { i: number; q: number; r: number }).i, {
-      q: (best as { i: number; q: number; r: number }).q,
-      r: (best as { i: number; q: number; r: number }).r,
-    }).state;
+    const move = suggestMove(state);
+    if (!move || move.type === 'undo') throw new Error(`No advice on level ${levelId} seed ${seed}`);
+    if (move.type === 'place') state = place(state, move.handIndex, move.at).state;
+    else if (move.type === 'bridge') state = buildBridge(state, move.from, move.to).state;
+    else if (move.type === 'extinguish') state = extinguish(state, move.at).state;
+    else state = reroll(state).state;
   }
-
   return {
     state,
     won: state.phase === 'won',
     stars: arcadeStars(state),
     score: state.score,
     objectivesDone: objectiveProgress(state).every((c) => c.done),
+    firstSeason,
   };
 }

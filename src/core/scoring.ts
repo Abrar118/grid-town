@@ -35,10 +35,14 @@ export function isKind(b: Building | null | undefined, kind: string): boolean {
   return !!b && (b.kind === kind || (kind === 'cottage' && b.kind === 'tenement'));
 }
 
+/** Under a storm's ice: no score and no growth until it thaws. */
+export const isFrozen = (state: GameState, c: Cell): boolean => (c.frozenUntil ?? 0) > state.turn;
+
 export function scoreCell(state: GameState, h: Hex): ScoreBreakdown {
   const cell = state.cells[key(h)];
   const b = cell?.building;
   if (!cell || !b || cell.burning !== undefined) return { total: 0, parts: [] }; // a burning building scores nothing
+  if (isFrozen(state, cell)) return { total: 0, parts: [{ label: 'Frozen', value: 0 }] };
 
   const parts: { label: string; value: number }[] = [];
   const add = (label: string, value: number): void => {
@@ -220,6 +224,7 @@ export function scoreCell(state: GameState, h: Hex): ScoreBreakdown {
   }
   if (cell.terrain === 'sand' && has('coastal-trade')) add('Coastal Trade', 2);
   if (has('patronage') && b.level === BUILDINGS[b.kind].maxLevel) add('Patronage', 1);
+  if (cell.marvel === 'spring') add('Hot Spring', Math.max(0, parts.reduce((s, p) => s + p.value, 0)));
 
   return { total: parts.reduce((s, p) => s + p.value, 0), parts };
 }
@@ -231,11 +236,11 @@ export function buildingScoreSum(state: GameState): number {
 }
 
 export function totalScore(state: GameState): number {
-  return buildingScoreSum(state) + state.growthBonus + state.requestBonus;
+  return buildingScoreSum(state) + state.growthBonus + state.requestBonus + (state.extraBonus ?? 0);
 }
 
 /** Smoke radius of a level 1 smoker; a level 2 building smokes one step further. */
-const SMOKE_RADIUS: Record<string, number> = { workshop: 1, smithy: 1, factory: 2 };
+export const SMOKE_RADIUS: Record<string, number> = { workshop: 1, smithy: 1, factory: 2 };
 
 /**
  * Sets `polluted` on every cell: a workshop or smithy smokes cells within 1 (2 once grown), a factory within 2 (3).

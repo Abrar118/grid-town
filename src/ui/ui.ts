@@ -3,12 +3,12 @@ import '@fontsource/alegreya/600.css';
 import '@fontsource/alegreya/700.css';
 import '@fontsource/nunito/400.css';
 import '@fontsource/nunito/700.css';
-import type { BuildingKind, GameState, Hex } from '../core/types';
-import { gameMode } from '../core';
+import type { BuildingKind, GameState, Hex, RelicId } from '../core/types';
+import { gameMode, isRiddle } from '../core';
 import { DEFAULT_GRAPHICS, PRESET_LABELS, type GraphicsSettings } from '../render/graphics';
-import type { ArcadeProgress } from '../storage';
+import { loadDistricts, type ArcadeProgress } from '../storage';
 import type { FreeView, RunSummary, TitleInfo, ThumbnailFn, TooltipInfo, UIApi, UIHandlers } from './api';
-import { ArcadeMapModal, LevelCardModal, StoryModal, type StoryScene } from './arcade';
+import { LevelCardModal, RelicModal, StoryModal, type StoryScene } from './arcade';
 import { RequestBubbles } from './bubbles';
 import { CardInfo, type InfoTarget } from './card-info';
 import { DEFS_SVG, el, setText } from './dom';
@@ -22,6 +22,8 @@ import { SettingsModal, type SoundControls } from './settings';
 import { Tips } from './tips';
 import { HelpModal } from './tutorials';
 import { Tooltip } from './tooltip';
+import type { World, WorldNode } from './world';
+import { WorldMap } from './worldmap';
 
 const TOAST_MS = 1800;
 
@@ -40,7 +42,8 @@ export class GameUI implements UIApi {
   private tooltip: Tooltip;
   private powers: Powers;
   private modals: Modals;
-  private map: ArcadeMapModal;
+  private map: WorldMap;
+  private relic: RelicModal;
   private levelCard: LevelCardModal;
   private story: StoryModal;
   private settings: SettingsModal;
@@ -51,14 +54,14 @@ export class GameUI implements UIApi {
   private fpsEl = el('div', 'gt-fps');
   private graphics: GraphicsSettings = DEFAULT_GRAPHICS;
   private lastFps = 0;
-  private arcadeProgress: ArcadeProgress = { bestStars: {}, highestUnlocked: 1 };
+  private arcadeProgress!: ArcadeProgress;
   private savedArcadeLevel: number | null = null;
 
   constructor(private root: HTMLElement, private handlers: UIHandlers, thumbnail: ThumbnailFn) {
     root.classList.add('gt-root');
     root.insertAdjacentHTML('afterbegin', DEFS_SVG);
     const openSettings = () => this.settings.setOpen(true);
-    this.hud = new Hud(root, handlers, openSettings, () => this.help.setOpen(true));
+    this.hud = new Hud(root, handlers, openSettings, () => this.help.setOpen(true), () => this.openDistricts());
     this.hand = new Hand(root, thumbnail, (i) => this.handlers.onSelectCard(this.selected === i ? null : i), (t) => this.info.setHover(t));
     this.palette = new FreePalette(
       root,
@@ -82,29 +85,22 @@ export class GameUI implements UIApi {
     this.help = new HelpModal(root, () => this.tips.seen);
     this.powers = new Powers(root, handlers, thumbnail);
     this.modals = new Modals(root, handlers, openSettings, thumbnail);
-    this.map = new ArcadeMapModal(root, {
-      onPickLevel: (id) => this.openLevelCard(id, this.arcadeProgress.bestStars[id] ?? 0, this.savedArcadeLevel === id),
-      onReadChapter: (chId) => this.handlers.onReadChapter(chId),
-      onBack: () => {
-        /* Title stays visible underneath if opened from title; if opened from in-run end screen, show title via menu */
-        if (!this.modals.titleVisible) this.handlers.onMenu();
-      },
+    this.map = new WorldMap(root, {
+      onPickLevel: (id) => this.levelCard.openLevel(id, this.arcadeProgress, this.savedArcadeLevel === id),
+      onOpenChest: (id) => this.handlers.onOpenChest(id),
+      onShowChapter: (ch) => this.handlers.onShowChapter(ch),
+      onReadChapter: (ch) => this.handlers.onReadChapter(ch),
+      onClose: () => this.handlers.onCloseMap(),
     });
     this.levelCard = new LevelCardModal(root, {
-      onPlay: (id) => {
-        this.map.close();
-        this.modals.hideTitle();
-        this.handlers.onPlayLevel(id);
-      },
-      onContinue: (id) => {
-        this.map.close();
-        this.modals.hideTitle();
-        this.handlers.onContinueLevel(id);
-      },
+      onPlay: (id, helped) => this.handlers.onPlayLevel(id, helped),
+      onContinue: (id) => this.handlers.onContinueLevel(id),
+      onEquip: (relics) => this.handlers.onEquip(relics),
       onClose: () => {
-        /* returns focus to map node */
+        /* returns focus to the map pin */
       },
     });
+    this.relic = new RelicModal(root);
     this.story = new StoryModal(root);
     this.settings = new SettingsModal(root, (next) => this.handlers.onChangeGraphics(next));
     window.addEventListener('keydown', this.onKey);
@@ -120,16 +116,46 @@ export class GameUI implements UIApi {
     this.bubbles.setHidden(true);
   }
 
-  openArcadeMap(progress: ArcadeProgress, savedLevelId: number | null, focusChapter?: number): void {
+  openArcadeMap(world: World, progress: ArcadeProgress, savedLevelId: number | null): void {
     this.arcadeProgress = progress;
     this.savedArcadeLevel = savedLevelId;
-    this.tooltip.show(null, null);
-    this.bubbles.setHidden(true);
-    this.map.openMap(progress, savedLevelId, focusChapter);
+    if (!this.map.isOpen) {
+      this.tooltip.show(null, null);
+      this.tips.clear();
+      this.modals.hideTitle();
+      this.modals.setOverSuppressed(true);
+      this.bubbles.setHidden(true);
+      this.root.classList.remove('gt-on-title');
+      this.root.classList.add('gt-on-map');
+    }
+    this.map.show(world, progress, savedLevelId);
   }
 
-  openLevelCard(levelId: number, bestStars: number, hasSavedRun: boolean): void {
-    this.levelCard.openLevel(levelId, bestStars, hasSavedRun);
+  closeArcadeMap(): void {
+    this.map.hide();
+    this.root.classList.remove('gt-on-map');
+  }
+
+  get mapOpen(): boolean {
+    return this.map.isOpen;
+  }
+
+  /** The islet under a click on the 3D map. */
+  pickMapNode(node: WorldNode): void {
+    if (!this.levelCard.isOpen && !this.relic.isOpen && !this.story.isOpen) this.map.pick(node);
+  }
+
+  placeMapPins(project: (h: Hex) => { x: number; y: number }): void {
+    this.map.place(project);
+  }
+
+  showRelic(id: RelicId, onDone: (equip: boolean) => void): void {
+    this.relic.open(id, onDone);
+  }
+
+  private openDistricts(): void {
+    this.tooltip.show(null, null);
+    this.modals.openDistricts(loadDistricts());
   }
 
   showStory(scenes: StoryScene[], onDone?: () => void): void {
@@ -201,6 +227,7 @@ export class GameUI implements UIApi {
       this.modals.pageOpen ||
       this.map.isOpen ||
       this.levelCard.isOpen ||
+      this.relic.isOpen ||
       this.story.isOpen
     );
   }
@@ -270,6 +297,19 @@ export class GameUI implements UIApi {
     this.info.invalidate();
   }
 
+  openHelp(id?: string): void {
+    this.help.setOpen(true, id);
+  }
+
+  /** Leaves the title screen without starting a run (the campaign has its own screens). */
+  leaveTitle(): void {
+    this.tooltip.show(null, null);
+    this.tips.clear();
+    this.modals.hideTitle();
+    this.bubbles.setHidden(true);
+    this.root.classList.remove('gt-on-title');
+  }
+
   openSettings(on = true): void {
     this.settings.setOpen(on);
   }
@@ -322,15 +362,16 @@ export class GameUI implements UIApi {
       return;
     }
     if (this.settings.isOpen) return;
+    if (this.relic.isOpen) {
+      if (k === 'escape') this.relic.close();
+      return;
+    }
     if (this.levelCard.isOpen) {
       if (k === 'escape') this.levelCard.close();
       return;
     }
     if (this.map.isOpen) {
-      if (k === 'escape') {
-        this.map.close();
-        if (!this.modals.titleVisible) this.handlers.onMenu();
-      }
+      if (this.map.key(k)) e.preventDefault();
       return;
     }
     const s = this.state;
@@ -351,6 +392,10 @@ export class GameUI implements UIApi {
       if (id) this.handlers.onChoosePolicy(id);
       return;
     }
+    if (k === 'd') {
+      this.openDistricts();
+      return;
+    }
     if (s.phase !== 'placing') return;
     const isFree = gameMode(s) === 'free';
     if (k === 'escape' && this.bridgeMode) {
@@ -363,9 +408,11 @@ export class GameUI implements UIApi {
     }
     if (!isFree && Number.isInteger(n) && n >= 1 && n <= s.hand.length) {
       this.handlers.onSelectCard(this.selected === n - 1 ? null : n - 1);
+    } else if (k === 't' && gameMode(s) === 'arcade') {
+      this.handlers.onHint();
     } else if (!isFree && k === 'r' && s.rerolls > 0) {
       this.handlers.onReroll();
-    } else if (k === 'u' && (isFree ? this.free.undos : s.undos) > 0) {
+    } else if (k === 'u' && (isFree || isRiddle(s) ? this.free.undos : s.undos) > 0) {
       this.handlers.onUndo();
     } else if (!isFree && k === 'b') {
       this.handlers.onBuyBlessing();

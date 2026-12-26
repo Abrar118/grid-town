@@ -1,6 +1,8 @@
 // Small localStorage wrapper. Everything is optional: a blocked or full storage just means nothing is remembered.
-import type { GameMode, GameState, UnlockableKind } from './core/types';
+import type { DistrictId, GameMode, GameState, RelicId, UnlockableKind } from './core/types';
+import { LEVELS } from './core/levels';
 import { ACHIEVEMENTS } from './core/achievements';
+import type { Campaign } from './campaign/types';
 import { DEFAULT_GRAPHICS, normalizeGraphics, type GraphicsSettings } from './render/graphics';
 
 const PREFIX = 'grid-town:';
@@ -38,6 +40,13 @@ const modeRunKey = (mode: GameMode): string => (mode === 'classic' ? 'run' : `ru
 export const loadModeRun = (mode: GameMode): GameState | null => read<GameState | null>(modeRunKey(mode), null);
 export const saveModeRun = (mode: GameMode, state: GameState | null): void => write(modeRunKey(mode), state);
 
+/** The campaign in progress. A save from an older version of the rules is dropped. */
+export function loadCampaign(): Campaign | null {
+  const c = read<Campaign | null>('campaign', null);
+  return c?.version === 1 && c.phase === 'playing' ? c : null;
+}
+export const saveCampaign = (c: Campaign | null): void => write('campaign', c);
+
 /** Last active mode, so title Continue resumes the most recent run across all modes. */
 export const loadLastMode = (): GameMode | null => read<GameMode | null>('lastMode', null);
 export const saveLastMode = (mode: GameMode | null): void => write('lastMode', mode);
@@ -53,8 +62,18 @@ export function markChapterSeen(chapterId: number): number[] {
 }
 
 export interface ArcadeProgress {
+  /** Best stars per level or riddle id. */
   bestStars: Record<number, 1 | 2 | 3>;
+  /** Highest main level that can be played. */
   highestUnlocked: number;
+  /** Losses in a row per level; a win clears it. */
+  fails: Record<number, number>;
+  /** Opened chests; see CHESTS in ui/journey.ts. */
+  chests: number[];
+  /** Relics taken into levels (at most 2). */
+  equipped: RelicId[];
+  /** How often the player moved on to another of a level's islands. */
+  islands: Record<number, number>;
 }
 
 export const loadArcadeProgress = (): ArcadeProgress => {
@@ -62,20 +81,56 @@ export const loadArcadeProgress = (): ArcadeProgress => {
   return {
     bestStars: raw.bestStars ?? {},
     highestUnlocked: Math.max(1, raw.highestUnlocked ?? 1),
+    fails: raw.fails ?? {},
+    chests: raw.chests ?? [],
+    equipped: raw.equipped ?? [],
+    islands: raw.islands ?? {},
   };
 };
 
-/** Saves stars for a level (keeps best) and unlocks the next level on clear. */
-export function recordArcadeResult(levelId: number, stars: 0 | 1 | 2 | 3): ArcadeProgress {
-  const prev = loadArcadeProgress();
-  if (stars < 1) return prev;
-  const bestStars: Record<number, 1 | 2 | 3> = { ...prev.bestStars };
-  const old = bestStars[levelId] ?? 0;
-  if (stars > old) bestStars[levelId] = stars as 1 | 2 | 3;
-  const highestUnlocked = Math.max(prev.highestUnlocked, Math.min(30, levelId + 1));
-  const next: ArcadeProgress = { bestStars, highestUnlocked };
+function saveArcade(change: Partial<ArcadeProgress>): ArcadeProgress {
+  const next = { ...loadArcadeProgress(), ...change };
   write('arcade', next);
   return next;
+}
+
+const LAST_LEVEL = LEVELS[LEVELS.length - 1].id;
+/** Beating a main level opens the next one; riddles (ids above the last level) open nothing. */
+const unlockAfter = (p: ArcadeProgress, levelId: number): number => (levelId > LAST_LEVEL ? p.highestUnlocked : Math.max(p.highestUnlocked, Math.min(LAST_LEVEL, levelId + 1)));
+
+/** Saves the result of a level or riddle: best stars and the next level on a win, one more loss otherwise. */
+export function recordArcadeResult(levelId: number, stars: 0 | 1 | 2 | 3): ArcadeProgress {
+  const p = loadArcadeProgress();
+  if (stars < 1) return saveArcade({ fails: { ...p.fails, [levelId]: (p.fails[levelId] ?? 0) + 1 } });
+  return saveArcade({
+    bestStars: { ...p.bestStars, [levelId]: Math.max(p.bestStars[levelId] ?? 0, stars) as 1 | 2 | 3 },
+    highestUnlocked: unlockAfter(p, levelId),
+    fails: { ...p.fails, [levelId]: 0 },
+    islands: { ...p.islands, [levelId]: (p.islands[levelId] ?? 0) + 1 },
+  });
+}
+
+/** Moves a level on to its next island. */
+export const nextIsland = (levelId: number): ArcadeProgress => {
+  const p = loadArcadeProgress();
+  return saveArcade({ islands: { ...p.islands, [levelId]: (p.islands[levelId] ?? 0) + 1 } });
+};
+/** Captain Wren sails past a level: the next one opens, no stars. */
+export const sailPast = (levelId: number): ArcadeProgress => {
+  const p = loadArcadeProgress();
+  return saveArcade({ highestUnlocked: unlockAfter(p, levelId), fails: { ...p.fails, [levelId]: 0 } });
+};
+export const openChest = (id: number): ArcadeProgress => saveArcade({ chests: [...new Set([...loadArcadeProgress().chests, id])] });
+export const saveEquipped = (equipped: RelicId[]): ArcadeProgress => saveArcade({ equipped });
+
+/** Districts ever formed, in any mode (the District Book). */
+export const loadDistricts = (): DistrictId[] => read<DistrictId[]>('districts', []);
+/** Returns true the first time a district is found. */
+export function foundDistrict(id: DistrictId): boolean {
+  const have = loadDistricts();
+  if (have.includes(id)) return false;
+  write('districts', [...have, id]);
+  return true;
 }
 
 export interface EndlessBest {

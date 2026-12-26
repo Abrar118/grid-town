@@ -1,6 +1,10 @@
-import type { AgeId, BuildingKind, Level } from './types';
+import { LEVEL_TUNING } from './level-tuning';
+import { RIDDLES } from './riddles';
+import type { AgeId, BuildingKind, Level, MarvelId, StormId } from './types';
 
 export type IslandFlavour = 'balanced' | 'coast' | 'mountain' | 'pond';
+/** Outline of a single-island map. */
+export type IslandShape = 'round' | 'crescent' | 'atoll' | 'hourglass' | 'star' | 'ridge';
 
 export interface IslandSpec {
   /** Number of islands (1..4). */
@@ -13,6 +17,8 @@ export interface IslandSpec {
   connection: 'none' | 'bridge' | 'ship' | 'mixed';
   /** Optional terrain flavour bias. */
   flavour?: IslandFlavour;
+  /** Only for maps with one island (default round). */
+  shape?: IslandShape;
   /** Extra generator requirements for objective achievability. */
   needHarbor?: boolean;
   needMountain?: boolean;
@@ -35,7 +41,20 @@ export type ObjectiveCondition =
   | { type: 'noCottageDrop' }
   | { type: 'noSmokeOnCottages' }
   | { type: 'noKind'; kind: BuildingKind }
-  | { type: 'allAges' };
+  | { type: 'allAges' }
+  | { type: 'grow'; count: number }
+  | { type: 'chain'; length: number }
+  | { type: 'districts'; count: number }
+  | { type: 'wishes'; count: number }
+  | { type: 'calmStorm' };
+
+/** A riddle: the whole hand is known from the start, nothing is random and one good answer is stored. */
+export interface RiddleDef {
+  seed: number;
+  hand: BuildingKind[];
+  /** The stored answer: hand kinds and hexes in order. Reaches 3 stars (checked in tests). */
+  answer: [BuildingKind, number, number][];
+}
 
 export type SpeakerId = 'archivist' | 'architect' | 'pip' | 'oda' | 'wren';
 export type Mood = 'neutral' | 'happy' | 'worried' | 'surprised';
@@ -63,12 +82,24 @@ export interface LevelDef {
   startSeason: number;
   islands: IslandSpec;
   objective: ObjectiveCondition[];
-  seasonTargets: [number, number];
-  /** Minimum score for 1, 2, 3 stars (index 0 = seasonTargets[1], index 1 = 1.25x, index 2 = 1.5x). */
+  /** Score to reach by the end of each season (one season for a riddle). */
+  seasonTargets: number[];
+  /** Minimum score for 1, 2, 3 stars (index 0 = the last season target). */
   starThresholds: [number, number, number];
   /** Starting coins (small boost for bridge levels so players can bridge early if needed). */
   startCoins?: number;
   boss?: boolean;
+  /** Turns per season (default 8). */
+  turns?: number;
+  /** Special hexes on the map, scattered from the seed. */
+  marvels?: MarvelId[];
+  /** The chapter boss that strikes this level, and its strength. */
+  storm?: { id: StormId; hp: number };
+  riddle?: RiddleDef;
+  /** Riddles: the level that opens it. */
+  after?: number;
+  /** Islands this level is played on, each proven winnable (tests/levels-solvable-*.test.ts). */
+  seeds?: number[];
   /** Short 1–2 sentence summary shown on the level briefing card. */
   summary: string;
   intro: DialogueLine[];
@@ -78,12 +109,6 @@ export interface LevelDef {
 const d = (speaker: SpeakerId, text: string, mood?: Mood): DialogueLine =>
   mood ? { speaker, text, mood } : { speaker, text };
 
-const starsFor = (lastTarget: number): [number, number, number] => [
-  lastTarget,
-  Math.ceil(lastTarget * 1.25),
-  Math.ceil(lastTarget * 1.5),
-];
-
 const mk = (
   id: number,
   name: string,
@@ -92,11 +117,10 @@ const mk = (
   startSeason: number,
   islands: IslandSpec,
   objective: ObjectiveCondition[],
-  targets: [number, number],
   summary: string,
   intro: DialogueLine[],
   outro: DialogueLine[],
-  extra: { boss?: boolean; startCoins?: number; stars?: [number, number, number] } = {},
+  extra: Pick<LevelDef, 'boss' | 'startCoins' | 'turns' | 'marvels' | 'storm'> = {},
 ): LevelDef => ({
   id,
   name,
@@ -105,10 +129,14 @@ const mk = (
   startSeason,
   islands,
   objective,
-  seasonTargets: targets,
-  starThresholds: extra.stars ?? starsFor(targets[1]),
+  seasonTargets: LEVEL_TUNING[id].targets,
+  starThresholds: LEVEL_TUNING[id].stars,
+  seeds: LEVEL_TUNING[id].seeds,
   ...(extra.boss ? { boss: true } : {}),
   ...(extra.startCoins ? { startCoins: extra.startCoins } : {}),
+  ...(extra.turns ? { turns: extra.turns } : {}),
+  ...(extra.marvels ? { marvels: extra.marvels } : {}),
+  ...(extra.storm ? { storm: extra.storm } : {}),
   summary,
   intro,
   outro,
@@ -256,8 +284,8 @@ export const CHAPTERS: ChapterInfo[] = [
 /**
  * 30 Arcade levels (5 per age, 2 seasons of 8 turns each).
  * Default startSeason follows (2*(n-1)) % 4 so every age shows all four seasons at least twice.
- * Levels 12 ("Summer fire") and 27 ("flood and fire") are placed in Summer / Monsoon→Winter respectively,
- * swapped with their neighbour (13 / 28) so each age still presents every season at least twice.
+ * Levels 12, 22, 26 and 27 need another start season for their twist, so 13, 23 and 28 take the other one.
+ * Every age still shows each season at least twice.
  */
 export const LEVELS: LevelDef[] = [
   // ── Chapter 1: Stone — "Ashore" ────────────────────────────────────────────
@@ -268,9 +296,8 @@ export const LEVELS: LevelDef[] = [
     1,
     0,
     { count: 1, radii: [3], gaps: [], connection: 'none', flavour: 'balanced' },
-    [{ type: 'score', amount: 60 }],
-    [35, 95],
-    'We came ashore with one lantern left burning. Lay cottages and gardens on this meadow so our people have a soft place to rest.',
+    [{ type: 'grow', count: 2 }],
+    'We came ashore with one lantern left burning. Put gardens beside cottages and watch two homes grow.',
     [
       d('archivist', 'Wet cloaks and one lantern left burning—yet this meadow feels gentle enough to begin.', 'neutral'),
       d('pip', 'Can we plant a garden beside the cottages right away? Everything smells nicer with flowers.', 'happy'),
@@ -280,6 +307,7 @@ export const LEVELS: LevelDef[] = [
       d('archivist', 'The first hearths glow warm through the spring evening.', 'happy'),
       d('pip', 'Even the gulls settled down to listen!', 'happy'),
     ],
+    { marvels: ['chest'] },
   ),
   mk(
     2,
@@ -289,17 +317,17 @@ export const LEVELS: LevelDef[] = [
     2,
     { count: 1, radii: [3], gaps: [], connection: 'none', flavour: 'balanced' },
     [{ type: 'buildCount', kind: 'cottage', count: 2, minLevel: 2 }],
-    [38, 100],
     'Monsoon clouds gather quickly. Place gardens beside our cottages to coax two sturdy Houses into rising.',
     [
-      d('pip', 'Ooh, those clouds look plump as sheep. Will driftwood lean-tos keep the rain off?', 'worried'),
-      d('archivist', 'Hardly. Pair gardens beside our cottages to coax two sturdy Houses into rising.', 'neutral'),
-      d('architect', 'Two strong roofs before the downpour hits.', 'neutral'),
+      d('pip', 'Ooh, those clouds look plump as sheep. And why is that puddle steaming?', 'surprised'),
+      d('archivist', 'A hot spring! Whatever stands on it scores double. Choose well.', 'happy'),
+      d('architect', 'Gardens beside cottages, then. Two strong Houses before the downpour.', 'neutral'),
     ],
     [
       d('archivist', 'Two stout roofs turn the rain into a soft lullaby.', 'happy'),
       d('pip', 'Our neighbours are already trading dry kindling across the path!', 'happy'),
     ],
+    { marvels: ['spring'] },
   ),
   mk(
     3,
@@ -307,10 +335,9 @@ export const LEVELS: LevelDef[] = [
     'stone',
     1,
     0,
-    { count: 1, radii: [3], gaps: [], connection: 'none', flavour: 'coast', needSand: 6 },
+    { count: 1, radii: [3], gaps: [], connection: 'none', flavour: 'coast', shape: 'crescent', needSand: 6 },
     [{ type: 'buildCount', kind: 'fishinghut', count: 3 }],
-    [35, 90],
-    'The bright shallows teem with silver fish. Build three Fishing Huts along the sandy beach before the season turns.',
+    'The bay curls like a crab claw. Build three Fishing Huts along it, and dig up whatever the tide left in the sand.',
     [
       d('pip', 'My stomach keeps making foghorn noises. Are there fish in those bright shallows?', 'worried'),
       d('archivist', 'Silver ones, shimmering right along the sand. Three Fishing Huts will keep every kettle full.', 'happy'),
@@ -319,6 +346,7 @@ export const LEVELS: LevelDef[] = [
       d('pip', 'Nets drying in crisp rows, and dinner smells like rosemary and sea salt!', 'happy'),
       d('archivist', 'A full pot lifts the spirit faster than any speech.', 'happy'),
     ],
+    { marvels: ['chest', 'spring'] },
   ),
   mk(
     4,
@@ -326,18 +354,18 @@ export const LEVELS: LevelDef[] = [
     'stone',
     1,
     2,
-    { count: 1, radii: [3], gaps: [], connection: 'none', flavour: 'pond', needPond: true },
-    [{ type: 'buildCount', kind: 'farm', count: 1, minLevel: 2 }],
-    [35, 95],
-    'A freshwater pond hides in this isle. Pair two farms beside the water and watch an Orchard take root.',
+    { count: 1, radii: [3], gaps: [], connection: 'none', flavour: 'balanced', shape: 'atoll' },
+    [{ type: 'buildCount', kind: 'farm', count: 1, minLevel: 2 }, { type: 'districts', count: 1 }],
+    'An island with a lagoon for a heart. Grow an Orchard, then set three matching buildings touching to form a district.',
     [
-      d('archivist', 'In the heart of this isle hides a quiet pond, ringed with sweet clover.', 'neutral'),
-      d('pip', 'If we tuck two farms beside the water, will they grow into an Orchard?', 'surprised'),
-      d('architect', 'Let us plant them close and see it bloom.', 'happy'),
+      d('archivist', 'This isle is a ring, with a quiet lagoon in the middle.', 'neutral'),
+      d('pip', 'Three farms all touching! Does that make it… a farm-farm-farm?', 'surprised'),
+      d('architect', 'It makes a district. The right three buildings together are worth more than apart.', 'happy'),
     ],
     [
       d('archivist', 'Sweet blossoms drift over the pond, promising cider before the frost.', 'happy'),
     ],
+    { marvels: ['moonstone'] },
   ),
   mk(
     5,
@@ -346,22 +374,18 @@ export const LEVELS: LevelDef[] = [
     1,
     0,
     { count: 1, radii: [3], gaps: [], connection: 'none', flavour: 'mountain', needMountain: true },
+    [{ type: 'buildCount', kind: 'shrine', count: 1, minLevel: 2 }, { type: 'calmStorm' }],
+    'Old Gale guards this hill and blows on the hexes it marks. Every growth wears it down. Raise a Temple to shelter the town.',
     [
-      { type: 'score', amount: 75 },
-      { type: 'buildCount', kind: 'shrine', count: 1, minLevel: 2 },
-    ],
-    [34, 75],
-    'Carved stones crown the hill. Gather three different kinds of buildings around a Shrine so it blossoms into a Temple.',
-    [
-      d('pip', 'Whoa—someone carved little spiral waves into these hill stones long before the storm.', 'surprised'),
-      d('archivist', 'An old Shrine. Gather three different kinds of buildings around it, and it blossoms into a Temple.', 'neutral'),
-      d('architect', 'A steady beacon of our own on the ridge.', 'neutral'),
+      d('pip', 'That cloud has a face. That cloud has a FACE.', 'worried'),
+      d('archivist', 'Old Gale, last breath of the Long Storm. It marks a hex, then strikes it. Growing buildings wears it out.', 'neutral'),
+      d('architect', 'And a Shrine keeps it off everything within two steps. Then we grow.', 'happy'),
     ],
     [
       d('archivist', 'Lanterns shimmer on the Temple steps, warm against the twilight.', 'happy'),
       d('pip', 'Wait—I think something across the strait just glimmered back!', 'surprised'),
     ],
-    { boss: true },
+    { boss: true, marvels: ['ruins'], storm: { id: 'gale', hp: 14 } },
   ),
 
   // ── Chapter 2: Bronze — "Across the Water" ─────────────────────────────────
@@ -373,8 +397,7 @@ export const LEVELS: LevelDef[] = [
     2,
     { count: 2, radii: [2, 2], gaps: [1], connection: 'bridge', flavour: 'balanced' },
     [{ type: 'connectN', count: 2 }],
-    [28, 64],
-    'Only one ribbon of blue separates us from the twin islet. Earn coins with a Market and build a bridge to unite both shores.',
+    'One ribbon of blue separates us from the twin islet, and old ruins wait on the other side. Earn coins and build a bridge.',
     [
       d('oda', 'Over here! Just one narrow ribbon of blue between my dock and yours!', 'happy'),
       d('pip', 'We can bridge that! Wait—how do we pay for the planks?', 'surprised'),
@@ -384,7 +407,7 @@ export const LEVELS: LevelDef[] = [
       d('oda', 'Welcome to my shore, neighbours! Watch the crabs peeking up between the pilings.', 'happy'),
       d('pip', 'I walked over dry water! That never gets old!', 'happy'),
     ],
-    { startCoins: 4 },
+    { startCoins: 4, marvels: ['ruins'] },
   ),
   mk(
     7,
@@ -394,7 +417,6 @@ export const LEVELS: LevelDef[] = [
     0,
     { count: 2, radii: [2, 2], gaps: [1], connection: 'bridge', flavour: 'coast' },
     [{ type: 'kindOnEachIsland', kind: 'granary' }],
-    [28, 62],
     'Protect both islands from sudden squalls. Cross the water and raise a Granary on each shore.',
     [
       d('oda', 'If a squall spoils the grain on one rock, the other should still bake loaves.', 'neutral'),
@@ -404,7 +426,7 @@ export const LEVELS: LevelDef[] = [
       d('oda', 'Fresh bread rolls across the bridge every sunrise now.', 'happy'),
       d('archivist', 'Neither shore sleeps hungry.', 'happy'),
     ],
-    { startCoins: 4 },
+    { startCoins: 4, marvels: ['chest', 'spring'] },
   ),
   mk(
     8,
@@ -412,19 +434,19 @@ export const LEVELS: LevelDef[] = [
     'bronze',
     2,
     2,
-    { count: 1, radii: [3], gaps: [], connection: 'none', flavour: 'balanced', needForest: true },
-    [{ type: 'score', amount: 70 }],
-    [32, 70],
-    'A dry wind carries the first threat of fire. Keep coins ready for water, watch the sparks, and help the village thrive.',
+    { count: 1, radii: [3], gaps: [], connection: 'none', flavour: 'balanced', shape: 'star', needForest: true },
+    [{ type: 'chain', length: 2 }],
+    'Sparks jump from pine to pine, so let good news do the same. Set off a chain: one growth that starts another.',
     [
-      d('archivist', 'A warm dry breeze is rising off the pines—the first real spark risk since landing.', 'worried'),
-      d('pip', 'Eek! What if a roof catches?', 'worried'),
-      d('architect', 'Keep coins on hand to douse sparks early, and keep building steady.', 'neutral'),
+      d('archivist', 'A dry breeze is rising off the pines. One spark here could run the whole ridge.', 'worried'),
+      d('pip', 'What if we made something nice run the whole ridge instead?', 'surprised'),
+      d('architect', 'A chain. One building grows, and that lets the next one grow, and the next.', 'happy'),
     ],
     [
-      d('archivist', 'You met the embers without losing heart.', 'happy'),
-      d('pip', 'My ledger smells faintly of woodsmoke and relief.', 'happy'),
+      d('pip', 'Pop, pop, POP! Did you see them go up one after another?', 'surprised'),
+      d('archivist', 'Well laid. A town that lifts itself.', 'happy'),
     ],
+    { marvels: ['spring', 'moonstone'] },
   ),
   mk(
     9,
@@ -434,7 +456,6 @@ export const LEVELS: LevelDef[] = [
     0,
     { count: 2, radii: [2, 2], gaps: [2], connection: 'bridge', flavour: 'balanced' },
     [{ type: 'buildCount', kind: 'pasture', count: 3 }],
-    [28, 62],
     'Two sea hexes separate us from sweet pastureland. Bridge the gap and settle three Pastures.',
     [
       d('oda', 'Two hexes wide out to the sweet grass! My goats are practically pacing the beach.', 'happy'),
@@ -443,7 +464,7 @@ export const LEVELS: LevelDef[] = [
     [
       d('oda', 'Wool dries on the fences and the flock hums soft as rain.', 'happy'),
     ],
-    { startCoins: 8 },
+    { startCoins: 8, marvels: ['chest', 'moonstone'] },
   ),
   mk(
     10,
@@ -452,19 +473,18 @@ export const LEVELS: LevelDef[] = [
     2,
     2,
     { count: 3, radii: [2, 2, 2], gaps: [1, 2], connection: 'bridge', flavour: 'balanced' },
-    [{ type: 'connectAll' }, { type: 'score', amount: 70 }],
-    [30, 70],
-    'Three islands curve in a sheltering crescent. Link every shore by bridge into one prosperous haven.',
+    [{ type: 'connectAll' }, { type: 'calmStorm' }],
+    'The Undertow drags at the shores of all three islands. Link them by bridge and grow inland until it lets go.',
     [
-      d('archivist', 'Three islands form a sheltering crescent against the swell.', 'neutral'),
-      d('oda', 'Link all three by bridge and we will light a lantern on every pier.', 'happy'),
-      d('architect', 'One haven, stitched together over the water.', 'neutral'),
+      d('oda', 'Feel that pull at your ankles? The Undertow. It ate my last jetty, and the one before.', 'worried'),
+      d('archivist', 'It only strikes the shore. Keep what you love inland, and link all three islands.', 'neutral'),
+      d('architect', 'One haven, stitched together over the water.', 'happy'),
     ],
     [
       d('archivist', 'From the highest ridge all three shores glow like pearls on a single thread.', 'happy'),
       d('pip', 'Wait—that legend feels a lot closer tonight.', 'happy'),
     ],
-    { boss: true, startCoins: 12 },
+    { boss: true, startCoins: 12, marvels: ['ruins', 'chest'], storm: { id: 'undertow', hp: 16 } },
   ),
 
   // ── Chapter 3: Iron — "Fire and Stone" ─────────────────────────────────────
@@ -474,12 +494,11 @@ export const LEVELS: LevelDef[] = [
     'iron',
     3,
     0,
-    { count: 1, radii: [3], gaps: [], connection: 'none', flavour: 'mountain', needMountain: true },
+    { count: 1, radii: [3], gaps: [], connection: 'none', flavour: 'mountain', shape: 'ridge', needMountain: true },
     [
       { type: 'buildCount', kind: 'quarry', count: 1 },
       { type: 'buildCount', kind: 'smithy', count: 1, minLevel: 2 },
     ],
-    [30, 65],
     'Dark seams of iron run beneath these peaks. Carve a Quarry beside the rock and grow a Smithy into a Foundry.',
     [
       d('oda', 'See those dark streaks in the cliff? Proper iron, waiting for a Quarry.', 'neutral'),
@@ -489,6 +508,7 @@ export const LEVELS: LevelDef[] = [
     [
       d('oda', 'Fresh iron nails and hinges! Now our bridges mean business.', 'happy'),
     ],
+    { marvels: ['moonstone'] },
   ),
   mk(
     12,
@@ -496,12 +516,11 @@ export const LEVELS: LevelDef[] = [
     'iron',
     3,
     0,
-    { count: 1, radii: [3], gaps: [], connection: 'none', flavour: 'coast', needForest: true },
+    { count: 1, radii: [3], gaps: [], connection: 'none', flavour: 'coast', shape: 'crescent', needForest: true },
     [
       { type: 'buildCount', kind: 'watchtower', count: 1 },
       { type: 'surviveHazard', hazard: 'fire' },
     ],
-    [30, 68],
     'Summer heat shimmers across the pines. Raise a Watchtower and bring the village through fire without a single loss.',
     [
       d('archivist', 'Heat shimmers across the pines today; every curl of smoke bears watching.', 'worried'),
@@ -512,6 +531,7 @@ export const LEVELS: LevelDef[] = [
       d('pip', 'Not one shingle blackened! The watchmen are blowing their horns like geese!', 'happy'),
       d('archivist', 'Steady eyes save more than strong walls.', 'happy'),
     ],
+    { marvels: ['chest', 'spring'] },
   ),
   mk(
     13,
@@ -521,7 +541,6 @@ export const LEVELS: LevelDef[] = [
     2,
     { count: 2, radii: [2, 2], gaps: [1], connection: 'bridge', flavour: 'balanced', needMountain: true },
     [{ type: 'distinctKinds', count: 8 }],
-    [24, 54],
     'A town truly lives when every craft finds a corner. Unite both islets and raise eight different kinds of buildings.',
     [
       d('oda', 'Travellers say a town only wakes up when every craft has a corner of its own.', 'neutral'),
@@ -530,7 +549,7 @@ export const LEVELS: LevelDef[] = [
     [
       d('archivist', 'Baker, smith, fisher, and potter share the same cobbled lane. My quill can barely keep pace.', 'happy'),
     ],
-    { startCoins: 6 },
+    { startCoins: 6, marvels: ['chest', 'ruins'] },
   ),
   mk(
     14,
@@ -538,17 +557,17 @@ export const LEVELS: LevelDef[] = [
     'iron',
     3,
     2,
-    { count: 1, radii: [3], gaps: [], connection: 'none', flavour: 'mountain', needMountain: true, needForest: true },
-    [{ type: 'buildCount', kind: 'workshop', count: 3, minLevel: 2 }],
-    [26, 58],
-    'Tall pines cling to the granite cliffs. Pair workshops with forests and Bazaars until three Mills turn above the valley.',
+    { count: 1, radii: [3], gaps: [], connection: 'none', flavour: 'mountain', shape: 'hourglass', needMountain: true, needForest: true },
+    [{ type: 'buildCount', kind: 'workshop', count: 2, minLevel: 2 }, { type: 'districts', count: 1 }],
+    'Two green hills with one narrow path between them. Grow two Mills and form a district before the season turns.',
     [
-      d('pip', 'Look how tall the pines grow up on those cliffs! Perfect for water-bright Mills.', 'happy'),
-      d('archivist', 'Pair workshops with forests and Bazaars so three proud Mills spin above the valley.', 'neutral'),
+      d('pip', 'Two hills and one skinny path! If someone sneezes in the middle, both sides hear it.', 'happy'),
+      d('archivist', 'A Mill needs a forest beside it and a Bazaar near by. Moonstones give a building a head start.', 'neutral'),
     ],
     [
-      d('oda', 'Three timber saws singing together under the ridge. Music to a builder’s ears.', 'happy'),
+      d('oda', 'Two saws singing together under the ridge. Music to a builder’s ears.', 'happy'),
     ],
+    { turns: 9, marvels: ['moonstone', 'moonstone', 'spring'] },
   ),
   mk(
     15,
@@ -557,19 +576,18 @@ export const LEVELS: LevelDef[] = [
     3,
     0,
     { count: 3, radii: [2, 2, 2], gaps: [2, 3], connection: 'bridge', flavour: 'mountain', needMountain: true },
-    [{ type: 'connectAll' }, { type: 'score', amount: 65 }],
-    [28, 65],
-    'Two wide straits divide this iron-rich trio. Forge lasting bridges to bind all three islands into one stronghold.',
+    [{ type: 'connectAll' }, { type: 'calmStorm' }],
+    'Cinder drops embers on three far islands. Bridge the wide straits, keep coins for water, and outgrow the flames.',
     [
-      d('oda', 'Two wide channels this time—three hexes on the far side. Think our purse holds out?', 'worried'),
-      d('architect', 'Plan the piers cleanly. Iron bolts will hold the rest.', 'neutral'),
-      d('pip', 'One big bridge, coming up!', 'happy'),
+      d('oda', 'Red sky, no sunset. That is Cinder, and it is looking for dry roofs.', 'worried'),
+      d('architect', 'A Watchtower or a Shrine keeps embers off. Coins put out the rest.', 'neutral'),
+      d('pip', 'And one really, really long bridge! Coming up!', 'happy'),
     ],
     [
       d('oda', 'Iron bolts laugh at the spray. No wave will pry these islands apart.', 'happy'),
       d('archivist', 'A true feat of patience and timber.', 'happy'),
     ],
-    { boss: true, startCoins: 24 },
+    { boss: true, startCoins: 24, marvels: ['ruins', 'chest'], storm: { id: 'cinder', hp: 18 } },
   ),
 
   // ── Chapter 4: Medieval — "The Crown of Islands" ───────────────────────────
@@ -579,10 +597,9 @@ export const LEVELS: LevelDef[] = [
     'medieval',
     4,
     2,
-    { count: 1, radii: [3], gaps: [], connection: 'none', flavour: 'balanced' },
-    [{ type: 'buildCount', kind: 'castle', count: 1 }],
-    [26, 58],
-    'Our people have grown ready for a true landmark. Raise a single Castle above the cottages to watch over the bay.',
+    { count: 1, radii: [3], gaps: [], connection: 'none', flavour: 'balanced', shape: 'hourglass' },
+    [{ type: 'buildCount', kind: 'castle', count: 1 }, { type: 'wishes', count: 2 }],
+    'A keep is only as proud as the people around it. Raise a Castle and grant two of their wishes.',
     [
       d('archivist', 'Our chronicle deserves a proud stone home above the bay.', 'neutral'),
       d('pip', 'A Castle! With fluttering pennants and a lookout balcony?', 'surprised'),
@@ -591,6 +608,7 @@ export const LEVELS: LevelDef[] = [
     [
       d('pip', 'Pennants snapping in the salt breeze! Even the gulls look impressed.', 'happy'),
     ],
+    { marvels: ['spring', 'ruins'] },
   ),
   mk(
     17,
@@ -600,7 +618,6 @@ export const LEVELS: LevelDef[] = [
     0,
     { count: 1, radii: [3], gaps: [], connection: 'none', flavour: 'balanced' },
     [{ type: 'buildCount', kind: 'chapel', count: 1, minLevel: 2 }],
-    [26, 58],
     'A modest Chapel waits for bells loud enough to reach every lane. Gather four Houses around it to grow a Cathedral.',
     [
       d('archivist', 'A humble Chapel is quiet until neighbours gather close around it.', 'neutral'),
@@ -609,6 +626,7 @@ export const LEVELS: LevelDef[] = [
     [
       d('archivist', 'When the brass bell swings at sundown, every window glows a shade warmer.', 'happy'),
     ],
+    { turns: 9, marvels: ['moonstone', 'moonstone'] },
   ),
   mk(
     18,
@@ -616,20 +634,17 @@ export const LEVELS: LevelDef[] = [
     'medieval',
     4,
     2,
-    { count: 1, radii: [3], gaps: [], connection: 'none', flavour: 'balanced' },
-    [
-      { type: 'buildCount', kind: 'market', count: 2, minLevel: 2 },
-      { type: 'buildCount', kind: 'inn', count: 2, minLevel: 2 },
-    ],
-    [24, 52],
-    'Merchants arrive faster than inns can pour cider. Grow two Bazaars and two Guildhouses for every caravan.',
+    { count: 1, radii: [3], gaps: [], connection: 'none', flavour: 'balanced', shape: 'star' },
+    [{ type: 'buildCount', kind: 'market', count: 2, minLevel: 2 }, { type: 'buildCount', kind: 'inn', count: 1, minLevel: 2 }],
+    'Merchants arrive faster than inns can pour cider. Grow two Bazaars and a Guildhouse where the five roads meet.',
     [
       d('oda', 'Merchants are piling up faster than my kitchen can pour spiced cider!', 'surprised'),
-      d('architect', 'Two Bazaars and two Guildhouses—room for every caravan.', 'neutral'),
+      d('architect', 'Two Bazaars, and a Guildhouse beside one of them. Houses first, so the markets have customers.', 'neutral'),
     ],
     [
-      d('pip', 'Music spills out of both Guildhouses past dusk, and everyone’s chalk ledger sparkles!', 'happy'),
+      d('pip', 'Music spills out of the Guildhouse past dusk, and everyone’s chalk ledger sparkles!', 'happy'),
     ],
+    { turns: 10, marvels: ['moonstone', 'moonstone', 'chest'] },
   ),
   mk(
     19,
@@ -638,9 +653,8 @@ export const LEVELS: LevelDef[] = [
     4,
     0,
     { count: 4, radii: [2, 2, 1, 1], gaps: [1, 2, 2], connection: 'bridge', flavour: 'balanced' },
-    [{ type: 'connectN', count: 3 }],
-    [24, 54],
-    'Four scattered islets sit like stepping stones in the morning mist. Link at least three together before the season closes.',
+    [{ type: 'connectN', count: 3 }, { type: 'districts', count: 2 }],
+    'Four islets sit like stepping stones in the mist. Link three of them and give the town two districts to be proud of.',
     [
       d('pip', 'Four little islands peeking through the mist like stepping stones!', 'surprised'),
       d('archivist', 'Link at least three of them together before the season closes.', 'neutral'),
@@ -648,7 +662,7 @@ export const LEVELS: LevelDef[] = [
     [
       d('oda', 'Three banners fly over linked piers, and the boatsmen already bet which rock joins next!', 'happy'),
     ],
-    { startCoins: 16 },
+    { startCoins: 16, marvels: ['ruins', 'chest', 'spring'] },
   ),
   mk(
     20,
@@ -657,22 +671,18 @@ export const LEVELS: LevelDef[] = [
     4,
     2,
     { count: 4, radii: [2, 2, 1, 1], gaps: [1, 2, 2], connection: 'bridge', flavour: 'balanced' },
+    [{ type: 'connectAll' }, { type: 'calmStorm' }, { type: 'buildCount', kind: 'cottage', count: 1, minLevel: 3 }],
+    'Grandfather Frost sits on the crown of four islands. Bind them together, raise a grand Townhouse and thaw him out.',
     [
-      { type: 'connectAll' },
-      { type: 'buildCount', kind: 'cottage', count: 3, minLevel: 3 },
-    ],
-    [24, 54],
-    'Bind all four islands and nurture three grand Townhouses where the guild lamps shine.',
-    [
-      d('archivist', 'Let the whole archipelago wear its crown, Architect.', 'happy'),
-      d('oda', 'Link all four shores and raise three grand Townhouses where the guild lamps shine.', 'neutral'),
-      d('pip', 'All four! I am bringing my best chalk to draw the map!', 'happy'),
+      d('pip', 'My tea froze. While I was drinking it!', 'surprised'),
+      d('archivist', 'Grandfather Frost. What he freezes earns nothing until it thaws, but he never breaks a roof.', 'neutral'),
+      d('oda', 'Then link all four shores, raise one grand Townhouse, and we will warm the old man up.', 'happy'),
     ],
     [
       d('archivist', 'Four shores sing one chorus through the winter night.', 'happy'),
       d('oda', 'A fresh, gilded page opens in the old chronicle.', 'happy'),
     ],
-    { boss: true, startCoins: 20 },
+    { boss: true, startCoins: 20, turns: 9, marvels: ['ruins', 'chest', 'moonstone'], storm: { id: 'frost', hp: 20 } },
   ),
 
   // ── Chapter 5: Industrial — "Smoke and Sails" ──────────────────────────────
@@ -682,12 +692,11 @@ export const LEVELS: LevelDef[] = [
     'industrial',
     5,
     0,
-    { count: 1, radii: [3], gaps: [], connection: 'none', flavour: 'mountain', needMountain: true },
+    { count: 1, radii: [3], gaps: [], connection: 'none', flavour: 'mountain', shape: 'ridge', needMountain: true },
     [
       { type: 'buildCount', kind: 'factory', count: 1, minLevel: 2 },
       { type: 'noCottageDrop' },
     ],
-    [26, 56],
     'Grow a Factory into a Plant beside a Quarry without letting any cottage lose a level.',
     [
       d('wren', 'Copper boilers can push a whole shipyard, if you tuck them well away from bedroom windows.', 'neutral'),
@@ -697,6 +706,7 @@ export const LEVELS: LevelDef[] = [
     [
       d('wren', 'Smooth hum beyond the hill, and every flowerbox untouched. Fine work!', 'happy'),
     ],
+    { marvels: ['chest', 'spring'] },
   ),
   mk(
     22,
@@ -706,7 +716,6 @@ export const LEVELS: LevelDef[] = [
     0,
     { count: 2, radii: [2, 2], gaps: [4], connection: 'ship', flavour: 'coast', needHarbor: true },
     [{ type: 'shipRoutes', count: 1 }],
-    [24, 56],
     'Too deep for stone or timber. Raise a Harbor on each shore to open your very first sea route.',
     [
       d('wren', 'Too wide for timber, too deep for stone—that channel belongs to sails alone.', 'neutral'),
@@ -716,6 +725,7 @@ export const LEVELS: LevelDef[] = [
       d('pip', 'Look! The first packet boat is gliding across the deep blue with ribbon-tied letters!', 'happy'),
       d('wren', 'Smooth sailing right between the buoys!', 'happy'),
     ],
+    { marvels: ['ruins', 'chest'] },
   ),
   mk(
     23,
@@ -724,9 +734,8 @@ export const LEVELS: LevelDef[] = [
     5,
     2,
     { count: 3, radii: [2, 2, 2], gaps: [5, 5], connection: 'ship', flavour: 'coast', needHarbor: true },
-    [{ type: 'shipRoutes', count: 2 }, { type: 'score', amount: 72 }],
-    [32, 72],
-    'Three distant havens ring the deep basin. Chart two ship routes between Harbors and keep trade brimming.',
+    [{ type: 'shipRoutes', count: 2 }, { type: 'grow', count: 4 }],
+    'Three distant havens ring the deep basin. Chart two ship routes between Harbors and grow four buildings to fill the holds.',
     [
       d('wren', 'Three deep-water havens ring this basin like compass points.', 'neutral'),
       d('oda', 'Chart two ship routes between Harbors and keep the quays bustling!', 'happy'),
@@ -734,6 +743,7 @@ export const LEVELS: LevelDef[] = [
     [
       d('wren', 'White sails crisscrossing the bay like moths around a lantern. Feels smaller already!', 'happy'),
     ],
+    { startCoins: 4, turns: 9, marvels: ['ruins', 'chest', 'spring'] },
   ),
   mk(
     24,
@@ -741,9 +751,8 @@ export const LEVELS: LevelDef[] = [
     'industrial',
     5,
     2,
-    { count: 1, radii: [3], gaps: [], connection: 'none', flavour: 'balanced' },
+    { count: 1, radii: [3], gaps: [], connection: 'none', flavour: 'balanced', shape: 'star' },
     [{ type: 'buildCount', kind: 'tenement', count: 6 }],
-    [22, 50],
     'Crews and families flock inward from every cove. Build six Tenements or Apartments across the town.',
     [
       d('pip', 'Word got out—crews and families are sailing in from every cove!', 'surprised'),
@@ -752,6 +761,7 @@ export const LEVELS: LevelDef[] = [
     [
       d('oda', 'Laundry snaps between brick balconies and laughter bounces down every stair.', 'happy'),
     ],
+    { marvels: ['moonstone', 'spring'] },
   ),
   mk(
     25,
@@ -760,24 +770,18 @@ export const LEVELS: LevelDef[] = [
     5,
     0,
     { count: 4, radii: [2, 2, 2, 1], gaps: [1, 4, 2], connection: 'mixed', flavour: 'coast', needHarbor: true },
+    [{ type: 'minBridges', count: 1 }, { type: 'shipRoutes', count: 1 }, { type: 'connectAll' }, { type: 'calmStorm' }],
+    'The Black Squall blows one time and burns the next. Unite four islands with bridges and ships, and sail out the other side.',
     [
-      { type: 'minBridges', count: 1 },
-      { type: 'shipRoutes', count: 1 },
-      { type: 'connectAll' },
-      { type: 'score', amount: 75 },
-    ],
-    [32, 75],
-    'Unite all four islands using both sturdy bridges for near channels and Harbor ship routes for far water.',
-    [
-      d('wren', 'Near channels ask for oak and iron; far water begs for canvas sails.', 'neutral'),
-      d('architect', 'Both bridge and ship route—until all four shores meet.', 'neutral'),
+      d('wren', 'Black Squall, dead ahead. First it blows, then it burns. I have the eyebrows to prove it.', 'worried'),
+      d('architect', 'Bridges for near water, ships for far. All four shores, whatever it throws.', 'neutral'),
       d('pip', 'Nearly ready for the Beacon!', 'happy'),
     ],
     [
       d('wren', 'Carts drum across footbridges while schooners bow past the headland.', 'happy'),
       d('archivist', 'One final turn of the age before the Great Beacon.', 'happy'),
     ],
-    { boss: true, startCoins: 12 },
+    { boss: true, startCoins: 12, turns: 9, marvels: ['ruins', 'chest', 'chest'], storm: { id: 'squall', hp: 18 } },
   ),
 
   // ── Chapter 6: Modern — "The Great Beacon" ─────────────────────────────────
@@ -787,13 +791,9 @@ export const LEVELS: LevelDef[] = [
     'modern',
     6,
     0,
-    { count: 1, radii: [3], gaps: [], connection: 'none', flavour: 'balanced' },
-    [
-      { type: 'buildCount', kind: 'park', count: 1 },
-      { type: 'noSmokeOnCottages' },
-    ],
-    [26, 56],
-    'Plant a leafy Park and make sure not a single cottage stands in smoke when the season ends.',
+    { count: 1, radii: [3], gaps: [], connection: 'none', flavour: 'balanced', shape: 'atoll' },
+    [{ type: 'buildCount', kind: 'park', count: 1 }, { type: 'noSmokeOnCottages' }, { type: 'districts', count: 2 }],
+    'Plant a leafy Park by the lagoon, form two districts, and leave not a single cottage in smoke when the season ends.',
     [
       d('pip', 'Years of busy chimneys left a soft grey haze hovering over the oldest lanes.', 'worried'),
       d('archivist', 'Plant a leafy Park to clear the air—leave not a single cottage in smoke.', 'neutral'),
@@ -801,6 +801,7 @@ export const LEVELS: LevelDef[] = [
     [
       d('pip', 'It smells like wet cedar again! Even the sparrows are singing twice as loud.', 'happy'),
     ],
+    { marvels: ['spring', 'ruins'] },
   ),
   mk(
     27,
@@ -808,20 +809,20 @@ export const LEVELS: LevelDef[] = [
     'modern',
     6,
     2,
-    { count: 1, radii: [3], gaps: [], connection: 'none', flavour: 'coast', needForest: true },
+    { count: 1, radii: [3], gaps: [], connection: 'none', flavour: 'coast', shape: 'crescent', needForest: true },
     [
       { type: 'buildCount', kind: 'hospital', count: 1 },
-      { type: 'surviveHazard', hazard: 'both' },
+      { type: 'wishes', count: 2 },
     ],
-    [24, 52],
-    'Monsoon tides and winter sparks test every wall. Raise a Hospital and weather both flood and fire without losses.',
+    'Monsoon tides, then winter sparks. Raise a Hospital and grant two wishes while the weather does its worst.',
     [
       d('wren', 'Monsoon swells and winter sparks at the same time—rough weather even for sea dogs.', 'worried'),
-      d('architect', 'A Hospital keeps everyone whole. We weather both without a single loss.', 'neutral'),
+      d('architect', 'A Hospital keeps everyone whole. And when someone asks for something small, we say yes.', 'neutral'),
     ],
     [
-      d('oda', 'Not one home lost to wave or spark. Everyone sleeps easier under that warm lantern.', 'happy'),
+      d('oda', 'Two wishes granted in the worst week of the year. Everyone sleeps easier under that warm lantern.', 'happy'),
     ],
+    { marvels: ['ruins', 'chest'] },
   ),
   mk(
     28,
@@ -834,8 +835,7 @@ export const LEVELS: LevelDef[] = [
       { type: 'buildCount', kind: 'solar', count: 3 },
       { type: 'noKind', kind: 'factory' },
     ],
-    [32, 74],
-    'Gather clean sunlight for the Beacon. Raise three Solar Farms and leave every Factory behind.',
+    'Gather clean sunlight for the Beacon. Two hot springs can double what stands on them. Raise three Solar Farms and no Factory.',
     [
       d('archivist', 'If the Great Beacon is to shine night after night, it needs clean sunlight from open sky.', 'neutral'),
       d('pip', 'Three Solar Farms and zero Factories? Crystal clear!', 'happy'),
@@ -843,6 +843,7 @@ export const LEVELS: LevelDef[] = [
     [
       d('wren', 'Three bright arrays drinking the sun in quiet harmony. Clean sky out to the reef!', 'happy'),
     ],
+    { marvels: ['spring', 'spring', 'moonstone'] },
   ),
   mk(
     29,
@@ -852,7 +853,6 @@ export const LEVELS: LevelDef[] = [
     0,
     { count: 4, radii: [2, 2, 1, 1], gaps: [1, 2, 2], connection: 'bridge', flavour: 'balanced' },
     [{ type: 'kindOnEachIsland', kind: 'railstation', connectedOnly: true }],
-    [24, 54],
     'Carry lenses and copper wire between every shore. Place a Rail Station on every connected island.',
     [
       d('oda', 'Glass lenses and copper coils are waiting at every jetty for the Beacon.', 'neutral'),
@@ -861,7 +861,7 @@ export const LEVELS: LevelDef[] = [
     [
       d('pip', 'Hear those soft whistles answering back and forth across the bay? Pure music!', 'happy'),
     ],
-    { startCoins: 16 },
+    { startCoins: 16, marvels: ['ruins', 'chest', 'moonstone'] },
   ),
   mk(
     30,
@@ -870,30 +870,25 @@ export const LEVELS: LevelDef[] = [
     6,
     2,
     { count: 4, radii: [2, 2, 2, 1], gaps: [1, 4, 2], connection: 'mixed', flavour: 'coast', needHarbor: true, needMountain: true },
+    [{ type: 'connectAll' }, { type: 'allAges' }, { type: 'calmStorm' }],
+    'The Long Storm is back for the Beacon. Unite all four islands, honour every age, and calm it once and for all.',
     [
-      { type: 'connectAll' },
-      { type: 'allAges' },
-      { type: 'score', amount: 60 },
-    ],
-    [24, 60],
-    'Unite all four islands, honour every age from Stone to Modern, and lift a town bright enough to light the Great Beacon.',
-    [
-      d('archivist', 'This is the hour the legend spoke of, Architect.', 'happy'),
-      d('wren', 'The fleet is just beyond the mist bank, waiting for your flare.', 'neutral'),
-      d('oda', 'Every age from Stone to Modern, all four shores joined as one.', 'happy'),
-      d('architect', 'Let us light the Great Beacon.', 'happy'),
+      d('wren', 'The fleet is just beyond the mist bank. So is the storm that scattered it.', 'worried'),
+      d('archivist', 'It blows, it freezes, it burns. But every home you grow takes a piece of its anger.', 'neutral'),
+      d('oda', 'Every age from Stone to Modern, all four shores as one.', 'happy'),
+      d('architect', 'Then let us light the Great Beacon.', 'happy'),
     ],
     [
-      d('pip', 'It is blazing amber right into the night!', 'surprised'),
+      d('pip', 'The clouds are opening! Look, stars! And the Beacon is blazing!', 'surprised'),
       d('wren', 'And beyond the shoals—white sails answering one by one!', 'happy'),
-      d('archivist', 'The lost fleet is coming home.', 'happy'),
+      d('archivist', 'The Long Storm is over. The lost fleet is coming home.', 'happy'),
     ],
-    { boss: true, startCoins: 16 },
+    { boss: true, startCoins: 20, turns: 10, marvels: ['ruins', 'ruins', 'chest', 'spring'], storm: { id: 'long-storm', hp: 22 } },
   ),
 ];
 
 export function getLevel(id: number): LevelDef | undefined {
-  return LEVELS.find((l) => l.id === id);
+  return LEVELS.find((l) => l.id === id) ?? RIDDLES.find((l) => l.id === id);
 }
 
 export function getChapter(id: number): ChapterInfo | undefined {

@@ -1,0 +1,181 @@
+/* Phone HUD (same query as PHONE in hud.ts), then big riddle hands on larger screens. */
+.gt-root .gt-more, .gt-root .gt-quick, .gt-root .gt-bridge-ico { display: none; }
+
+@media (max-width: 760px), (max-height: 480px) {
+  /* --hw: hand card width. --hh: height of the whole hand, so other boxes can sit above it. */
+  .gt-root {
+    --sat: env(safe-area-inset-top, 0px); --sab: env(safe-area-inset-bottom, 0px);
+    --sal: env(safe-area-inset-left, 0px); --sar: env(safe-area-inset-right, 0px);
+    --hw: min(110px, calc((100vw - 34px) / 4));
+    --hh: calc(var(--hw) * 0.72 + 34px);
+  }
+  .gt-root:has(.gt-hand[data-n='5']) { --hw: min(110px, calc((100vw - 40px) / 5)); }
+  .gt-root:has(.gt-hand:is([data-n='6'], [data-n='7'], [data-n='8'])) { --hh: calc(var(--hw) * 1.44 + 76px); }
+  .gt-root .gt-hud { isolation: isolate; }
+  .gt-root .gt-hud kbd { display: none; }
+
+  /* Turn banner: one line; the level name gives way, the turn count never does. */
+  .gt-root .gt-turn { top: calc(var(--sat) + 11px); left: calc(var(--sal) + 22px); max-width: calc(100vw - 44px); font-size: 15px; }
+  .gt-root .gt-turn-dot, .gt-root .gt-turn-sep, .gt-root .gt-turn-count { flex: none; }
+  .gt-root .gt-turn-season { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+  /* Slim status card: score, goal bar, coins, "more". */
+  .gt-root .gt-status {
+    top: calc(var(--sat) + 49px); left: calc(var(--sal) + 8px); right: calc(var(--sar) + 8px); width: auto;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 5px 8px 5px 12px; z-index: 1;
+  }
+  .gt-root .gt-status-top { order: 1; }
+  .gt-root .gt-status .gt-pips, .gt-root .gt-status .gt-open { display: none; }
+  .gt-root .gt-status .gt-label { font-size: 9px; letter-spacing: 0.08em; }
+  .gt-root .gt-score { font-size: 24px; margin: 0; min-width: 38px; }
+  .gt-root .gt-bar-wrap { order: 2; flex: 1; min-width: 0; margin: 0; gap: 3px; }
+  .gt-root .gt-status-meta, .gt-root .gt-tools-row { display: contents; }
+  .gt-root .gt-status-row:not(.gt-tools-row), .gt-root .gt-bridge-row { display: none; }
+  .gt-root .gt-coins { order: 3; }
+  .gt-root .gt-more { display: inline-flex; order: 4; flex: none; width: 40px; height: 40px; padding: 0; margin-left: auto; }
+  .gt-root .gt-more[aria-expanded='true'] svg { transform: rotate(180deg); }
+  .gt-root .gt-status.open::after { content: ''; order: 5; width: 100%; }
+  .gt-root .gt-score-hint { order: 6; width: 100%; margin: 0; }
+  .gt-root .gt-blessing { order: 7; width: 100%; margin: 0; }
+  .gt-root .gt-buy { height: 40px; }
+  .gt-root .gt-status .gt-icon { order: 8; width: 40px; height: 40px; }
+  .gt-root .gt-status .gt-districts-btn { order: 9; flex: 1; height: 40px; }
+  .gt-root .gt-hazards { order: 10; height: 40px; margin: 0; }
+  .gt-root .gt-status:not(.open) :is(.gt-score-hint, .gt-blessing, .gt-icon, .gt-districts-btn, .gt-hazards) { display: none; }
+
+  /* Turn actions: icon and count only. */
+  .gt-root .gt-quick { position: absolute; display: flex; gap: 8px; top: calc(var(--sat) + 111px); left: calc(var(--sal) + 8px); right: calc(var(--sar) + 8px); }
+  .gt-root .gt-quick .gt-chip { flex: none; width: auto; min-width: 60px; height: 42px; padding: 0 12px; font-size: 15px; pointer-events: auto; }
+  .gt-root .gt-quick .gt-chip:disabled { opacity: 0.8; }
+  /* A tap leaves :hover behind, which would wash out the pressed Bridge chip. */
+  .gt-root .gt-quick .gt-bridge.on { background: linear-gradient(180deg, #3bb3ab, #258d87) !important; }
+  .gt-root .gt-quick .gt-icon { margin-left: auto; }
+  .gt-root .gt-quick .gt-word { display: none; }
+  .gt-root .gt-quick .gt-bridge-ico { display: block; }
+
+  .gt-root .gt-objectives {
+    top: calc(var(--sat) + 165px); left: calc(var(--sal) + 8px); width: max-content; max-width: 45vw; padding: 7px 10px;
+    max-height: calc(100vh - var(--sat) - var(--sab) - var(--hh) - 190px); overflow-y: auto;
+  }
+  .gt-root .gt-objectives .gt-pol-title { display: none; }
+  .gt-root .gt-obj-list { margin: 0; gap: 4px; font-size: 12px; }
+  .gt-root .gt-obj-mark { width: 14px; height: 14px; font-size: 10px; }
+  .gt-root .gt-storm { margin-bottom: 6px; padding-bottom: 6px; gap: 2px; }
+  .gt-root .gt-storm-name { font-size: 14px; }
+  .gt-root .gt-storm-hp, .gt-root .gt-storm-line { font-size: 11px; }
+  .gt-root .gt-relics { flex-wrap: wrap; margin-top: 5px; }
+  .gt-root .gt-policies { display: none; }
+
+  /* Hand: every card on screen; 6 to 8 wrap into two rows. */
+  .gt-root .gt-hand {
+    --cw: var(--hw);
+    left: calc(var(--sal) + 8px); right: calc(var(--sar) + 8px); bottom: calc(var(--sab) + 8px); transform: none;
+    flex-wrap: wrap; justify-content: center; gap: 8px 6px; padding: 0; isolation: isolate;
+  }
+  .gt-root .gt-hand[data-n='5'] { column-gap: 6px; }
+  .gt-root .gt-card { flex: none; padding: 4px; transform: translateY(var(--lift)) scale(var(--sc)); }
+  .gt-root .gt-card:hover { --lift: 0px; --sc: 1; }
+  .gt-root .gt-card.selected { --lift: -10px; --sc: 1.07; }
+  .gt-root .gt-card-ribbon { height: 28px; margin: 0 0 3px; padding: 0 1px; font-size: 11px; line-height: 1.1; white-space: normal; }
+  .gt-root .gt-card-art { aspect-ratio: 1 / 0.72; }
+  .gt-root .gt-card-rules, .gt-root .gt-card-hint, .gt-root .gt-card-key { display: none; }
+  /* The picked card shows its rules above itself, so the hand does not reflow. */
+  .gt-root .gt-card.selected .gt-card-rules {
+    display: grid; position: absolute; bottom: calc(100% + 6px); left: 50%; translate: -50% 0; z-index: 4;
+    width: 176px; min-height: 0; margin: 0; padding: 7px 9px; font-size: 12px; box-shadow: 0 0 0 2px var(--sel), 0 4px 10px rgba(25, 14, 4, 0.5);
+  }
+
+  .gt-root .gt-card.selected:last-child .gt-card-rules { left: auto; right: 0; translate: 0; }
+
+  /* Tip: a slim text strip above the hand; it steps aside while a card is picked or a power is aimed. */
+  .gt-root .gt-hint {
+    left: calc(var(--sal) + 8px); right: calc(var(--sar) + 8px); bottom: calc(var(--sab) + var(--hh) + 22px);
+    width: auto; padding: 7px 44px 7px 12px; font-size: 12.5px;
+  }
+  /* Free build's palette is tall, so its tip sits under the actions instead. */
+  .gt-root.gt-mode-free .gt-hint { top: calc(var(--sat) + 165px); bottom: auto; }
+  .gt-root:has(.gt-card.selected, .gt-status.open, .gt-power-banner:not([hidden])) .gt-hint { visibility: hidden; }
+  .gt-root .gt-hint-text { max-height: calc(25vh - 14px); overflow-y: auto; }
+  .gt-root .gt-hint-ico, .gt-root .gt-hint .gt-tut-photo { display: none; }
+  .gt-root .gt-hint-title { display: inline; margin-right: 6px; font-size: 13.5px; }
+  .gt-root .gt-hint-link, .gt-root .gt-hint-more { display: inline-block; margin: 0 12px 0 0; padding: 4px 0; }
+  .gt-root .gt-hint-x { top: 2px; right: 2px; width: 40px; height: 40px; font-size: 24px; line-height: 38px; }
+
+  /* Held powers: small chips at the right edge, below the actions. */
+  .gt-root .gt-powers { top: calc(var(--sat) + 165px); bottom: auto; right: calc(var(--sar) + 8px); }
+  .gt-root .gt-power { width: 64px; min-height: 44px; padding: 5px 2px; gap: 1px; }
+  .gt-root .gt-power-ico svg { width: 24px; height: 24px; }
+  .gt-root .gt-power-name { font-size: 10.5px; }
+  .gt-root .gt-power-text, .gt-root .gt-power-key, .gt-root .gt-power-empty { display: none; }
+  .gt-root:has(.gt-status.open) .gt-powers { visibility: hidden; }
+  .gt-root .gt-power-pending { width: 72px; min-height: 40px; padding: 4px 6px; border-radius: 12px; font-size: 11.5px; }
+  .gt-root .gt-power-banner { top: auto; bottom: calc(var(--sab) + var(--hh) + 22px); width: max-content; max-width: calc(100vw - 48px); font-size: 14px; white-space: normal; }
+  .gt-root .gt-power-x { flex: none; width: 40px; height: 40px; line-height: 38px; }
+
+  .gt-root .gt-toasts { top: calc(var(--sat) + 165px); width: max-content; }
+  .gt-root .gt-toast { max-width: calc(100vw - 64px); font-size: 15px; text-align: center; white-space: normal; }
+
+  /* The picked card shows its own rules; the details panel is kept for building actions and free build. */
+  .gt-root:not(.gt-mode-free) .gt-info:not(:has(.gt-info-acts)) { display: none; }
+}
+
+@media (max-width: 760px) {
+  .gt-root .gt-turn-age { display: none; }
+}
+
+/* Upright: rules above a card at either end of a row open inwards. */
+@media (max-width: 760px) and (min-height: 481px) {
+  .gt-root .gt-card.selected:nth-child(4n+1) .gt-card-rules { left: 0; translate: 0; }
+  .gt-root .gt-card.selected:is(:nth-child(4n), :last-child) .gt-card-rules { left: auto; right: 0; translate: 0; }
+}
+
+/* Phone on its side: card top right, actions down the right edge, shorter cards. */
+@media (max-height: 480px) {
+  .gt-root { --hw: 96px; --hh: calc(var(--hw) * 0.62 + 30px); }
+  .gt-root:has(.gt-hand:is([data-n='5'], [data-n='6'], [data-n='7'], [data-n='8'])) {
+    --hw: min(96px, calc((100vw - 210px) / 8));
+    --hh: calc(var(--hw) * 0.62 + 30px);
+  }
+  .gt-root .gt-turn { max-width: calc(100vw - 390px); }
+  .gt-root .gt-status { top: calc(var(--sat) + 10px); left: auto; width: 320px; }
+  .gt-root .gt-quick { flex-direction: column; top: calc(var(--sat) + 72px); left: auto; }
+  .gt-root .gt-quick .gt-chip { width: 64px; height: 40px; padding: 0; }
+  .gt-root .gt-quick .gt-icon { margin: 0; }
+  .gt-root .gt-objectives { top: calc(var(--sat) + 50px); max-width: 190px; max-height: calc(100vh - var(--sat) - var(--sab) - var(--hh) - 68px); }
+  .gt-root .gt-hand { flex-wrap: nowrap; }
+  .gt-root .gt-card-ribbon { height: 24px; }
+  .gt-root .gt-card-art { aspect-ratio: 1 / 0.62; }
+  /* Between the objectives and the action column. */
+  .gt-root .gt-hint { left: calc(var(--sal) + 210px); right: calc(var(--sar) + 84px); }
+  .gt-root.gt-mode-free .gt-hint { top: calc(var(--sat) + 70px); }
+  .gt-root .gt-hint { font-size: 12px; line-height: 1.3; }
+  .gt-root .gt-hint-link, .gt-root .gt-hint-more { padding: 2px 0 0; }
+  .gt-root .gt-powers { top: calc(var(--sat) + 72px); right: calc(var(--sar) + 84px); }
+  .gt-root .gt-power-slots { grid-auto-flow: column; gap: 8px; }
+  .gt-root .gt-toasts { top: calc(var(--sat) + 70px); }
+  .gt-root .gt-info { top: calc(var(--sat) + 68px); bottom: auto; right: calc(var(--sar) + 84px); width: 260px; }
+  .gt-root .gt-info-body { max-height: 34vh; }
+}
+
+/* Larger screens, 5 to 8 cards: shrink a little, then overlap, clear of the left edge and the details panel. */
+@media (min-width: 761px) and (min-height: 481px) {
+  .gt-root .gt-hand.many { left: 14px; right: 340px; transform: none; justify-content: center; gap: 0; isolation: isolate; --avail: calc(100vw - 354px); }
+  .gt-root .gt-hand.many .gt-card {
+    --mw: min(var(--cw), max(112px, calc(var(--avail) / (var(--n) * 0.8 + 0.2))));
+    flex: none; width: var(--mw); font-size: calc(var(--mw) / 12);
+    transform: translateY(calc(var(--dy) * 0.25 + var(--lift))) rotate(calc(var(--r) * 0.35)) scale(var(--sc));
+  }
+  .gt-root .gt-hand.many .gt-card + .gt-card { margin-left: min(calc(var(--mw) * 0.07), calc((var(--avail) - var(--n) * var(--mw)) / (var(--n) - 1))); }
+  .gt-root .gt-hand.many .gt-card:is(.selected, :hover) { transform: translateY(var(--lift)) scale(var(--sc)); }
+  .gt-root .gt-hand.many .gt-card:hover { z-index: 4; }
+  /* The tip would cover the first cards, so it moves above them. */
+  .gt-root:has(.gt-hand.many) .gt-hint { bottom: calc(var(--cw) * 2 + 20px); }
+  .gt-root:has(.gt-hand.many) .gt-hint .gt-tut-photo { display: none; }
+}
+
+/* Tablets: the turn banner stops short of the score panel; its season and age go first. */
+@media (min-width: 761px) and (max-width: 1000px) and (min-height: 481px) {
+  .gt-root .gt-turn { max-width: calc(100vw - 372px); }
+  .gt-root .gt-turn-season { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .gt-root .gt-turn-age { display: none; }
+}

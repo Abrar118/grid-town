@@ -91,8 +91,8 @@
 
 /* ---------- HUD ---------- */
 .gt-hud { transition: opacity 0.4s ease; }
-.gt-on-title .gt-hud,
-.gt-on-title .gt-hand { opacity: 0; visibility: hidden; }
+.gt-on-title .gt-hud, .gt-on-map .gt-hud,
+.gt-on-title .gt-hand, .gt-on-map .gt-hand { opacity: 0; visibility: hidden; }
 
 .gt-turn {
   position: absolute;
@@ -291,7 +291,7 @@
 
 /* ---------- Layers / modals ---------- */
 .gt-layer {
-  position: absolute; inset: 0; display: grid; place-items: center; padding: 16px;
+  position: absolute; inset: 0; display: grid; place-items: center; padding: 16px min(16px, 2vw);
   opacity: 0; visibility: hidden; pointer-events: none;
   background: radial-gradient(ellipse at center, rgba(14, 22, 30, 0.3), rgba(10, 14, 22, 0.62));
   transition: opacity 0.35s ease, visibility 0s linear 0.35s;
@@ -301,7 +301,7 @@
 .gt-layer.show > * { transform: none; }
 .gt-title-layer { z-index: 3; }
 /* Menu from a finished run (or a council/offer) keeps the old state, so its layers must not peek out behind the title. */
-.gt-on-title .gt-over-layer, .gt-on-title .gt-policy-layer, .gt-on-title .gt-power-layer { opacity: 0; visibility: hidden; pointer-events: none; transition: none; }
+.gt-on-title .gt-over-layer, .gt-on-title .gt-policy-layer, .gt-on-title .gt-power-layer, .gt-on-map .gt-over-layer, .gt-on-map .gt-policy-layer, .gt-on-map .gt-power-layer { opacity: 0; visibility: hidden; pointer-events: none; transition: none; }
 
 .gt-btn-row { display: flex; gap: 30px; justify-content: center; flex-wrap: wrap; margin-top: 22px; }
 .gt-btn {
@@ -319,14 +319,6 @@
 .gt-btn:active { transform: translateY(4px) scale(0.98); filter: brightness(0.96); }
 .gt-btn:active::before { box-shadow: 0 0 0 2px var(--frame), inset 0 2px 0 rgba(255, 255, 255, 0.4), inset 0 -2px 0 rgba(0, 0, 0, 0.28), 0 1px 0 #0f4a46, 0 2px 4px rgba(0, 0, 0, 0.4); }
 .gt-btn.alt:active::before { box-shadow: 0 0 0 2px var(--frame), inset 0 2px 0 rgba(255, 255, 255, 0.4), inset 0 -2px 0 rgba(0, 0, 0, 0.28), 0 1px 0 #66301c, 0 2px 4px rgba(0, 0, 0, 0.4); }
-
-/* Title */
-.gt-title-card { width: min(520px, 92vw); padding: 30px 38px 34px; text-align: center; }
-.gt-title-banner { margin: 10px auto 4px; width: fit-content; padding: 12px 38px 14px; font-size: clamp(40px, 8vw, 64px); line-height: 1; letter-spacing: 0.01em; }
-.gt-title-banner::before { inset: -6px -10px; }
-.gt-howto { margin: 24px auto 0; padding: 0; list-style: none; counter-reset: s; display: grid; gap: 10px; text-align: left; max-width: 400px; font-size: 15px; line-height: 1.35; }
-.gt-howto li { counter-increment: s; position: relative; padding-left: 34px; }
-.gt-howto li::before { content: counter(s); position: absolute; left: 0; top: -1px; width: 24px; height: 24px; display: grid; place-items: center; border-radius: 50%; background: radial-gradient(circle at 35% 28%, #f0a283, var(--terra) 60%, #7c3320); border: 1.5px solid #fbf1d6; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4); color: #fff8e4; font-family: 'Alegreya', serif; font-weight: 700; font-size: 13px; }
 
 /* Town Council */
 .gt-council { width: min(780px, 94vw); padding: 26px 30px 30px; text-align: center; }
@@ -408,16 +400,10 @@
 .gt-hint-x:hover { background: rgba(120, 85, 45, 0.18); }
 .gt-hint-x:active { transform: scale(0.9); }
 
-/* ---------- v2: title extras ---------- */
-.gt-best { display: flex; gap: 22px; justify-content: center; margin-top: 18px; font-size: 13px; color: var(--ink-soft); font-weight: 700; letter-spacing: 0.04em; }
-.gt-best:empty { display: none; }
-.gt-best b { font-family: 'Alegreya', serif; font-size: 18px; color: var(--ink); margin-left: 4px; }
+/* ---------- v2: buttons and links ---------- */
 .gt-btn-row { align-items: center; gap: 22px; }
 .gt-link { color: var(--terra) !important; font-weight: 700; font-size: 14px; text-decoration: underline; text-underline-offset: 3px; text-decoration-style: dotted; }
 a.gt-link { cursor: pointer; }
-.gt-title-card .gt-link { flex-basis: auto; }
-.gt-title-links { flex-basis: 100%; display: flex; align-items: center; justify-content: center; gap: 10px; }
-.gt-title-dot { color: var(--ink-soft); opacity: 0.6; }
 
 /* ---------- Graphics settings modal & FPS pill ---------- */
 .gt-settings-layer { z-index: 5; background: radial-gradient(ellipse at center, rgba(14, 22, 30, 0.14), rgba(10, 14, 22, 0.36)); }
@@ -616,7 +602,7 @@ a.gt-link { cursor: pointer; }
 .gt-blessing.glow .gt-blessing-text { color: #8a6212; }
 @keyframes gt-glow { 50% { box-shadow: 0 0 14px 2px rgba(240, 190, 70, 0.75); } }
 
-.gt-on-title .gt-powers, .gt-on-title .gt-power-banner { opacity: 0; visibility: hidden; }
+.gt-on-title .gt-powers, .gt-on-title .gt-power-banner, .gt-on-map .gt-powers, .gt-on-map .gt-power-banner { opacity: 0; visibility: hidden; }
 .gt-powers { position: absolute; right: 18px; bottom: 14px; display: grid; gap: 8px; justify-items: end; transition: opacity 0.4s ease; }
 .gt-power-slots { display: grid; gap: 14px; transition: opacity 0.3s, filter 0.3s; }
 .gt-power-slots.off { opacity: 0.6; filter: saturate(0.6); pointer-events: none; }
@@ -659,17 +645,9 @@ a.gt-link { cursor: pointer; }
 @media (prefers-reduced-motion: reduce) { .gt-blessing.glow, .gt-power-pending { animation: none; } }
 
 /* ---------- Layer stacking for new modes ---------- */
-.gt-map-layer { z-index: 4; }
 .gt-level-layer { z-index: 5; }
 .gt-story-layer { z-index: 6; }
 .gt-settings-layer { z-index: 7; }
-
-/* ---------- Title mode layout ---------- */
-.gt-title-card { width: min(560px, 94vw); }
-.gt-title-actions { flex-direction: column; gap: 14px; margin-top: 20px; }
-.gt-title-primary { display: flex; flex-wrap: wrap; justify-content: center; gap: 22px; }
-.gt-title-modes { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
-.gt-mode-btn { height: 32px; padding: 0 14px; font-size: 13px; }
 
 /* ---------- HUD mode additions ---------- */
 .gt-objectives { position: absolute; top: 82px; left: 22px; width: 244px; padding: 12px 15px; pointer-events: auto; animation: gt-fade 0.4s ease; }
@@ -688,63 +666,6 @@ a.gt-link { cursor: pointer; }
 .gt-bridge.on, .gt-hazards.on { background: linear-gradient(180deg, #3bb3ab, #258d87) !important; border-color: #1f7b75 !important; color: #f8f2e2; }
 .gt-hazards { width: 100%; margin-top: 10px; }
 .gt-power-tip.good { color: var(--good); }
-
-/* ---------- Arcade sea chart map ---------- */
-.gt-map { width: min(860px, 96vw); padding: 24px 28px 22px; display: flex; flex-direction: column; gap: 14px; }
-.gt-map-tabs { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
-.gt-map-tab {
-  display: grid; justify-items: center; gap: 1px; padding: 6px 4px; border-radius: 10px;
-  border: 1.5px solid rgba(110, 80, 45, 0.35); background: rgba(120, 85, 45, 0.08);
-  transition: transform 0.15s, background 0.15s, opacity 0.15s;
-}
-.gt-map-tab:hover:not(.on) { background: rgba(44, 154, 148, 0.14); transform: translateY(-1px); }
-.gt-map-tab.on { background: linear-gradient(180deg, #3bb3ab, #258d87); border-color: #1f7b75; color: #f8f2e2; }
-.gt-map-tab.locked { opacity: 0.62; }
-.gt-map-tab-age { font-family: 'Alegreya', Georgia, serif; font-weight: 700; font-size: 14px; line-height: 1.1; }
-.gt-map-tab-stars { font-size: 11px; font-weight: 700; opacity: 0.85; }
-
-.gt-map-chapter-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; }
-.gt-map-chapter-title { margin: 2px 0 0; font-family: 'Alegreya', Georgia, serif; font-size: 26px; line-height: 1.1; }
-.gt-map-chapter-stars { font-size: 15px; color: var(--terra); margin-left: 8px; }
-.gt-map-story-btn { height: 30px; font-size: 12.5px; }
-
-.gt-chart {
-  position: relative; width: 100%; aspect-ratio: 3 / 1; min-height: 210px; max-height: 290px;
-  border-radius: 10px; overflow: hidden;
-  border: 2px solid rgba(110, 80, 45, 0.36);
-  background:
-    radial-gradient(ellipse at 18% 22%, rgba(255, 252, 240, 0.42), transparent 55%),
-    radial-gradient(ellipse at 82% 76%, rgba(82, 134, 148, 0.22), transparent 55%),
-    linear-gradient(180deg, #d7e5e6 0%, #c8dae0 52%, #bdd2d8 100%);
-  box-shadow: inset 0 0 28px rgba(84, 62, 34, 0.25);
-}
-.gt-chart-svg { position: absolute; inset: 0; width: 100%; height: 100%; }
-.gt-chart-wave { fill: none; stroke: rgba(74, 108, 120, 0.28); stroke-width: 2; stroke-linecap: round; }
-.gt-chart-route-bg { fill: none; stroke: rgba(247, 238, 216, 0.72); stroke-width: 7; stroke-linecap: round; }
-.gt-chart-route { fill: none; stroke: rgba(122, 82, 48, 0.72); stroke-width: 2.5; stroke-dasharray: 7 7; stroke-linecap: round; }
-.gt-chart-compass { position: absolute; right: 12px; top: 10px; opacity: 0.7; pointer-events: none; }
-.gt-chart-nodes { position: absolute; inset: 0; }
-
-.gt-map-node {
-  position: absolute; transform: translate(-50%, -50%);
-  width: 112px; padding: 8px 6px 7px; border-radius: 12px;
-  display: grid; justify-items: center; gap: 2px; text-align: center;
-  border: 2px solid rgba(110, 80, 45, 0.55);
-  background: linear-gradient(165deg, #fbf3de, #e8d8b0);
-  box-shadow: 0 4px 8px rgba(35, 22, 8, 0.28);
-  transition: transform 0.18s var(--ease), box-shadow 0.18s;
-}
-.gt-map-node.unlocked:hover, .gt-map-node.unlocked:focus-visible { transform: translate(-50%, -56%) scale(1.06); box-shadow: 0 8px 14px rgba(35, 22, 8, 0.34); }
-.gt-map-node.current { border-color: var(--teal); box-shadow: 0 0 0 4px rgba(44, 154, 148, 0.35), 0 6px 12px rgba(35, 22, 8, 0.32); }
-.gt-map-node.boss { border-width: 2.5px; border-color: var(--terra); }
-.gt-map-node.perfect { background: linear-gradient(165deg, #fff5cf, #f0d788); }
-.gt-map-node.locked { color: rgba(68, 60, 50, 0.62); border-color: rgba(110, 96, 76, 0.42); background: linear-gradient(165deg, #e2dbca, #d2cab8); box-shadow: 0 3px 6px rgba(35, 22, 8, 0.18); }
-.gt-map-node-num { font-family: 'Alegreya', Georgia, serif; font-weight: 700; font-size: 18px; line-height: 1; }
-.gt-map-node-stars { font-size: 13px; letter-spacing: 0.06em; color: #b98216; line-height: 1.1; }
-.gt-map-node.locked .gt-map-node-stars { color: var(--ink-soft); }
-.gt-map-node-name { font-size: 11px; font-weight: 700; line-height: 1.15; color: var(--ink-soft); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.gt-map-node-badge { position: absolute; top: -9px; right: -6px; padding: 1px 6px; border-radius: 999px; font-size: 9.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; background: var(--teal); color: #f8f2e2; }
-.gt-map-foot { margin-top: 0; }
 
 /* ---------- Level briefing card ---------- */
 .gt-level-card { width: min(520px, 94vw); padding: 24px 30px 26px; text-align: left; }
@@ -1153,7 +1074,7 @@ a.gt-link { cursor: pointer; }
 .gt-over-objs li.done .gt-obj-mark { border-color: var(--good); background: rgba(59, 138, 71, 0.15); }
 
 /* ---------- Free build palette ---------- */
-.gt-on-title .gt-palette { opacity: 0; visibility: hidden; }
+.gt-on-title .gt-palette, .gt-on-map .gt-palette { opacity: 0; visibility: hidden; }
 .gt-palette {
   position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%);
   width: min(960px, calc(100vw - 24px)); padding: 10px 14px 10px;
@@ -1189,10 +1110,8 @@ a.gt-link { cursor: pointer; }
 }
 
 .gt-mode-free .gt-hint { bottom: 185px; }
-.gt-on-title .gt-hint { opacity: 0; visibility: hidden; }
+.gt-on-title .gt-hint, .gt-on-map .gt-hint { opacity: 0; visibility: hidden; }
 @media (max-width: 760px) {
-  .gt-map-tabs { grid-template-columns: repeat(3, 1fr); }
-  .gt-map-node { width: 88px; padding: 6px 4px; }
   .gt-objectives { width: 196px; top: 72px; left: 12px; }
 }
 
@@ -1209,7 +1128,7 @@ a.gt-link { cursor: pointer; }
 .gt-info-acts { display: flex; gap: 8px; margin-top: 12px; }
 .gt-info-acts .gt-chip { flex: 1; white-space: nowrap; }
 .gt-info-x { position: absolute; top: 6px; right: 8px; width: 28px; height: 28px; border: 0; background: none; font-size: 20px; color: inherit; cursor: pointer; }
-.gt-on-title .gt-info { display: none; }
+.gt-on-title .gt-info, .gt-on-map .gt-info { display: none; }
 @media (max-width: 760px) {
   .gt-info { top: auto; bottom: 190px; right: 12px; width: min(300px, calc(100vw - 24px)); }
   .gt-info-body { max-height: 30vh; }

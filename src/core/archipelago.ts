@@ -1,6 +1,6 @@
 import { distance, hexesInRadius, key, neighbors } from './hex';
 import { isBuildable } from './island';
-import type { IslandSpec } from './levels';
+import type { IslandShape, IslandSpec } from './levels';
 import { nextRandom, seedRng } from './rng';
 import type { Cell, CellKey, Hex, Terrain } from './types';
 
@@ -34,6 +34,38 @@ function rotateHex(h: Hex, steps: number): Hex {
     r = nr;
   }
   return { q, r };
+}
+
+/** Hexes of a single island by outline, all within radius 5. `inner` hexes may hold forests and mountains. */
+function shapeHexes(shape: IslandShape): { h: Hex; edge: boolean; lagoon?: boolean }[] {
+  const o = { q: 0, r: 0 };
+  const pick = (radius: number, keep: (h: Hex, d: number) => boolean): Hex[] => hexesInRadius(o, radius).filter((h) => keep(h, distance(o, h)));
+  const x = (h: Hex): number => h.q + h.r / 2;
+  let hexes: Hex[];
+  switch (shape) {
+    case 'crescent':
+      hexes = pick(4, (h) => distance(h, { q: 2, r: 0 }) > 2);
+      break;
+    case 'atoll':
+      hexes = pick(4, (h, d) => !(d === 4 && Math.abs(x(h)) < 1.6 && h.r > 0));
+      break;
+    case 'hourglass':
+      hexes = [...hexesInRadius({ q: -3, r: 0 }, 2), ...hexesInRadius({ q: 3, r: 0 }, 2), { q: 0, r: 0 }];
+      break;
+    case 'star':
+      hexes = pick(5, (h, d) => d <= 2 || h.q === 0 || h.r === 0 || h.q + h.r === 0 || (d === 3 && (h.q + 2 * h.r) % 2 === 0));
+      break;
+    case 'ridge':
+      hexes = pick(5, (h) => Math.abs(h.r) <= 1 || (Math.abs(h.r) === 2 && Math.abs(x(h)) <= 3));
+      break;
+    default:
+      hexes = pick(3, () => true);
+  }
+  const has = new Set(hexes.map(key));
+  return hexes.map((h) => {
+    const lagoon = shape === 'atoll' && distance(o, h) <= 1;
+    return { h, edge: neighbors(h).some((n) => !has.has(key(n))), ...(lagoon ? { lagoon } : {}) };
+  });
 }
 
 /** Verified island placements fitting within radius 7 with exact bridge/ship gaps. */
@@ -226,14 +258,25 @@ function attemptArchipelago(startRng: number, spec: IslandSpec): { cells: Record
   const flavour = spec.flavour ?? 'balanced';
   const cells: Record<CellKey, Cell> = {};
 
+  const shape = spec.count === 1 ? (spec.shape ?? 'round') : 'round';
+  const inner = new Set<CellKey>();
+
   // Build base grass + sand coastline for each island.
   layout.forEach((ic, islandId) => {
     const center = { q: ic.q, r: ic.r };
-    for (const h of hexesInRadius(center, ic.radius)) {
-      const d = distance(center, h);
-      const isEdge = d === ic.radius;
-      const sandChance = flavour === 'coast' ? 0.85 : isEdge ? 0.65 : 0.12;
-      const terrain: Terrain = rand() < sandChance ? 'sand' : 'grass';
+    const hexes =
+      shape === 'round'
+        ? hexesInRadius(center, ic.radius).map((h) => ({ h, edge: distance(center, h) === ic.radius, lagoon: false }))
+        : shapeHexes(shape).map((x) => {
+            const h = rotateHex(x.h, rot);
+            // + 0 turns -0 into 0, which a save would lose.
+            return { h: { q: h.q + 0, r: h.r + 0 }, edge: x.edge, lagoon: !!x.lagoon };
+          });
+    for (const { h, edge: isEdge, lagoon } of hexes) {
+      if (!isEdge && !lagoon) inner.add(key(h));
+      const sandChance = flavour === 'coast' ? (shape === 'round' ? 0.85 : 0.6) : isEdge ? (shape === 'round' ? 0.65 : 0.45) : 0.12;
+      const dry: Terrain = rand() < sandChance ? 'sand' : 'grass';
+      const terrain: Terrain = lagoon ? 'water' : dry;
       cells[key(h)] = {
         q: h.q,
         r: h.r,
@@ -255,8 +298,7 @@ function attemptArchipelago(startRng: number, spec: IslandSpec): { cells: Record
     const candidates = Object.values(cells).filter((c) => {
       if ((c.islandId ?? 0) !== islandId) return false;
       if (c.terrain !== 'grass' && c.terrain !== 'sand') return false;
-      const d = distance(center, c);
-      return allowEdge ? true : d < ic.radius;
+      return allowEdge ? true : shape === 'round' ? distance(center, c) < ic.radius : inner.has(key(c));
     });
     if (candidates.length === 0) return false;
     const start = candidates[Math.floor(rand() * candidates.length)];
@@ -266,7 +308,7 @@ function attemptArchipelago(startRng: number, spec: IslandSpec): { cells: Record
       const frontier = blob.flatMap((b) =>
         neighbors(b)
           .map((n) => cells[key(n)])
-          .filter((c) => c && (c.islandId ?? 0) === islandId && c.terrain === 'grass' && (allowEdge || distance(center, c) < ic.radius)),
+          .filter((c) => c && (c.islandId ?? 0) === islandId && c.terrain === 'grass' && (allowEdge || (shape === 'round' ? distance(center, c) < ic.radius : inner.has(key(c))))),
       );
       if (frontier.length === 0) break;
       const pick = frontier[Math.floor(rand() * frontier.length)];
@@ -284,7 +326,7 @@ function attemptArchipelago(startRng: number, spec: IslandSpec): { cells: Record
       for (let i = 0; i < forestCount; i++) placeFeature(islandId, 'forest', randInt(3, 4));
       if (flavour === 'pond' || spec.needPond) {
         if (!placeFeature(islandId, 'water', randInt(1, 2))) placeFeature(islandId, 'water', 1, true);
-      } else if (rand() < 0.35) {
+      } else if (rand() < 0.35 && shape !== 'atoll') {
         placeFeature(islandId, 'water', 1);
       }
     } else if (ic.radius === 2) {

@@ -88,6 +88,10 @@ export class Hand {
   private build(s: GameState): void {
     const n = s.hand.length;
     const same = n === this.cards.length && this.cardIds.length === n;
+    // Big hands (riddles) are sized by card count in phone.css.
+    this.node.dataset.n = String(n);
+    this.node.style.setProperty('--n', String(n));
+    this.node.classList.toggle('many', n > 4);
     if (!same) this.node.textContent = '';
     const fresh = same ? s.hand.filter((c, i) => `${c.id}:${c.kind}` !== this.cardIds[i]).length : n;
     this.cards = s.hand.map((card, i) => {

@@ -1,11 +1,17 @@
 import { generateArchipelago, straightBridgeSea } from './archipelago';
 import { AGES, AGE_TURNS, BASE_KINDS, BUILDINGS, POLICIES, POWERS, SEASONS, SEASON_TARGETS, buildingName } from './data';
+import { DISTRICT_COINS, districtById, districtSpots, districtsAt } from './districts';
 import { resolveGrowth } from './growth';
 import { distance, hexesInRadius, key, neighbors } from './hex';
 import { generateIsland, isBuildable } from './island';
 import { getLevel, type ObjectiveCondition } from './levels';
+import { CHEST_COINS, CLASSIC_MARVELS, MOONSTONE_POINTS, scatterMarvels } from './marvels';
+import { hasRelic } from './relics';
 import { nextRandom, seedRng } from './rng';
 import { hasPolicy, isKind, isWater, recomputePollution, scoreCell, totalScore } from './scoring';
+import {
+  FREEZE_TURNS, STORMS, STORM_BONUS, STORM_COINS, STORM_DISTRICT, STORM_EVERY, STORM_MISS, STORM_WISH,
+} from './storms';
 import type {
   AgeInfo,
   Building,
@@ -21,10 +27,13 @@ import type {
   PlacementPreview,
   PolicyId,
   PowerId,
+  RelicId,
   Request,
   SeasonInfo,
   ShipRoute,
   StepResult,
+  StormState,
+  StormStrike,
   Terrain,
   UnlockableKind,
 } from './types';
@@ -56,9 +65,16 @@ const NEAR_REQUEST_KINDS: BuildingKind[] = ['garden', 'market', 'farm'];
 const HAND_SIZE = 4;
 const SEASON_REROLLS = 2;
 const POLICY_CHOICES = 4;
+/** Arcade: extra turns when a season's goal is missed, once per level. */
+export const OVERTIME_TURNS = 3;
+/** Arcade: hints per level. */
+export const LEVEL_HINTS = 3;
+/** Arcade: a card the objective needs is dealt after at most this many draws without one. */
+const MAX_DROUGHT = 3;
 /** Score gained per Blessing. */
 export const BLESSING_STEP = 80;
 export const BLESSING_COST = 12;
+export const blessingStep = (state: GameState): number => (hasRelic(state, 'beacon-shard') ? 60 : BLESSING_STEP);
 export const POWER_SLOTS = 2;
 const POWER_CHOICES = 3;
 
@@ -161,6 +177,70 @@ function arcadeBoosts(state: GameState): Partial<Record<BuildingKind, number>> {
   return boosts;
 }
 
+const riddleOf = (state: GameState) => (state.levelId !== undefined ? getLevel(state.levelId)?.riddle : undefined);
+
+/** A riddle level: a known hand, no luck, no hazards. */
+export const isRiddle = (state: GameState): boolean => gameMode(state) === 'arcade' && !!riddleOf(state);
+
+/** Kinds that help another kind grow. */
+const HELPERS: Partial<Record<BuildingKind, BuildingKind[]>> = {
+  cottage: ['garden', 'market', 'cottage'],
+  garden: ['cottage'],
+  market: ['cottage', 'garden'],
+  farm: ['farm'],
+  workshop: ['market', 'cottage', 'garden'],
+  granary: ['market'],
+  pasture: ['farm'],
+  smithy: ['quarry'],
+  inn: ['market', 'cottage', 'garden'],
+  chapel: ['cottage', 'garden'],
+  factory: ['quarry'],
+  fishinghut: ['market'],
+  tenement: ['market', 'factory'],
+};
+
+/** Arcade: kinds that would move an unfinished objective forward (empty when none is about cards). */
+export function neededKinds(state: GameState): Set<BuildingKind> {
+  const want = new Set<BuildingKind>();
+  const lvl = gameMode(state) === 'arcade' && state.levelId !== undefined ? getLevel(state.levelId) : undefined;
+  if (!lvl) return want;
+  const standing = Object.values(state.cells).flatMap((c) => (c.building ? [{ b: c.building, island: c.islandId ?? 0 }] : []));
+  const kinds = new Set(standing.map((x) => x.b.kind));
+  for (const cond of lvl.objective) {
+    if (evaluateCondition(state, cond).done) continue;
+    switch (cond.type) {
+      case 'buildCount':
+        if (standing.filter((x) => x.b.kind === cond.kind).length < cond.count) want.add(cond.kind);
+        else for (const k of HELPERS[cond.kind] ?? eligibleKinds(state).filter((k) => !kinds.has(k))) want.add(k);
+        break;
+      case 'kindOnEachIsland':
+        want.add(cond.kind);
+        break;
+      case 'shipRoutes':
+        want.add('harbor');
+        break;
+      case 'connectAll':
+        if (lvl.islands.connection === 'ship' || lvl.islands.connection === 'mixed') want.add('harbor');
+        break;
+      case 'distinctKinds':
+        for (const k of eligibleKinds(state)) if (!kinds.has(k)) want.add(k);
+        break;
+      case 'wishes':
+        for (const r of state.requests) if (r.want === 'near' && !requestMet(state, r)) want.add(r.kind);
+        break;
+      case 'districts':
+        for (const d of districtSpots(state)) if (eligibleKinds(state).includes(d.kind)) want.add(d.kind);
+        break;
+      case 'allAges': {
+        const ages = new Set([...kinds].map((k) => BUILDINGS[k].age));
+        for (const k of eligibleKinds(state)) if (!ages.has(BUILDINGS[k].age)) want.add(k);
+        break;
+      }
+    }
+  }
+  return want;
+}
+
 /** Every kind in proportion to its weight (at least 1 copy; arcade boosts objective kinds). */
 function weighted(kinds: BuildingKind[], state?: GameState): BuildingKind[] {
   const boosts = state ? arcadeBoosts(state) : {};
@@ -189,6 +269,24 @@ function drawCard(state: GameState, held: BuildingKind[]): GameState {
   const skip = (k: BuildingKind): boolean => held.includes(k) || built(k);
   let rng = state.rng;
   let bag = [...(state.bag ?? [])];
+  // Arcade never lets luck starve an objective: after a few draws without a useful card, one is dealt.
+  let drought = state.drought;
+  if (gameMode(state) === 'arcade') {
+    const want = [...neededKinds(state)].filter((k) => !built(k) && !held.includes(k));
+    if (want.length === 0 || held.some((k) => neededKinds(state).has(k))) drought = 0;
+    else drought = (drought ?? 0) + 1;
+    if (drought > MAX_DROUGHT) {
+      const at = bag.findIndex((k) => want.includes(k));
+      let kind = bag[at];
+      if (at >= 0) bag.splice(at, 1);
+      else {
+        const [v, next] = nextRandom(rng);
+        rng = next;
+        kind = want[Math.floor(v * want.length)];
+      }
+      return { ...state, bag, rng, drought: 0, hand: [...state.hand, { id: state.nextCardId, kind }], nextCardId: state.nextCardId + 1 };
+    }
+  }
   let i = bag.findIndex((k) => !skip(k));
   if (i < 0) {
     const fresh = shuffle(weighted(eligibleKinds(state), state), rng);
@@ -197,7 +295,40 @@ function drawCard(state: GameState, held: BuildingKind[]): GameState {
     i = Math.max(0, bag.findIndex((k) => !skip(k)));
   }
   const [kind] = bag.splice(i, 1);
-  return { ...state, bag: [...bag], rng, hand: [...state.hand, { id: state.nextCardId, kind }], nextCardId: state.nextCardId + 1 };
+  return { ...state, bag: [...bag], rng, drought, hand: [...state.hand, { id: state.nextCardId, kind }], nextCardId: state.nextCardId + 1 };
+}
+
+/** Rerolls and undos a season starts with. */
+const seasonRerolls = (s: GameState): number =>
+  SEASON_REROLLS + (hasPolicy(s, 'extra-hands') ? 1 : 0) + (hasRelic(s, 'loaded-die') ? 1 : 0) + (hasRelic(s, 'helping-hand') ? 1 : 0);
+const seasonUndos = (s: GameState): number => 1 + (hasRelic(s, 'compass') ? 1 : 0);
+
+const handPlayable = (s: GameState): boolean => {
+  const cells = Object.values(s.cells);
+  return s.hand.some((card) => cells.some((c) => canPlace(s, c, card.kind)));
+};
+
+/**
+ * Nobody gets stuck: a hand that fits nowhere is swapped for free, and if the whole town is full the run is judged
+ * right away instead of waiting for turns that can't be played.
+ */
+function unstick(state: GameState, events: GameEvent[]): GameState {
+  const mode = gameMode(state);
+  if (state.phase !== 'placing' || mode === 'free' || mode === 'endless' || isRiddle(state) || handPlayable(state)) return state;
+  let s = state;
+  const cells = Object.values(s.cells);
+  if (cells.some((c) => canPlace(s, c, 'cottage'))) {
+    for (let i = 0; i < 8 && !handPlayable(s); i++) s = drawHand(s);
+    if (!handPlayable(s)) s = { ...s, hand: [{ ...s.hand[0], kind: 'cottage' }, ...s.hand.slice(1)] };
+    events.push({ type: 'handDrawn', hand: s.hand });
+    return s;
+  }
+  if (hasPlayableAction(s) || (s.powerOffer ?? []).length > 0) return s;
+  const last = s.seasonTargets.length - 1;
+  const won = s.score >= s.seasonTargets[last] && objectiveProgress(s).every((c) => c.done);
+  events.push({ type: 'seasonEnd', season: currentSeason(s).id, score: s.score, target: s.seasonTargets[last], passed: won });
+  events.push({ type: 'gameOver', won, score: s.score });
+  return { ...s, phase: won ? 'won' : 'lost' };
 }
 
 /** Fresh hand. The cards being replaced (if any) go to the back of the bag, after the new ones are drawn. */
@@ -217,6 +348,8 @@ export interface NewGameOptions {
   mode?: GameMode;
   levelId?: number;
   freeHazards?: boolean;
+  /** Arcade: relics carried into the level. */
+  relics?: RelicId[];
 }
 
 export function newGame(seed: number, opts: NewGameOptions = {}): GameState {
@@ -228,15 +361,18 @@ export function newGame(seed: number, opts: NewGameOptions = {}): GameState {
     const lvl = getLevel(levelId);
     if (!lvl) throw new Error(`Unknown arcade level ${levelId}`);
     const arch = generateArchipelago(seed, lvl.islands);
-    const state: GameState = {
+    const relics = lvl.riddle ? [] : [...(opts.relics ?? [])];
+    const helped = relics.includes('helping-hand');
+    let state: GameState = {
       seed,
       rng: seedRng(seed, 2),
       mode: 'arcade',
       levelId: lvl.id,
       radius: arch.radius,
-      cells: arch.cells,
+      cells: scatterMarvels(arch.cells, seed, lvl.marvels ?? []),
       turn: 0,
-      turnsPerSeason: ARCADE_TURNS_PER_SEASON,
+      seasonStart: 0,
+      turnsPerSeason: lvl.riddle ? lvl.riddle.hand.length : (lvl.turns ?? ARCADE_TURNS_PER_SEASON),
       seasonIndex: lvl.startSeason,
       seasonsCompleted: 0,
       bridges: [],
@@ -248,21 +384,25 @@ export function newGame(seed: number, opts: NewGameOptions = {}): GameState {
       score: 0,
       growthBonus: 0,
       requestBonus: 0,
-      coins: lvl.startCoins ?? 0,
+      coins: (lvl.startCoins ?? 0) + (relics.includes('purse') ? 4 : 0) + (helped ? 4 : 0),
       landBought: 0,
       requests: [],
       nextRequestId: 1,
       undos: 1,
       unlocked: [],
       daily: false,
-      seasonTargets: [...lvl.seasonTargets],
+      seasonTargets: lvl.seasonTargets.map((t) => (helped ? Math.round(t * 0.85) : t)),
+      relics,
+      districts: [],
+      extraBonus: 0,
+      hints: LEVEL_HINTS,
       policies: [],
       policyOffer: [],
       phase: 'placing',
       blessingProgress: 0,
       blessingHigh: 0,
       blessings: 0,
-      powers: [],
+      powers: [...(relics.includes('rain-bell') ? ['rain-charm' as const] : []), ...(relics.includes('ruler') ? ['move' as const] : [])],
       powerOffer: [],
       rainCharm: false,
       stats: {
@@ -270,7 +410,13 @@ export function newGame(seed: number, opts: NewGameOptions = {}): GameState {
         burned: 0, extinguished: 0, sandPlaced: 0, fires: 0, summerBurned: 0, cottageDropped: 0, floodShrank: 0, reached: {},
       },
     };
-    return drawHand(state);
+    if (lvl.riddle) return { ...state, rerolls: 0, hand: lvl.riddle.hand.map((kind, i) => ({ id: i + 1, kind })), nextCardId: lvl.riddle.hand.length + 1 };
+    state = { ...state, rerolls: seasonRerolls(state), undos: seasonUndos(state) };
+    if (lvl.storm) {
+      state.storm = { id: lvl.storm.id, hp: lvl.storm.hp, maxHp: lvl.storm.hp, strikeIn: STORM_EVERY, strikes: 0, marks: [] };
+      state = markStorm(state);
+    }
+    return unstick(drawHand(state), []);
   }
 
   const state: GameState = {
@@ -278,7 +424,8 @@ export function newGame(seed: number, opts: NewGameOptions = {}): GameState {
     rng: seedRng(seed, 2),
     mode,
     radius: RADIUS,
-    cells: generateIsland(seed, RADIUS),
+    // Free build has no Blessings, so it has no ruins either.
+    cells: scatterMarvels(generateIsland(seed, RADIUS), seed, mode === 'free' ? CLASSIC_MARVELS.filter((m) => m !== 'ruins') : CLASSIC_MARVELS),
     turn: 0,
     turnsPerSeason: TURNS_PER_SEASON,
     seasonIndex: 0,
@@ -396,6 +543,10 @@ function syncConnectivity(state: GameState, via: 'bridge' | 'ship', events: Game
   return { ...state, connectedIslands: next };
 }
 
+/** Coins for a bridge over `hexes` of sea. */
+export const bridgeCost = (state: GameState, hexes: number): number =>
+  gameMode(state) === 'free' ? 0 : hexes * (BRIDGE_COST_PER_HEX - (hasRelic(state, 'ferry-token') ? 1 : 0));
+
 /** Why a bridge from `from` to `to` is illegal, or null when valid. */
 export function bridgeError(state: GameState, from: Hex, to: Hex): string | null {
   if (state.phase !== 'placing') return `phase is ${state.phase}`;
@@ -417,7 +568,7 @@ export function bridgeError(state: GameState, from: Hex, to: Hex): string | null
     return same || rev;
   });
   if (exists) return 'bridge already exists';
-  const cost = mode === 'free' ? 0 : sea.length * BRIDGE_COST_PER_HEX;
+  const cost = bridgeCost(state, sea.length);
   if (state.coins < cost) return `need ${cost} coins`;
   return null;
 }
@@ -429,7 +580,7 @@ export function buildBridge(state: GameState, from: Hex, to: Hex): StepResult {
   const err = bridgeError(state, from, to);
   if (err) throw new Error(`Cannot build bridge: ${err}`);
   const sea = straightBridgeSea(state.cells, from, to)!;
-  const cost = gameMode(state) === 'free' ? 0 : sea.length * BRIDGE_COST_PER_HEX;
+  const cost = bridgeCost(state, sea.length);
   const bridge = { from: { q: from.q, r: from.r }, to: { q: to.q, r: to.r }, sea };
   const events: GameEvent[] = [{ type: 'bridgeBuilt', from: bridge.from, to: bridge.to, sea, cost }];
   let s: GameState = {
@@ -510,6 +661,7 @@ export function currentSeason(state: GameState): SeasonInfo {
 function seasonTurnPos(state: GameState): number {
   const mode = gameMode(state);
   if (mode === 'free') return state.turn % state.turnsPerSeason;
+  if (state.seasonStart !== undefined) return state.turn - state.seasonStart;
   if (mode === 'arcade' || mode === 'endless') return state.turn - (state.seasonsCompleted ?? 0) * state.turnsPerSeason;
   return state.turn - state.seasonIndex * state.turnsPerSeason;
 }
@@ -517,8 +669,11 @@ function seasonTurnPos(state: GameState): number {
 /** 1-based turn within the current season, for display. */
 export function turnInSeason(state: GameState): number {
   if (gameMode(state) === 'free') return (state.turn % state.turnsPerSeason) + 1;
-  return Math.min(state.turnsPerSeason, seasonTurnPos(state) + 1);
+  return Math.min(state.turnsPerSeason + (state.overtime ?? 0), seasonTurnPos(state) + 1);
 }
+
+/** Turns left before this season is judged. */
+export const turnsLeft = (state: GameState): number => Math.max(0, state.turnsPerSeason + (state.overtime ?? 0) - seasonTurnPos(state));
 
 function buildingScores(state: GameState): Map<string, number> {
   const m = new Map<string, number>();
@@ -852,7 +1007,13 @@ export function extinguish(state: GameState, h: Hex): StepResult {
 
 // ---- Arcade objectives & stars -------------------------------------------------------------------------------------
 
-function evaluateCondition(state: GameState, cond: ObjectiveCondition): ObjectiveStatus {
+/** "2 Bakeries", "3 Mills", "1 House". */
+export function plural(name: string, count: number): string {
+  if (count === 1 || name.endsWith('s')) return name;
+  return /[^aeiou]y$/i.test(name) ? `${name.slice(0, -1)}ies` : `${name}s`;
+}
+
+export function evaluateCondition(state: GameState, cond: ObjectiveCondition): ObjectiveStatus {
   const buildings = Object.values(state.cells).flatMap((c) => (c.building ? [{ cell: c, b: c.building }] : []));
   const allIslands = islandIds(state);
   const connected = new Set(state.connectedIslands ?? [0]);
@@ -867,7 +1028,7 @@ function evaluateCondition(state: GameState, cond: ObjectiveCondition): Objectiv
       const name = bName(cond.kind, minLevel);
       return {
         done: cur >= cond.count,
-        label: cond.count === 1 ? `Have a ${name}` : `Have ${cond.count} ${name}s`,
+        label: cond.count === 1 ? `Have ${/^[AEIOU]/.test(name) ? 'an' : 'a'} ${name}` : `Have ${cond.count} ${plural(name, cond.count)}`,
         current: cur,
         needed: cond.count,
       };
@@ -945,6 +1106,22 @@ function evaluateCondition(state: GameState, cond: ObjectiveCondition): Objectiv
       const ages = new Set(buildings.map(({ b }) => BUILDINGS[b.kind].age));
       return { done: ages.size >= AGES.length, label: 'Represent every age', current: ages.size, needed: AGES.length };
     }
+    case 'grow':
+      return { done: state.stats.grown >= cond.count, label: `Grow ${cond.count} buildings`, current: state.stats.grown, needed: cond.count };
+    case 'chain':
+      return { done: state.stats.longestChain >= cond.length, label: `Set off a chain of ${cond.length}`, current: state.stats.longestChain, needed: cond.length };
+    case 'districts': {
+      const cur = (state.districts ?? []).length;
+      return { done: cur >= cond.count, label: cond.count === 1 ? 'Form a district' : `Form ${cond.count} districts`, current: cur, needed: cond.count };
+    }
+    case 'wishes':
+      return { done: state.stats.requestsDone >= cond.count, label: `Grant ${cond.count} wishes`, current: state.stats.requestsDone, needed: cond.count };
+    case 'calmStorm': {
+      const st = state.storm;
+      const need = st?.maxHp ?? 1;
+      const cur = need - (st?.hp ?? 0);
+      return { done: cur >= need, label: `Calm ${st ? STORMS[st.id].name : 'the storm'}`, current: cur, needed: need };
+    }
   }
 }
 
@@ -961,7 +1138,8 @@ export function arcadeStars(state: GameState): 0 | 1 | 2 | 3 {
   if (gameMode(state) !== 'arcade' || state.phase !== 'won' || state.levelId === undefined) return 0;
   const lvl = getLevel(state.levelId);
   if (!lvl) return 1;
-  if (state.score >= lvl.starThresholds[2]) return 3;
+  // Borrowed time costs the third star.
+  if (state.score >= lvl.starThresholds[2]) return state.overtimeUsed ? 2 : 3;
   if (state.score >= lvl.starThresholds[1]) return 2;
   return 1;
 }
@@ -1010,6 +1188,8 @@ export function place(state: GameState, handIndex: number, h: Hex): StepResult {
     },
   };
   const events: GameEvent[] = [{ type: 'placed', at: { q: h.q, r: h.r }, kind: card.kind }];
+  const riddle = isRiddle(state);
+  s = claimMarvel(s, h, events);
 
   if (card.kind === 'harbor' && shipsEnabled(s)) {
     s = syncConnectivity(s, 'ship', events);
@@ -1021,14 +1201,16 @@ export function place(state: GameState, handIndex: number, h: Hex): StepResult {
     events.push({ type: 'coins', amount: income });
   }
 
-  const grown = resolveGrowth(s);
-  s = grown.state;
-  events.push(...grown.events);
+  s = growAll(s, events);
+  s = formDistricts(s, h, events);
 
-  s = runRequests(s, events);
-  s = runRecovery(s, events);
-  s = runFlood(s, events);
-  s = runFire(s, events);
+  if (!riddle) {
+    s = runRequests(s, events);
+    s = runRecovery(s, events);
+    s = runFlood(s, events);
+    s = runFire(s, events);
+    s = runStorm(s, events);
+  }
   s = { ...s, cells: recomputePollution(s.cells) };
   s.score = totalScore(s);
 
@@ -1051,61 +1233,249 @@ export function place(state: GameState, handIndex: number, h: Hex): StepResult {
     }
   }
 
-  // Only the played slot gets a new card; the rest of the hand stays where it is.
   const others = state.hand.filter((_, i) => i !== handIndex);
+  if (riddle) {
+    s = { ...s, hand: others };
+    if (s.hand.length > 0 && handPlayable(s)) return { state: s, events };
+    return { state: endSeason(s, events), events };
+  }
+
+  // Only the played slot gets a new card; the rest of the hand stays where it is.
   const drawn = drawCard({ ...s, hand: [] }, others.map((c) => c.kind));
   const hand = [...others];
   hand.splice(handIndex, 0, drawn.hand[0]);
-  s = { ...s, hand, bag: drawn.bag, rng: drawn.rng, nextCardId: drawn.nextCardId };
+  s = { ...s, hand, bag: drawn.bag, rng: drawn.rng, drought: drawn.drought, nextCardId: drawn.nextCardId };
 
-  if (s.turn % s.turnsPerSeason !== 0) {
-    events.push({ type: 'handDrawn', hand: s.hand });
-    if (mode === 'endless' && !hasPlayableAction(s)) {
-      s = { ...s, phase: 'lost' };
-      events.push({ type: 'gameOver', won: false, score: s.score });
-    }
-    return { state: s, events };
+  const over =
+    mode === 'arcade' ? turnsLeft(s) === 0 || (!!s.overtime && goalsMet(s)) : s.turn % s.turnsPerSeason === 0;
+  if (over) return { state: endSeason(s, events), events };
+
+  events.push({ type: 'handDrawn', hand: s.hand });
+  if (mode === 'endless' && !hasPlayableAction(s)) {
+    s = { ...s, phase: 'lost' };
+    events.push({ type: 'gameOver', won: false, score: s.score });
+  }
+  return { state: unstick(s, events), events };
+}
+
+/** 0-based season of the run, for picking its target. */
+const seasonNumber = (s: GameState): number => {
+  const mode = gameMode(s);
+  return mode === 'arcade' || mode === 'endless' ? (s.seasonsCompleted ?? 0) : s.seasonIndex;
+};
+
+/** The run's own list first, so a saved Endless run keeps the targets it was started with. */
+const seasonTarget = (s: GameState, i: number): number => s.seasonTargets[i] ?? endlessTarget(i);
+
+/** This season's target is reached and, in an Arcade level's last season, every objective is done. */
+function goalsMet(s: GameState): boolean {
+  const mode = gameMode(s);
+  const i = seasonNumber(s);
+  if (s.score < seasonTarget(s, i)) return false;
+  return mode !== 'arcade' || i < s.seasonTargets.length - 1 || objectiveProgress(s).every((c) => c.done);
+}
+
+/** An objective that no extra turn can repair (a loss that already happened). */
+function objectiveBroken(s: GameState): boolean {
+  const lvl = s.levelId !== undefined ? getLevel(s.levelId) : undefined;
+  return !!lvl?.objective.some((c) => (c.type === 'surviveHazard' || c.type === 'noCottageDrop') && !evaluateCondition(s, c).done);
+}
+
+/** Judges the season: win, loss, borrowed time, or on to the Town Council and the next season. */
+function endSeason(state: GameState, events: GameEvent[]): GameState {
+  let s = state;
+  const mode = gameMode(s);
+  const seasonIdx = seasonNumber(s);
+  const target = seasonTarget(s, seasonIdx);
+  const isLastSeason = mode !== 'endless' && seasonIdx === s.seasonTargets.length - 1;
+  const passed = goalsMet(s);
+
+  if (!passed && mode === 'arcade' && !isRiddle(s) && !s.overtimeUsed && !(isLastSeason && objectiveBroken(s)) && hasPlayableAction(s)) {
+    const turns = hasRelic(s, 'tide-clock') ? 5 : OVERTIME_TURNS;
+    events.push({ type: 'overtime', turns }, { type: 'handDrawn', hand: s.hand });
+    return unstick({ ...s, overtime: turns, overtimeUsed: true }, events);
   }
 
-  const seasonIdx = mode === 'arcade' || mode === 'endless' ? (s.seasonsCompleted ?? 0) : s.seasonIndex;
-  const target = mode === 'endless' ? endlessTarget(seasonIdx) : s.seasonTargets[seasonIdx];
-  const scorePassed = s.score >= target;
-  const isLastSeason = mode !== 'endless' && seasonIdx === s.seasonTargets.length - 1;
-  const objectivesOk = mode !== 'arcade' || !isLastSeason || objectiveProgress(s).every((c) => c.done);
-  const passed = scorePassed && objectivesOk;
-
   events.push({ type: 'seasonEnd', season: SEASONS[s.seasonIndex % SEASONS.length].id, score: s.score, target, passed });
-
   if (!passed || isLastSeason) {
     s = { ...s, phase: passed ? 'won' : 'lost', seasonsCompleted: seasonIdx + 1 };
     events.push({ type: 'gameOver', won: passed, score: s.score });
+    return s;
+  }
+  const offer = offerPolicies(s, POLICY_CHOICES + (hasRelic(s, 'quill') ? 2 : 0));
+  s = { ...s, rng: offer.rng, seasonsCompleted: seasonIdx + 1 };
+  if (offer.ids.length > 0) {
+    events.push({ type: 'policyOffered', ids: offer.ids });
+    return { ...s, phase: 'choosingPolicy', policyOffer: offer.ids };
+  }
+  // All policies already owned (long Endless runs): advance directly to the next season.
+  const nextSeason = (s.seasonIndex + 1) % SEASONS.length;
+  s = {
+    ...s,
+    seasonIndex: nextSeason,
+    year: mode === 'endless' ? Math.floor((seasonIdx + 1) / 4) + 1 : s.year,
+    phase: 'placing',
+    undos: seasonUndos(s),
+    rerolls: seasonRerolls(s),
+    ...(mode === 'endless' ? { seasonTargets: [...s.seasonTargets, endlessTarget(seasonIdx + 1)] } : {}),
+  };
+  events.push({ type: 'seasonStart', season: SEASONS[nextSeason].id });
+  if (mode === 'endless' && !hasPlayableAction(s)) {
+    s = { ...s, phase: 'lost' };
+    events.push({ type: 'gameOver', won: false, score: s.score });
+  }
+  return s;
+}
+
+// ---- Marvels, districts and storms ---------------------------------------------------------------------------------
+
+/** The building just put at `h` uses the special hex under it (a Hot Spring stays and works through scoring). */
+function claimMarvel(state: GameState, h: Hex, events: GameEvent[]): GameState {
+  const k = key(h);
+  const c = state.cells[k];
+  if (!c.marvel || !c.building) return state;
+  events.push({ type: 'marvel', id: c.marvel, at: { q: c.q, r: c.r } });
+  if (c.marvel === 'spring') return state;
+  const { marvel, ...used } = c;
+  let s: GameState = { ...state, cells: { ...state.cells, [k]: used } };
+  if (marvel === 'chest') {
+    s = { ...s, coins: s.coins + CHEST_COINS };
+    events.push({ type: 'coins', amount: CHEST_COINS, at: { q: c.q, r: c.r } });
+  } else if (marvel === 'ruins') {
+    s = { ...s, blessings: (s.blessings ?? 0) + 1 };
+    events.push({ type: 'blessing', count: 1 });
   } else {
-    const offer = offerPolicies(s, POLICY_CHOICES);
-    s = { ...s, rng: offer.rng, seasonsCompleted: seasonIdx + 1 };
-    if (offer.ids.length > 0) {
-      s = { ...s, phase: 'choosingPolicy', policyOffer: offer.ids };
-      events.push({ type: 'policyOffered', ids: offer.ids });
+    const b = c.building;
+    if (b.level < BUILDINGS[b.kind].maxLevel) {
+      const level = (b.level + 1) as Level;
+      const reached = { ...s.stats.reached, [`${b.kind}${level}`]: (s.stats.reached?.[`${b.kind}${level}`] ?? 0) + 1 };
+      s = { ...s, cells: { ...s.cells, [k]: { ...used, building: { ...b, level } } }, stats: { ...s.stats, reached } };
+    } else s = { ...s, extraBonus: (s.extraBonus ?? 0) + MOONSTONE_POINTS };
+  }
+  return s;
+}
+
+/** Growth passes, plus the Lucky Horseshoe's share of a chain. */
+function growAll(state: GameState, events: GameEvent[]): GameState {
+  const grown = resolveGrowth(state);
+  events.push(...grown.events);
+  const chained = hasRelic(state, 'horseshoe') && grown.events.some((e) => e.type === 'chain');
+  return chained ? { ...grown.state, extraBonus: (grown.state.extraBonus ?? 0) + 3 } : grown.state;
+}
+
+/** Pays for districts completed by the building at `h`. Each kind of district counts once per run. */
+function formDistricts(state: GameState, h: Hex, events: GameEvent[]): GameState {
+  let s = state;
+  for (const d of districtsAt(state, h)) {
+    const bonus = districtById(d.id).bonus + (hasRelic(s, 'trowel') ? 3 : 0);
+    s = { ...s, districts: [...(s.districts ?? []), d], extraBonus: (s.extraBonus ?? 0) + bonus, coins: s.coins + DISTRICT_COINS };
+    events.push({ type: 'district', id: d.id, at: d.at, bonus }, { type: 'coins', amount: DISTRICT_COINS, at: d.at[0] });
+  }
+  return s;
+}
+
+const STORM_SHELTERS: BuildingKind[] = ['shrine', 'watchtower', 'lighthouse', 'chapel', 'castle'];
+
+/** Shrines, Watchtowers, Lighthouses, Chapels and Castles keep storms off everything within 2 steps. */
+export const isSheltered = (state: GameState, h: Hex): boolean =>
+  hexesInRadius(h, 2).some((n) => {
+    const kind = state.cells[key(n)]?.building?.kind;
+    return !!kind && STORM_SHELTERS.includes(kind);
+  });
+
+export const stormStrike = (st: StormState): StormStrike => STORMS[st.id].strikes[st.strikes % STORMS[st.id].strikes.length];
+
+/** Picks the hexes of the next strike: mostly buildings, sometimes open ground. */
+function markStorm(state: GameState): GameState {
+  const st = state.storm!;
+  const info = STORMS[st.id];
+  let rng = state.rng;
+  const roll = (n: number): number => {
+    const [v, next] = nextRandom(rng);
+    rng = next;
+    return Math.floor(v * n);
+  };
+  const open = Object.values(state.cells).filter(
+    (c) =>
+      !c.locked && isBuildable(c.terrain) && isIslandConnected(state, c.islandId ?? 0) &&
+      (!info.coastOnly || neighbors(c).some((n) => isWater(state.cells[key(n)] ?? null))),
+  );
+  const marks: Hex[] = [];
+  while (marks.length < info.marks && marks.length < open.length) {
+    const left = open.filter((c) => !marks.some((m) => m.q === c.q && m.r === c.r));
+    const built = left.filter((c) => c.building);
+    const pool = built.length > 0 && roll(10) < 6 ? built : left;
+    const c = pool[roll(pool.length)];
+    marks.push({ q: c.q, r: c.r });
+  }
+  return { ...state, rng, storm: { ...st, marks, strikeIn: STORM_EVERY } };
+}
+
+/** The town's growth wears the storm down; every few turns it strikes the marked hexes. */
+function runStorm(state: GameState, events: GameEvent[]): GameState {
+  if (!state.storm || state.storm.hp <= 0) return state;
+  let hit = 0;
+  for (const e of events) {
+    if (e.type === 'grew') hit += e.chainStep;
+    else if (e.type === 'district') hit += STORM_DISTRICT;
+    else if (e.type === 'requestDone') hit += STORM_WISH;
+  }
+  let s = damageStorm(state, hit, events);
+  if (s.storm!.hp <= 0) return s;
+  s = { ...s, storm: { ...s.storm!, strikeIn: s.storm!.strikeIn - 1 } };
+  if (s.storm!.strikeIn > 0) return s;
+
+  const strike = stormStrike(s.storm!);
+  const cells = { ...s.cells };
+  const hits: Extract<GameEvent, { type: 'stormStrike' }>['hits'] = [];
+  const after: GameEvent[] = [];
+  const stats = { ...s.stats };
+  let missed = 0;
+  for (const at of s.storm!.marks) {
+    const k = key(at);
+    const c = cells[k];
+    const b = c.building;
+    if (!b) {
+      missed++;
+      hits.push({ at, result: 'missed' });
+    } else if (isSheltered(s, at) || (strike === 'ignite' && (!flammable(c) || fireSafe(cells, c)))) {
+      hits.push({ at, result: 'sheltered' });
+    } else if (strike === 'ignite') {
+      cells[k] = { ...c, burning: 0 };
+      stats.fires = (stats.fires ?? 0) + 1;
+      hits.push({ at, result: 'burning' });
+    } else if (strike === 'freeze') {
+      cells[k] = { ...c, frozenUntil: s.turn + FREEZE_TURNS };
+      hits.push({ at, result: 'frozen' });
     } else {
-      // All policies already owned (long Endless runs): advance directly to the next season.
-      const nextSeason = (s.seasonIndex + 1) % SEASONS.length;
-      const nextYear = mode === 'endless' ? Math.floor((seasonIdx + 1) / 4) + 1 : s.year;
-      s = {
-        ...s,
-        seasonIndex: nextSeason,
-        year: nextYear,
-        phase: 'placing',
-        undos: 1,
-        rerolls: SEASON_REROLLS + (hasPolicy(s, 'extra-hands') ? 1 : 0),
-        ...(mode === 'endless' ? { seasonTargets: [...s.seasonTargets, endlessTarget(seasonIdx + 1)] } : {}),
-      };
-      events.push({ type: 'seasonStart', season: SEASONS[nextSeason].id });
-      if (mode === 'endless' && !hasPlayableAction(s)) {
-        s = { ...s, phase: 'lost' };
-        events.push({ type: 'gameOver', won: false, score: s.score });
-      }
+      if (isHome(b)) stats.cottageDropped = (stats.cottageDropped ?? 0) + 1;
+      const down = shrinkAt(cells, at, s.turn);
+      if (!down) cells[k] = { ...calm(c), building: null };
+      else after.push({ type: 'shrank', at, kind: down.kind, level: down.level });
+      hits.push({ at, result: down ? 'shrank' : 'gone' });
     }
   }
-  return { state: s, events };
+  events.push({ type: 'stormStrike', strike, hits }, ...after);
+  s = { ...s, cells, stats, storm: { ...s.storm!, strikes: s.storm!.strikes + 1 } };
+  s = damageStorm(s, missed * STORM_MISS, events);
+  if (s.storm!.hp <= 0) return s;
+  s = markStorm(s);
+  events.push({ type: 'stormMarks', at: s.storm!.marks, strike: stormStrike(s.storm!) });
+  return s;
+}
+
+function damageStorm(state: GameState, base: number, events: GameEvent[]): GameState {
+  if (base <= 0) return state;
+  const amount = base + (hasRelic(state, 'storm-glass') ? 1 : 0);
+  const st = state.storm!;
+  const hp = Math.max(0, st.hp - amount);
+  events.push({ type: 'stormHit', amount, hp });
+  if (hp > 0) return { ...state, storm: { ...st, hp } };
+  // Calmed: the ice melts and the town celebrates.
+  const cells = { ...state.cells };
+  for (const [k, c] of Object.entries(cells)) if (c.frozenUntil !== undefined) cells[k] = { ...c, frozenUntil: undefined };
+  events.push({ type: 'stormCalmed', id: st.id, bonus: STORM_BONUS }, { type: 'coins', amount: STORM_COINS });
+  return { ...state, cells, coins: state.coins + STORM_COINS, extraBonus: (state.extraBonus ?? 0) + STORM_BONUS, storm: { ...st, hp, marks: [] } };
 }
 
 /** Free-build placement: place any of the 28 building kinds directly without turn limits or game over. */
@@ -1131,6 +1501,7 @@ export function placeAny(state: GameState, kind: BuildingKind, h: Hex): StepResu
   };
   const events: GameEvent[] = [{ type: 'placed', at: { q: h.q, r: h.r }, kind }];
   if (nextSeason !== state.seasonIndex) events.push({ type: 'seasonStart', season: SEASONS[nextSeason].id });
+  s = claimMarvel(s, h, events);
 
   if (kind === 'harbor') s = syncConnectivity(s, 'ship', events);
 
@@ -1140,9 +1511,8 @@ export function placeAny(state: GameState, kind: BuildingKind, h: Hex): StepResu
     events.push({ type: 'coins', amount: income });
   }
 
-  const grown = resolveGrowth(s);
-  s = grown.state;
-  events.push(...grown.events);
+  s = growAll(s, events);
+  s = formDistricts(s, h, events);
 
   s = runRequests(s, events);
   if (s.freeHazards !== false) {
@@ -1292,7 +1662,8 @@ export function reroll(state: GameState): StepResult {
   if (state.phase !== 'placing') throw new Error(`Cannot reroll during phase ${state.phase}`);
   if (state.rerolls <= 0) throw new Error('No rerolls left');
   const s = drawHand({ ...state, rerolls: state.rerolls - 1 });
-  return { state: s, events: [{ type: 'handDrawn', hand: s.hand }] };
+  const events: GameEvent[] = [{ type: 'handDrawn', hand: s.hand }];
+  return { state: unstick(s, events), events };
 }
 
 export function choosePolicy(state: GameState, id: PolicyId): StepResult {
@@ -1309,12 +1680,13 @@ export function choosePolicy(state: GameState, id: PolicyId): StepResult {
     seasonsCompleted: completed,
     ...(mode === 'endless' ? { year: Math.floor(completed / 4) + 1 } : {}),
     phase: 'placing',
-    undos: 1,
+    undos: seasonUndos(state),
+    ...(state.seasonStart !== undefined ? { seasonStart: state.turn, overtime: 0 } : {}),
   };
   if (mode === 'endless' && s.seasonTargets.length <= completed) {
     s.seasonTargets = [...s.seasonTargets, endlessTarget(completed)];
   }
-  s.rerolls = SEASON_REROLLS + (hasPolicy(s, 'extra-hands') ? 1 : 0);
+  s.rerolls = seasonRerolls(s);
   s.score = totalScore(s);
   const events: GameEvent[] = [
     { type: 'policyChosen', id },
@@ -1325,7 +1697,7 @@ export function choosePolicy(state: GameState, id: PolicyId): StepResult {
     s = { ...s, phase: 'lost' };
     events.push({ type: 'gameOver', won: false, score: s.score });
   }
-  return { state: s, events };
+  return { state: unstick(s, events), events };
 }
 
 /** Runs the real place() on a copy, so the preview is exactly what will happen. */
@@ -1336,13 +1708,14 @@ export function previewPlacement(state: GameState, handIndex: number, h: Hex): P
 }
 
 function toPreview(state: GameState, { state: after, events }: StepResult): PlacementPreview {
-  const preview: PlacementPreview = { delta: after.score - state.score, perCell: [], grows: [], chain: 0, requestsDone: [] };
+  const preview: PlacementPreview = { delta: after.score - state.score, perCell: [], grows: [], chain: 0, requestsDone: [], districts: [] };
   for (const e of events) {
     if (e.type === 'scoreDelta') preview.perCell.push({ at: e.at, delta: e.delta });
     else if (e.type === 'grew') {
       preview.grows.push({ at: e.at, name: e.name });
       preview.chain = Math.max(preview.chain, e.chainStep);
     } else if (e.type === 'requestDone') preview.requestsDone.push(e.request.id);
+    else if (e.type === 'district') preview.districts.push(e.id);
   }
   return preview;
 }
@@ -1371,9 +1744,10 @@ function settle(state: GameState, scoreBefore: number, events: GameEvent[]): Gam
   let s: GameState = { ...state, blessingHigh: Math.max(high, state.score) };
   if (state.score > high) {
     const progress = (state.blessingProgress ?? 0) + state.score - high;
-    const earned = Math.floor(progress / BLESSING_STEP);
+    const step = blessingStep(state);
+    const earned = Math.floor(progress / step);
     if (earned > 0) events.push({ type: 'blessing', count: earned });
-    s = { ...s, blessingProgress: progress % BLESSING_STEP, blessings: (state.blessings ?? 0) + earned };
+    s = { ...s, blessingProgress: progress % step, blessings: (state.blessings ?? 0) + earned };
   }
   return openOffer(s, events);
 }
@@ -1500,9 +1874,15 @@ function applyPower(state: GameState, id: PowerId, a: PowerArgs, consume: boolea
     s = syncConnectivity(s, 'ship', events);
   }
 
-  const grown = resolveGrowth(s);
-  s = { ...grown.state, cells: recomputePollution(grown.state.cells) };
-  events.push(...grown.events);
+  const target = id === 'move' ? a.to! : id === 'wild-plot' || id === 'remodel' ? a.at! : null;
+  if (target) s = claimMarvel(s, target, events);
+  s = growAll(s, events);
+  if (target) s = formDistricts(s, target, events);
+  if (s.storm && s.storm.hp > 0) {
+    const hit = events.reduce((n, e) => n + (e.type === 'grew' ? e.chainStep : e.type === 'district' ? STORM_DISTRICT : 0), 0);
+    s = damageStorm(s, hit, events);
+  }
+  s = { ...s, cells: recomputePollution(s.cells) };
   s.score = totalScore(s);
   const after = buildingScores(s);
   for (const ck of new Set([...before.keys(), ...after.keys()])) {

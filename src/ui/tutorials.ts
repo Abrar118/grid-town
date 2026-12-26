@@ -23,7 +23,7 @@ export const TUTORIALS: readonly Tutorial[] = [
     id: 'score',
     alt: 'The score card at the top right with the season goal bar, and a hex tooltip explaining what a building scores.',
     title: 'Score and seasons',
-    text: 'Hover any hex to see what a building there scores and why. Each season lasts 15 turns: reach its target on the bar at the top before it ends, or the town fails.',
+    text: 'Hover any hex to see what a building there scores and why. Reach the target on the bar at the top before the season ends, or the town fails. The banner counts your turns.',
   },
   {
     id: 'tools',
@@ -99,9 +99,51 @@ export const TUTORIALS: readonly Tutorial[] = [
   },
   {
     id: 'arcade',
-    alt: 'The Arcade archipelago sea chart with chapters and starred level nodes.',
+    alt: 'The Arcade world map with islands for levels, riddles and chests, and stars on finished levels.',
     title: 'Arcade',
-    text: 'Play 30 handcrafted levels across 6 age chapters. Each level lasts 2 seasons of 8 turns and uses every card up to its age. Meet both season targets and the level objectives to earn 1 to 3 stars and unlock the next island.',
+    text: 'Sail through 30 levels in 6 chapters on a world map, with riddles and chests along the way. Each level lasts 2 seasons: meet both targets and the objectives to earn 1 to 3 stars. Chests hold relics, and a storm boss waits at the end of each chapter.',
+  },
+  {
+    id: 'hint',
+    alt: 'The Hint button with its light bulb on the score card.',
+    title: 'Hints',
+    text: 'Stuck? Press Hint (T) to see a good move. Each level gives you 3 hints, and riddles give as many as you like.',
+  },
+  {
+    id: 'marvels',
+    alt: 'A special hex on the island, with its name and effect in the hover tooltip.',
+    title: 'Special hexes',
+    text: 'Some hexes hold something special: a hot spring, old ruins, treasure or a moonstone. Hover one to see what it does, then plan your town around it.',
+  },
+  {
+    id: 'districts',
+    alt: 'Three buildings touching each other, with the district name in the hover tooltip.',
+    title: 'Districts',
+    text: 'Three matching buildings that all touch each other form a named district. It pays bonus points and 2 coins, and each district counts once per run. Press D to see every recipe.',
+  },
+  {
+    id: 'relics',
+    alt: 'A chest on the world map and the small relic icons in the Objectives box.',
+    title: 'Relics',
+    text: 'Chests on the world map hold relics, small helpers you keep for good. Win stars to open them, then carry up to 2 into a level. Hover a relic icon to see what it does.',
+  },
+  {
+    id: 'riddle',
+    alt: 'A riddle island with its full hand of cards and the Restart button.',
+    title: 'Riddles',
+    text: 'A riddle gives you a fixed set of cards and leaves nothing to luck. Reach its goal with exactly those cards. Undo and Hint as often as you like, or press Restart to begin again.',
+  },
+  {
+    id: 'storm',
+    alt: 'Marked hexes on the island and the storm strength bar in the Objectives box.',
+    title: 'Storm bosses',
+    text: 'Every few cards the storm strikes the marked hexes: it shrinks buildings, sets fires or freezes them. Calm it with growth, districts and granted wishes. Shrines, Watchtowers, Lighthouses, Chapels and Castles shelter everything within 2 steps.',
+  },
+  {
+    id: 'overtime',
+    alt: 'The glowing turn banner reading Borrowed time.',
+    title: 'Borrowed time',
+    text: 'You missed the goal, so the tide gives you a few extra turns, once per level. Reach it before they run out. A level finished on borrowed time earns at most 2 stars.',
   },
   {
     id: 'bridges',
@@ -114,6 +156,42 @@ export const TUTORIALS: readonly Tutorial[] = [
     alt: 'The Endless HUD showing the year, cycling season, and rising target.',
     title: 'Endless',
     text: 'Seasons cycle forever in 15-turn stretches while targets climb each year. Earn a Town Council policy after every season until all 20 are claimed. The run ends if you miss a target or have no playable action left.',
+  },
+  {
+    id: 'campaign',
+    alt: 'Haven in the middle of the sea with four rival islands around it.',
+    title: 'Campaign: five islands',
+    text: 'You lead Haven, the island in the middle. Pick a building at the bottom and click a green hex; gold is the best spot. Then press End turn. Drag to turn the view, right-drag to move it, or click an island on the left to fly there.',
+  },
+  {
+    id: 'camp-people',
+    alt: 'A person selected on the island, with workplaces that have room shown in green.',
+    title: 'Everyone has a name',
+    text: 'Click a person, then click a building with a green ring: they walk there and start to work. The longer they do a job, the better they get at it. People can also be soldiers, envoys and sailors.',
+  },
+  {
+    id: 'camp-work',
+    alt: 'The panel of a Farm with two places for workers.',
+    title: 'Buildings need workers',
+    text: 'A Farm or Workshop makes nothing until someone works there. Use its panel to send people, or press "Let them choose" in the People list. Everyone eats 1 food a turn, so keep the food number green.',
+  },
+  {
+    id: 'camp-ships',
+    alt: 'A trade ship sailing between two islands.',
+    title: 'Ships and trade',
+    text: 'Click another island to talk, trade, send a gift or an envoy. A trade ship needs a sailor. Give what they want this season and take what they have plenty of: you earn more, and they like you more with every trip.',
+  },
+  {
+    id: 'camp-raid',
+    alt: 'Red warships sailing toward Haven.',
+    title: 'Raiders are coming',
+    text: 'Warships are on their way. Make people soldiers before they land, staff a Watchtower, and set your stance: shields beat a charge, a charge beats archers, and archers beat shields. A lost battle costs stores and burns a building, but the game goes on.',
+  },
+  {
+    id: 'camp-win',
+    alt: 'The Great Beacon parts next to the four rival islands.',
+    title: 'Three ways to win',
+    text: 'Unite the islands: make every rival your ally, or take them by force. Finish the Great Beacon, 5 parts, from the Industrial Age. Or have the most points after turn 60. Raids knock parts off a Beacon, so watch who is building one.',
   },
   {
     id: 'free',
@@ -174,7 +252,7 @@ export class HelpModal {
     body.append(this.menu, this.main);
 
     const foot = el('div', 'gt-settings-foot');
-    const keys = el('div', 'gt-gfx-hint', '1\u20134 pick a card \u00b7 R reroll \u00b7 U undo \u00b7 H help \u00b7 G settings \u00b7 M mute');
+    const keys = el('div', 'gt-gfx-hint', '1\u20134 pick a card \u00b7 R reroll \u00b7 U undo \u00b7 T hint \u00b7 D districts \u00b7 H help \u00b7 G settings \u00b7 M mute');
     const done = el('button', 'gt-btn', 'Done');
     done.type = 'button';
     done.dataset.close = '1';

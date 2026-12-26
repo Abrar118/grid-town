@@ -1,0 +1,116 @@
+/* Arcade rewards: the level card, the chest opening and the win and lose postcards. */
+
+/* ---------- Level card ---------- */
+.gt-level-card { width: min(680px, 94vw); }
+.gt-lv-cols { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 14px; margin-top: 14px; }
+.gt-lv-map { position: relative; min-height: 210px; border-radius: 10px; overflow: hidden; box-shadow: 0 0 0 2px rgba(110, 80, 45, 0.36), inset 0 0 18px rgba(84, 62, 34, 0.25); }
+.gt-minimap { position: absolute; inset: 0; width: 100%; height: 100%; }
+.gt-lv-facts { display: flex; flex-direction: column; gap: 10px; }
+.gt-lv-facts > * { margin: 0; }
+.gt-lv-facts .gt-level-meta { flex-direction: column; gap: 3px; margin: 0; }
+.gt-lv-marvels { display: flex; flex-wrap: wrap; gap: 6px; }
+.gt-lv-marvel { padding: 2px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; background: #fff3c4; box-shadow: 0 0 0 1.5px var(--gold-lo); cursor: help; }
+.gt-lv-storm { padding: 8px 10px; border-radius: 8px; border: 2px solid var(--bad); background: rgba(180, 64, 47, 0.09); font-size: 13px; line-height: 1.3; }
+.gt-lv-storm b { display: block; font-family: 'Alegreya', Georgia, serif; font-size: 16px; color: var(--bad); }
+.gt-lv-storm em { font-style: normal; font-weight: 700; white-space: nowrap; }
+.gt-lv-facts .gt-level-stars { justify-content: flex-start; gap: 14px; }
+.gt-lv-note { font-size: 13px; color: var(--ink-soft); }
+.gt-lv-side > .gt-label { margin-top: 14px; }
+.gt-lv-relics { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.gt-root .gt-lv-relic { width: 88px; padding: 5px 4px; display: grid; justify-items: center; align-content: start; gap: 2px; border-radius: 10px; border: 2px solid rgba(110, 80, 45, 0.3); background: rgba(120, 85, 45, 0.08); font-size: 11px; font-weight: 700; line-height: 1.15; transition: transform 0.15s var(--ease); }
+.gt-root .gt-lv-relic:hover { transform: translateY(-2px); }
+.gt-root .gt-lv-relic[aria-pressed='true'] { border-color: var(--teal); background: rgba(44, 154, 148, 0.18); box-shadow: 0 0 0 2px rgba(44, 154, 148, 0.35); }
+.gt-root .gt-lv-help { width: 100%; margin-top: 12px; padding: 7px 10px; display: flex; align-items: center; gap: 9px; text-align: left; font-size: 12.5px; line-height: 1.3; border-radius: 10px; border: 2px solid rgba(110, 80, 45, 0.3); background: rgba(120, 85, 45, 0.08); }
+.gt-lv-help svg { flex: none; }
+.gt-lv-help span { flex: 1; }
+.gt-lv-switch { flex: none; position: relative; width: 34px; height: 20px; border-radius: 10px; background: #a8977a; }
+.gt-lv-switch::after { content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fffaec; transition: transform 0.15s; }
+.gt-root .gt-lv-help[aria-pressed='true'] { border-color: var(--teal); }
+.gt-lv-help[aria-pressed='true'] .gt-lv-switch { background: var(--teal); }
+.gt-lv-help[aria-pressed='true'] .gt-lv-switch::after { transform: translateX(14px); }
+
+@media (max-width: 560px) {
+  .gt-level-card { padding: 20px 18px 22px; }
+  .gt-lv-cols { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 10px; }
+  .gt-lv-map { min-height: 130px; }
+  .gt-lv-facts { display: contents; }
+  .gt-lv-facts > * { grid-column: 1 / -1; }
+  .gt-lv-facts .gt-level-meta { grid-column: 2; grid-row: 1; justify-content: center; }
+  .gt-lv-facts .gt-level-stars { justify-content: center; }
+  .gt-root .gt-lv-relic { width: 73px; font-size: 10.5px; }
+}
+
+@media (max-height: 520px) and (min-width: 700px) {
+  .gt-level-card { width: min(820px, 96vw); padding: 16px 22px 18px; }
+  .gt-lv-body { display: grid; grid-template-columns: minmax(0, 8fr) minmax(0, 4fr); gap: 18px; }
+  .gt-lv-body .gt-level-intro { margin-top: 10px; font-size: 15px; }
+  .gt-lv-cols { margin-top: 10px; }
+  .gt-lv-map { min-height: 160px; }
+  .gt-lv-side { display: flex; flex-direction: column; justify-content: center; }
+  /* Icons only here; the names stay readable to screen readers and as titles. */
+  .gt-root .gt-lv-relic { width: 40px; height: 40px; place-content: center; }
+  .gt-lv-relic span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
+
+/* ---------- Chest opening ---------- */
+.gt-chest-layer { z-index: 6; }
+.gt-chest { width: min(420px, 94vw); padding: 24px 24px 26px; text-align: center; }
+.gt-chest-stage { position: relative; height: 210px; margin-top: 4px; }
+.gt-chest-box { position: absolute; left: 50%; bottom: 0; width: 150px; height: 150px; margin-left: -75px; transform-origin: 50% 90%; animation: gt-chest-shake 0.5s 0.05s ease-in-out both; }
+.gt-chest .gt-chest-svg { overflow: visible; }
+.gt-chest .gt-chest-lid { transform: rotate(-32deg); transform-origin: 4px 15.5px; transform-box: view-box; opacity: 0; animation: gt-lid 0.3s 0.55s var(--ease) both; }
+.gt-chest-rays { position: absolute; left: 50%; top: 75px; width: 240px; height: 240px; margin: -120px 0 0 -120px; border-radius: 50%; pointer-events: none; background: repeating-conic-gradient(rgba(255, 196, 60, 0.6) 0 10deg, transparent 10deg 30deg); -webkit-mask-image: radial-gradient(closest-side, #000 20%, transparent); mask-image: radial-gradient(closest-side, #000 20%, transparent); animation: gt-rays 0.6s 0.65s var(--ease) both; }
+.gt-chest-relic { position: absolute; left: 50%; top: 8px; width: 100px; height: 100px; margin-left: -50px; filter: drop-shadow(0 4px 6px rgba(60, 35, 5, 0.45)); animation: gt-relic-rise 0.55s 0.75s var(--ease) both; }
+.gt-chest-info { animation: gt-rw-fade 0.35s 1.15s ease both; }
+.gt-chest-name { margin: 12px 0 0; font-family: 'Alegreya', Georgia, serif; font-size: 27px; line-height: 1.1; }
+.gt-chest-text { margin: 6px 0 0; font-size: 15px; line-height: 1.35; color: var(--ink-soft); }
+.gt-chest .gt-btn-row { gap: 20px; }
+.gt-chest.done * { animation: none !important; }
+@keyframes gt-chest-shake { 0%, 100% { transform: none; } 20% { transform: rotate(-6deg); } 40% { transform: rotate(6deg); } 60% { transform: rotate(-5deg); } 80% { transform: rotate(4deg); } }
+/* The open lid fades so the relic stands clear of it. */
+@keyframes gt-lid { from { transform: none; opacity: 1; } }
+@keyframes gt-rays { from { opacity: 0; transform: scale(0.3) rotate(-60deg); } }
+@keyframes gt-relic-rise { from { opacity: 0; transform: translateY(90px) scale(0.25); } }
+@keyframes gt-rw-fade { from { opacity: 0; transform: translateY(8px); } }
+
+/* ---------- Win and lose postcards ---------- */
+.gt-arcade-over .gt-btn-row { align-items: center; gap: 24px; }
+.gt-rw-stars { display: flex; justify-content: center; align-items: flex-end; gap: 8px; margin-top: 14px; }
+.gt-rw-star { width: 58px; height: 58px; }
+.gt-rw-star:nth-child(2) { width: 70px; height: 70px; margin-bottom: 6px; }
+.gt-rw-star svg { display: block; width: 100%; height: 100%; fill: rgba(120, 85, 45, 0.1); stroke: rgba(110, 80, 45, 0.55); stroke-width: 1.6; stroke-linejoin: round; }
+.gt-rw-star.on svg { fill: #f5bd2c; stroke: #8a5a12; filter: drop-shadow(0 2px 2px rgba(80, 50, 0, 0.35)); }
+.gt-rw-star.on { animation: gt-star-pop 0.45s var(--ease) both; animation-delay: calc(var(--i) * 0.25s + 0.2s); }
+@keyframes gt-star-pop { from { opacity: 0; transform: scale(0.1) rotate(-140deg); } 70% { opacity: 1; transform: scale(1.25) rotate(8deg); } }
+.gt-rw-next, .gt-rw-note, .gt-rw-kind, .gt-rw-tip { margin: 10px auto 0; max-width: 380px; font-size: 13.5px; line-height: 1.35; }
+.gt-rw-next { font-weight: 700; color: #8a6212; }
+.gt-rw-note { font-weight: 700; color: var(--ink-soft); }
+.gt-rw-kind { font-family: 'Alegreya', Georgia, serif; font-style: italic; font-size: 17px; }
+.gt-rw-tip b { margin-right: 4px; text-transform: uppercase; font-size: 10.5px; letter-spacing: 0.08em; color: var(--terra); }
+.gt-rw-chest { display: flex; align-items: center; gap: 10px; max-width: 380px; margin: 12px auto 0; padding: 8px 14px; border-radius: 10px; background: rgba(217, 166, 46, 0.16); font-size: 13px; font-weight: 700; text-align: left; }
+.gt-rw-chest svg { flex: none; }
+.gt-rw-chest > div { flex: 1; display: grid; gap: 5px; }
+.gt-rw-chest.ready { box-shadow: 0 0 0 2px var(--gold-lo), 0 0 12px rgba(230, 191, 106, 0.8); }
+.gt-rw-bar { height: 10px; border-radius: 5px; overflow: hidden; background: #b6a075; box-shadow: 0 0 0 1.5px var(--frame); }
+.gt-rw-bar i { display: block; height: 100%; background: linear-gradient(180deg, #ffd96a, #d9a62e); transform-origin: left; transform: scaleX(var(--to)); animation: gt-rw-fill 0.7s 0.9s var(--ease) backwards; }
+@keyframes gt-rw-fill { from { transform: scaleX(var(--from)); } }
+.gt-rw-offer { display: flex; align-items: center; flex-wrap: wrap; justify-content: center; gap: 8px 12px; max-width: 380px; margin: 10px auto 0; padding: 8px 12px; border-radius: 10px; background: rgba(44, 154, 148, 0.14); font-size: 13px; line-height: 1.3; }
+
+@media (max-width: 560px) {
+  .gt-postcard.gt-arcade-over { padding: 38px 24px 26px; }
+  .gt-arcade-over .gt-stamp { top: 10px; right: 14px; }
+}
+
+@media (max-height: 520px) and (min-width: 700px) {
+  .gt-postcard.gt-arcade-over { width: min(800px, 94vw); padding: 18px 26px 22px; }
+  .gt-arcade-over .gt-rw-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; align-items: center; }
+  .gt-arcade-over .gt-photo img { max-height: 90px; }
+  .gt-arcade-over .gt-final { margin-top: 8px; }
+  .gt-arcade-over .gt-final b { font-size: 38px; }
+  .gt-arcade-over .gt-btn-row { margin-top: 16px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gt-chest *, .gt-rw-star.on, .gt-rw-bar i { animation: none !important; }
+  .gt-root .gt-lv-relic, .gt-lv-switch::after { transition: none; }
+}

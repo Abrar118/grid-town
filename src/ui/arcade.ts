@@ -1,17 +1,13 @@
-import { CHAPTERS, getChapter, getLevel, type DialogueLine, type Mood, type SpeakerId } from '../core';
+import { MARVELS, RELICS, STORMS, getChapter, getLevel, type DialogueLine, type Mood, type SpeakerId } from '../core';
+import type { RelicId } from '../core/types';
 import type { ArcadeProgress } from '../storage';
 import { el, esc, fitToScreen } from './dom';
-import {
-  ageName,
-  chapterLevels,
-  chapterNodePositions,
-  chapterOfLevel,
-  describeLevelObjective,
-  levelSeasons,
-  starText,
-  windingPath,
-} from './modes-logic';
+import { HELP_AFTER, MAX_EQUIPPED, islandSeed, ownedRelics } from './journey';
+import { minimapSvg } from './minimap';
+import { ageName, describeLevelObjective, levelSeasons, starText } from './modes-logic';
 import { renderPortrait, SPEAKERS } from './portraits';
+import { chestIcon, relicIcon } from './relic-icons';
+import './rewards.css';
 
 export interface StoryScene {
   label: string;
@@ -398,197 +394,27 @@ export class StoryModal {
   }
 }
 
-const COMPASS_SVG = `<svg class="gt-chart-compass" viewBox="0 0 80 80" width="66" height="66" aria-hidden="true">
-  <circle cx="40" cy="40" r="30" fill="none" stroke="rgba(110,80,45,0.38)" stroke-width="1.5" stroke-dasharray="3 3"/>
-  <path d="M40 8 L45 35 L72 40 L45 45 L40 72 L35 45 L8 40 L35 35 Z" fill="rgba(182,90,59,0.22)" stroke="rgba(110,80,45,0.55)" stroke-width="1.3"/>
-  <path d="M40 12 L43 37 L40 40 L37 37 Z" fill="rgba(182,90,59,0.75)"/>
-  <text x="40" y="6" text-anchor="middle" font-family="Alegreya, serif" font-size="8" font-weight="700" fill="rgba(90,62,36,0.7)">N</text>
-</svg>`;
-
-/** Parchment sea chart showing the 30 Arcade levels paged across 6 age chapters. */
-export class ArcadeMapModal {
-  private layer = el('div', 'gt-layer gt-map-layer');
-  private card = el('div', 'gt-map gt-paper');
-  private chapterId = 1;
-  private progress: ArcadeProgress = { bestStars: {}, highestUnlocked: 1 };
-  private savedLevelId: number | null = null;
-  private opener: HTMLElement | null = null;
-  private open = false;
-
-  constructor(
-    parent: HTMLElement,
-    private handlers: {
-      onPickLevel(levelId: number): void;
-      onReadChapter(chapterId: number): void;
-      onBack(): void;
-    },
-  ) {
-    this.layer.setAttribute('aria-hidden', 'true');
-    this.card.setAttribute('role', 'dialog');
-    this.card.setAttribute('aria-label', 'Arcade sea chart');
-    this.card.tabIndex = -1;
-    this.layer.appendChild(this.card);
-    parent.appendChild(this.layer);
-
-    this.layer.addEventListener('click', (e) => {
-      const t = e.target as HTMLElement;
-      if (t === this.layer || t.closest('[data-map="close"]')) {
-        this.close();
-        this.handlers.onBack();
-        return;
-      }
-      const tab = t.closest<HTMLElement>('[data-chapter]');
-      if (tab) {
-        this.chapterId = Number(tab.dataset.chapter);
-        this.render();
-        return;
-      }
-      if (t.closest('[data-map="prev"]')) {
-        this.chapterId = Math.max(1, this.chapterId - 1);
-        this.render();
-        return;
-      }
-      if (t.closest('[data-map="next"]')) {
-        this.chapterId = Math.min(CHAPTERS.length, this.chapterId + 1);
-        this.render();
-        return;
-      }
-      if (t.closest('[data-map="story"]')) {
-        this.handlers.onReadChapter(this.chapterId);
-        return;
-      }
-      const node = t.closest<HTMLButtonElement>('[data-level]');
-      if (node && !node.disabled) {
-        this.handlers.onPickLevel(Number(node.dataset.level));
-      }
-    });
-  }
-
-  get isOpen(): boolean {
-    return this.open;
-  }
-
-  openMap(progress: ArcadeProgress, savedLevelId: number | null, focusChapter?: number): void {
-    this.opener = document.activeElement as HTMLElement | null;
-    this.progress = progress;
-    this.savedLevelId = savedLevelId;
-    this.chapterId = focusChapter ?? chapterOfLevel(progress.highestUnlocked);
-    this.open = true;
-    this.render();
-    show(this.layer, true);
-    fitToScreen(this.card);
-    this.card.focus({ preventScroll: true });
-  }
-
-  refresh(progress: ArcadeProgress, savedLevelId: number | null): void {
-    this.progress = progress;
-    this.savedLevelId = savedLevelId;
-    if (this.open) {
-      this.render();
-      fitToScreen(this.card);
-    }
-  }
-
-  close(): void {
-    if (!this.open) return;
-    this.open = false;
-    show(this.layer, false);
-    if (this.opener?.isConnected) this.opener.focus({ preventScroll: true });
-    this.opener = null;
-  }
-
-  private render(): void {
-    const chapter = getChapter(this.chapterId) ?? CHAPTERS[0];
-    const levels = chapterLevels(chapter.id);
-    const positions = chapterNodePositions(levels.length);
-    const pathD = windingPath(positions);
-    const totalStars = Object.values(this.progress.bestStars).reduce((a, b) => a + b, 0);
-    const chapterStars = levels.reduce((a, l) => a + (this.progress.bestStars[l.id] ?? 0), 0);
-    const chapterMax = levels.length * 3;
-    const bossDone = (this.progress.bestStars[levels[levels.length - 1]?.id ?? 0] ?? 0) >= 1;
-
-    const tabs = CHAPTERS.map((ch) => {
-      const chLevels = chapterLevels(ch.id);
-      const firstId = chLevels[0]?.id ?? 1;
-      const unlocked = firstId <= this.progress.highestUnlocked;
-      const on = ch.id === chapter.id;
-      const earned = chLevels.reduce((a, l) => a + (this.progress.bestStars[l.id] ?? 0), 0);
-      return `<button type="button" class="gt-map-tab${on ? ' on' : ''}${unlocked ? '' : ' locked'}" data-chapter="${ch.id}" aria-pressed="${on}">
-        <span class="gt-map-tab-age">${esc(ageName(ch.age))}</span>
-        <span class="gt-map-tab-stars">${earned}/${chLevels.length * 3} \u2605</span>
-      </button>`;
-    }).join('');
-
-    const nodes = levels
-      .map((lvl, i) => {
-        const pos = positions[i];
-        const unlocked = lvl.id <= this.progress.highestUnlocked;
-        const stars = this.progress.bestStars[lvl.id] ?? 0;
-        const isCurrent = lvl.id === this.progress.highestUnlocked;
-        const isSaved = lvl.id === this.savedLevelId;
-        const cls = [
-          'gt-map-node',
-          unlocked ? 'unlocked' : 'locked',
-          isCurrent ? 'current' : '',
-          lvl.boss ? 'boss' : '',
-          stars >= 3 ? 'perfect' : '',
-          isSaved ? 'saved' : '',
-        ]
-          .filter(Boolean)
-          .join(' ');
-        const style = `left:${(pos.x / 720) * 100}%;top:${(pos.y / 240) * 100}%`;
-        const aria = `Level ${lvl.id}: ${lvl.name}${unlocked ? `, ${stars} of 3 stars` : ', locked'}${isSaved ? ', saved run' : ''}`;
-        return `<button type="button" class="${cls}" style="${style}" data-level="${lvl.id}"${unlocked ? '' : ' disabled'} aria-label="${esc(aria)}">
-          <span class="gt-map-node-num">${lvl.boss ? '\u265a ' : ''}${lvl.id}</span>
-          <span class="gt-map-node-stars" aria-hidden="true">${starText(stars)}</span>
-          <span class="gt-map-node-name">${esc(lvl.name)}</span>
-          ${isSaved ? '<span class="gt-map-node-badge">Saved</span>' : ''}
-        </button>`;
-      })
-      .join('');
-
-    this.card.innerHTML =
-      `<div class="gt-settings-head">` +
-      `<div><div class="gt-label">Arcade \u00b7 ${totalStars} / 90 \u2605</div>` +
-      `<h2 class="gt-brush gt-settings-banner"><span>The Archipelago Chart</span></h2></div>` +
-      `<button type="button" class="gt-settings-close" data-map="close" title="Close (Esc)" aria-label="Close sea chart">\u00d7</button>` +
-      `</div>` +
-      `<div class="gt-map-tabs" role="tablist" aria-label="Chapters">${tabs}</div>` +
-      `<div class="gt-map-chapter-head">` +
-      `<div><div class="gt-label">Chapter ${chapter.id} \u00b7 ${esc(ageName(chapter.age))}</div>` +
-      `<h3 class="gt-map-chapter-title">${esc(chapter.name)} <span class="gt-map-chapter-stars">${chapterStars}/${chapterMax} \u2605</span></h3></div>` +
-      `<button type="button" class="gt-chip gt-map-story-btn" data-map="story">${bossDone ? 'Read chapter story' : 'Read intro'}</button>` +
-      `</div>` +
-      `<div class="gt-chart">` +
-      `<svg class="gt-chart-svg" viewBox="0 0 720 240" preserveAspectRatio="xMidYMid meet" aria-hidden="true">` +
-      `<path class="gt-chart-wave" d="M 30 48 q 18 -8 36 0 t 36 0 M 540 52 q 16 -7 32 0 t 32 0 M 140 206 q 18 -8 36 0 t 36 0 M 500 200 q 18 -8 36 0 t 36 0" />` +
-      `<path class="gt-chart-route-bg" d="${pathD}" />` +
-      `<path class="gt-chart-route" d="${pathD}" />` +
-      `</svg>` +
-      COMPASS_SVG +
-      `<div class="gt-chart-nodes">${nodes}</div>` +
-      `</div>` +
-      `<div class="gt-settings-foot gt-map-foot">` +
-      `<button type="button" class="gt-chip" data-map="prev"${chapter.id <= 1 ? ' disabled' : ''}>\u2190 Previous</button>` +
-      `<span class="gt-gfx-hint">Click any unlocked island to begin</span>` +
-      `<button type="button" class="gt-chip" data-map="next"${chapter.id >= CHAPTERS.length ? ' disabled' : ''}>Next \u2192</button>` +
-      `</div>`;
-  }
+/** Taking a relic: a second tap puts it back, and a third one replaces the oldest. */
+export function pickRelic(equipped: RelicId[], id: RelicId): RelicId[] {
+  return equipped.includes(id) ? equipped.filter((r) => r !== id) : [...equipped, id].slice(-MAX_EQUIPPED);
 }
 
-/** Pre-level briefing card with Archivist intro, objectives, islands, age, seasons, star thresholds, and Play. */
+/** Pre-level briefing card: the island, objectives, special hexes, storm, star thresholds, relics and Play. */
 export class LevelCardModal {
   private layer = el('div', 'gt-layer gt-level-layer');
   private card = el('div', 'gt-level-card gt-paper');
   private levelId = 1;
+  private equipped: RelicId[] = [];
+  private helped = false;
   private opener: HTMLElement | null = null;
   private open = false;
 
   constructor(
     parent: HTMLElement,
     private handlers: {
-      onPlay(levelId: number): void;
+      onPlay(levelId: number, helped: boolean): void;
       onContinue(levelId: number): void;
+      onEquip(relics: RelicId[]): void;
       onClose(): void;
     },
   ) {
@@ -606,10 +432,25 @@ export class LevelCardModal {
         this.handlers.onClose();
         return;
       }
+      const relic = t.closest<HTMLElement>('[data-relic]');
+      if (relic) {
+        this.equipped = pickRelic(this.equipped, relic.dataset.relic as RelicId);
+        for (const b of this.card.querySelectorAll<HTMLElement>('[data-relic]')) {
+          b.setAttribute('aria-pressed', String(this.equipped.includes(b.dataset.relic as RelicId)));
+        }
+        this.handlers.onEquip([...this.equipped]);
+        return;
+      }
+      const help = t.closest<HTMLElement>('[data-lv="help"]');
+      if (help) {
+        this.helped = !this.helped;
+        help.setAttribute('aria-pressed', String(this.helped));
+        return;
+      }
       if (t.closest('[data-lv="play"]')) {
         const id = this.levelId;
         this.close();
-        this.handlers.onPlay(id);
+        this.handlers.onPlay(id, this.helped);
         return;
       }
       if (t.closest('[data-lv="continue"]')) {
@@ -624,42 +465,69 @@ export class LevelCardModal {
     return this.open;
   }
 
-  openLevel(levelId: number, bestStars: number, hasSavedRun: boolean): void {
+  openLevel(levelId: number, progress: ArcadeProgress, hasSavedRun: boolean): void {
     const lvl = getLevel(levelId);
     if (!lvl) return;
     this.opener = document.activeElement as HTMLElement | null;
     this.levelId = levelId;
-    const ch = getChapter(lvl.chapter);
+    const owned = lvl.riddle ? [] : ownedRelics(progress);
+    this.equipped = progress.equipped.filter((r) => owned.includes(r)).slice(-MAX_EQUIPPED);
+    this.helped = !lvl.riddle && (progress.fails[levelId] ?? 0) >= HELP_AFTER;
+
     const [s1, s2] = levelSeasons(lvl);
+    const fact = (name: string, value: string): string => `<span><b>${name}</b> ${value}</span>`;
     const objs = describeLevelObjective(lvl)
       .map((o) => `<li>${esc(o)}</li>`)
       .join('');
+    const marvels = [...new Set(lvl.marvels ?? [])]
+      .map((id) => `<span class="gt-lv-marvel" title="${esc(MARVELS[id].text)}">${esc(MARVELS[id].name)}</span>`)
+      .join('');
+    const storm = lvl.storm ? STORMS[lvl.storm.id] : null;
+    const relics = owned
+      .map(
+        (id) =>
+          `<button type="button" class="gt-lv-relic" data-relic="${id}" aria-pressed="${this.equipped.includes(id)}" title="${esc(RELICS[id].text)}">${relicIcon(id, 30)}<span>${esc(RELICS[id].name)}</span></button>`,
+      )
+      .join('');
+
     this.card.innerHTML =
       `<div class="gt-settings-head">` +
-      `<div><div class="gt-label">Chapter ${lvl.chapter}: ${esc(ch?.name ?? '')} \u00b7 Level ${lvl.id}${lvl.boss ? ' \u00b7 Boss' : ''}</div>` +
+      `<div><div class="gt-label">Chapter ${lvl.chapter}: ${esc(getChapter(lvl.chapter)?.name ?? '')} \u00b7 ${lvl.riddle ? 'Riddle' : lvl.boss ? 'Boss' : `Level ${lvl.id}`}</div>` +
       `<h2 class="gt-brush gt-level-head"><span>${esc(lvl.name)}</span></h2></div>` +
       `<button type="button" class="gt-settings-close" data-lv="close" title="Close (Esc)" aria-label="Close level details">\u00d7</button>` +
       `</div>` +
+      `<div class="gt-lv-body">` +
+      `<div class="gt-lv-main">` +
       `<p class="gt-level-intro">${esc(lvl.summary)}</p>` +
+      `<div class="gt-lv-cols">` +
+      `<div class="gt-lv-map">${minimapSvg(islandSeed(progress, lvl), lvl)}</div>` +
+      `<div class="gt-lv-facts">` +
       `<div class="gt-level-meta">` +
-      `<span><b>Age</b> ${esc(ageName(lvl.age))}</span>` +
-      `<span><b>Islands</b> ${lvl.islands.count}</span>` +
-      `<span><b>Seasons</b> ${esc(s1)} \u2192 ${esc(s2)}</span>` +
-      `<span><b>Best</b> ${starText(bestStars)}</span>` +
+      fact('Age', esc(ageName(lvl.age))) +
+      (lvl.riddle
+        ? `<span>${lvl.riddle.hand.length} cards, no luck</span>`
+        : fact('Seasons', `${esc(s1)} \u2192 ${esc(s2)}, ${lvl.turns ?? 8} turns each`)) +
+      fact('Best', starText(progress.bestStars[levelId] ?? 0)) +
       `</div>` +
-      `<div class="gt-level-objs">` +
-      `<div class="gt-label">Objectives</div>` +
-      `<ul>${objs}</ul>` +
-      `</div>` +
+      `<div class="gt-level-objs"><div class="gt-label">Objectives</div><ul>${objs}</ul></div>` +
+      (marvels ? `<div class="gt-lv-marvels">${marvels}</div>` : '') +
+      (storm
+        ? `<div class="gt-lv-storm"><b>${esc(storm.name)}</b> ${esc(storm.text)} <em>Strength ${lvl.storm!.hp}</em></div>`
+        : '') +
       `<div class="gt-level-stars">` +
-      `<span>\u2605 ${lvl.starThresholds[0]}</span>` +
-      `<span>\u2605\u2605 ${lvl.starThresholds[1]}</span>` +
-      `<span>\u2605\u2605\u2605 ${lvl.starThresholds[2]}</span>` +
+      lvl.starThresholds.map((v, i) => `<span>${'\u2605'.repeat(i + 1)} ${v}</span>`).join('') +
       `</div>` +
+      (lvl.riddle ? `<p class="gt-lv-note">Same island and cards every time. Undo as much as you like.</p>` : '') +
+      `</div></div></div>` +
+      `<div class="gt-lv-side">` +
+      (relics ? `<div class="gt-label">Relics: take ${MAX_EQUIPPED}</div><div class="gt-lv-relics">${relics}</div>` : '') +
+      (this.helped
+        ? `<button type="button" class="gt-lv-help" data-lv="help" aria-pressed="true">${relicIcon('helping-hand', 30)}<span><b>Helping Hand</b>: lower goals, 4 more coins, +1 reroll a season</span><i class="gt-lv-switch" aria-hidden="true"></i></button>`
+        : '') +
       `<div class="gt-btn-row gt-level-btns">` +
       (hasSavedRun ? `<button type="button" class="gt-btn alt" data-lv="continue">Continue</button>` : '') +
       `<button type="button" class="gt-btn" data-lv="play">${hasSavedRun ? 'Restart' : 'Play'}</button>` +
-      `</div>`;
+      `</div></div></div>`;
     this.open = true;
     show(this.layer, true);
     fitToScreen(this.card);
@@ -672,5 +540,83 @@ export class LevelCardModal {
     show(this.layer, false);
     if (this.opener?.isConnected) this.opener.focus({ preventScroll: true });
     this.opener = null;
+  }
+}
+
+/** Longest part of the chest opening (see rewards.css); after it the buttons act. */
+const CHEST_MS = 1500;
+
+/** A chest opens: it shakes, the lid flips, and the relic rises out. A click skips to the end. */
+export class RelicModal {
+  private layer = el('div', 'gt-layer gt-chest-layer');
+  private card = el('div', 'gt-chest gt-paper');
+  private onDone: ((equip: boolean) => void) | null = null;
+  private timer: number | undefined;
+  private opener: HTMLElement | null = null;
+  private shown = false;
+
+  constructor(parent: HTMLElement) {
+    this.layer.setAttribute('aria-hidden', 'true');
+    this.card.setAttribute('role', 'dialog');
+    this.card.setAttribute('aria-label', 'A chest opens');
+    this.card.tabIndex = -1;
+    this.layer.appendChild(this.card);
+    parent.appendChild(this.layer);
+
+    this.layer.addEventListener('click', (e) => {
+      if (!this.card.classList.contains('done')) {
+        this.skip();
+        return;
+      }
+      const b = (e.target as HTMLElement).closest<HTMLElement>('[data-chest]');
+      if (b) this.finish(b.dataset.chest === 'take');
+    });
+  }
+
+  get isOpen(): boolean {
+    return this.shown;
+  }
+
+  open(relic: RelicId, onDone: (equip: boolean) => void): void {
+    this.opener = document.activeElement as HTMLElement | null;
+    this.onDone = onDone;
+    this.card.innerHTML =
+      `<div class="gt-label">A chest opens</div>` +
+      `<div class="gt-chest-stage"><div class="gt-chest-rays"></div><div class="gt-chest-box">${chestIcon(150)}</div><div class="gt-chest-relic">${relicIcon(relic, 100)}</div></div>` +
+      `<div class="gt-chest-info">` +
+      `<h2 class="gt-chest-name">${esc(RELICS[relic].name)}</h2>` +
+      `<p class="gt-chest-text">${esc(RELICS[relic].text)}</p>` +
+      `<div class="gt-btn-row">` +
+      `<button type="button" class="gt-btn" data-chest="take">Take it along</button>` +
+      `<button type="button" class="gt-btn alt" data-chest="bag">Put it in the bag</button>` +
+      `</div></div>`;
+    this.card.classList.toggle('done', prefersReducedMotion());
+    this.shown = true;
+    show(this.layer, true);
+    fitToScreen(this.card);
+    this.card.focus({ preventScroll: true });
+    window.clearTimeout(this.timer);
+    this.timer = window.setTimeout(() => this.skip(), CHEST_MS);
+  }
+
+  private skip(): void {
+    this.card.classList.add('done');
+  }
+
+  /** Escape: the relic goes in the bag, so a chest is never left half open. */
+  close(): void {
+    this.finish(false);
+  }
+
+  private finish(equip: boolean): void {
+    if (!this.shown) return;
+    window.clearTimeout(this.timer);
+    this.shown = false;
+    show(this.layer, false);
+    if (this.opener?.isConnected) this.opener.focus({ preventScroll: true });
+    this.opener = null;
+    const cb = this.onDone;
+    this.onDone = null;
+    cb?.(equip);
   }
 }

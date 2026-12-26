@@ -26,6 +26,13 @@ import {
   islandError,
   islandFootprint,
   islandIds,
+  districtSpots,
+  growthNeeds,
+  isRiddle,
+  stormStrike,
+  suggestMove,
+  STORMS,
+  districtById,
   isIslandConnected,
   key,
   landCost,
@@ -46,14 +53,19 @@ import {
   useFreePower,
   usePower,
 } from './core';
-import type { BuildingKind, GameEvent, GameMode, GameState, Hex, StepResult, UnlockableKind } from './core/types';
+import type { BuildingKind, GameEvent, GameMode, GameState, Hex, RelicId, StepResult, UnlockableKind } from './core/types';
 import type { GraphicsSettings } from './render/graphics';
 import { browserReaders, loadGround, loadModels } from './render/models';
 import { IslandRenderer } from './render/renderer';
 import { loadSky } from './render/sky';
 import { GameUI } from './ui/ui';
+// After ui.ts: the campaign's styles build on the shared ones.
+import { CampaignMode, campaignLabel, campaignSeason, sceneOf } from './campaign-mode';
+import { grownWorld, type Campaign } from './campaign';
 import type { TitleInfo } from './ui/api';
 import type { StoryScene } from './ui/arcade';
+import { CHESTS, MAX_EQUIPPED, chapterStars, islandSeed } from './ui/journey';
+import { buildWorld, nodeAt, type World } from './ui/world';
 import { bridgeAvailable, bridgeCostBetween, continueLabel } from './ui/modes-logic';
 import { isInstant, kindOptions, needsKind, targetError, validTargets, type PowerMode } from './ui/powers-logic';
 import { Sfx } from './audio/sfx';
@@ -62,7 +74,15 @@ import {
   bestFor,
   bestOverall,
   loadAchievements,
+  foundDistrict,
   loadArcadeProgress,
+  loadCampaign,
+  loadDistricts,
+  nextIsland,
+  openChest,
+  sailPast,
+  saveEquipped,
+  type ArcadeProgress,
   loadGraphics,
   loadLastMode,
   loadModeRun,
@@ -100,10 +120,11 @@ const uiEl = document.getElementById('ui')!;
 
 const sfx = new Sfx();
 let muted = loadMuted();
+/** The made-up campaign behind the title screen: any seed works, this one looks good. */
+const TITLE_SEED = 12;
 sfx.setMuted(muted);
 let graphics: GraphicsSettings = loadGraphics();
 
-// A random island sits behind the title screen until a run starts.
 let state: GameState = newGame(randomSeed());
 let selected: number | null = null;
 let freeKind: BuildingKind | null = null;
@@ -121,6 +142,17 @@ let undoPrev: GameState | null = null;
 /** Free build: earlier states, newest last. Undo is not rationed there. */
 let freeHistory: GameState[] = [];
 const FREE_UNDOS = 50;
+/** The title screen's own world is on screen (see showTitleWorld). */
+let onTitle = false;
+let showcase: Campaign | null = null;
+/** Riddles: every earlier state, so any number of cards can be taken back. */
+let riddleHistory: GameState[] = [];
+/** The Arcade map, while it is open (the renderer then shows its state instead of the run's). */
+let world: World | null = null;
+/** Progress the map last showed: opening it after a win replays the change. */
+let mapProgress: ArcadeProgress | null = null;
+/** The move Hint is pointing at, until the state or the picked card changes. */
+let hint: { state: GameState; at: Hex[] } | null = null;
 /** Free build: the placed building whose details are open. */
 let inspect: Hex | null = null;
 /** Cached hover target so moving within the same hex only repositions the tooltip. */
@@ -130,10 +162,28 @@ const renderer = new IslandRenderer(
   sceneEl,
   {
     onHover(hex, screen) {
+      if (campaign.active) return campaign.onHover(hex, screen);
       hover = hex ? { hex, screen } : null;
       refreshPointer();
     },
+    onPerson(id, at) {
+      campaign.onPerson(id, at);
+    },
+    onPersonHover(id, screen) {
+      campaign.onPersonHover(id, screen);
+    },
+    onBattleHit(kind) {
+      if (kind === 'cheer') sfx.requestDone();
+      else if (kind === 'land') sfx.place();
+      else sfx.crackle();
+    },
     onClick(hex) {
+      if (campaign.active) return campaign.onClick(hex);
+      if (world) {
+        const node = nodeAt(world, hex);
+        if (node) ui.pickMapNode(node);
+        return;
+      }
       if (!inRun || state.phase !== 'placing') return;
       if (islandAim) return islandClick(hex);
       if (bridgeAim) return bridgeClick(hex);
@@ -204,15 +254,41 @@ const ui = new GameUI(
         start(newGame(daily ? dailySeed(new Date()) : randomSeed(), { mode: daily ? 'daily' : 'classic', daily, unlocked: daily ? [] : loadUnlocked() }));
       }
     },
+    onOpenCampaign() {
+      wakeAudio();
+      inRun = false;
+      ui.leaveTitle();
+      campaign.open();
+    },
     onOpenArcade() {
       wakeAudio();
-      const saved = loadModeRun('arcade');
-      const focus = gameMode(state) === 'arcade' && state.levelId ? getLevel(state.levelId)?.chapter : undefined;
-      ui.openArcadeMap(loadArcadeProgress(), saved?.levelId ?? null, focus);
+      openMap();
     },
-    onPlayLevel(levelId) {
+    onShowChapter(chapterId) {
+      sfx.select();
+      openMap(chapterId);
+    },
+    onCloseMap() {
+      closeMap();
+      showMenu();
+    },
+    onOpenChest(chestId) {
+      const chest = CHESTS[chestId];
+      sfx.requestDone();
+      ui.showRelic(chest.relic, (equip) => {
+        const p = openChest(chestId);
+        if (equip) saveEquipped([...p.equipped.filter((r) => r !== chest.relic), chest.relic].slice(-MAX_EQUIPPED));
+        openMap(chest.chapter);
+      });
+    },
+    onEquip(relics) {
+      sfx.select();
+      mapProgress = saveEquipped(relics.slice(-MAX_EQUIPPED));
+      if (world) ui.openArcadeMap(world, mapProgress, readSlot('arcade')?.levelId ?? null);
+    },
+    onPlayLevel(levelId, helped) {
       wakeAudio();
-      launchArcadeLevel(levelId);
+      launchArcadeLevel(levelId, { helped });
     },
     onContinueLevel(levelId) {
       wakeAudio();
@@ -222,13 +298,31 @@ const ui = new GameUI(
     },
     onRetryLevel() {
       wakeAudio();
-      if (state.levelId !== undefined) launchArcadeLevel(state.levelId, true);
+      if (state.levelId !== undefined) launchArcadeLevel(state.levelId, { again: true, helped: state.relics?.includes('helping-hand') });
+    },
+    onNewIsland() {
+      wakeAudio();
+      if (state.levelId === undefined) return;
+      nextIsland(state.levelId);
+      launchArcadeLevel(state.levelId, { again: true, helped: state.relics?.includes('helping-hand') });
+    },
+    onSailPast() {
+      if (state.levelId === undefined) return;
+      sailPast(state.levelId);
+      openMap();
+      ui.toast('Captain Wren sails you past. You can come back for the stars', 'info', 4200);
+    },
+    onStepBack() {
+      stepBack();
+    },
+    onHint() {
+      showHint();
     },
     onNextLevel() {
       wakeAudio();
       const next = (state.levelId ?? 0) + 1;
       if (getLevel(next)) launchArcadeLevel(next);
-      else ui.openArcadeMap(loadArcadeProgress(), null);
+      else openMap();
     },
     onReadChapter(chapterId) {
       const ch = getChapter(chapterId);
@@ -321,6 +415,7 @@ const ui = new GameUI(
         redraw();
         return;
       }
+      if (inRun && isRiddle(state)) return stepBack();
       if (!inRun || !undoPrev || state.phase !== 'placing') return;
       try {
         state = spendUndo(undoPrev, state);
@@ -414,14 +509,7 @@ const ui = new GameUI(
       redraw();
     },
     onMenu() {
-      selected = null;
-      freeKind = null;
-      setIslandAim(false);
-      setPower(null);
-      setBridgeAim(null);
-      ui.setOverSuppressed(false);
-      redraw();
-      ui.showTitle(titleInfo());
+      showMenu();
     },
     onChangeGraphics(next) {
       const meshChanged = next.meshDetail !== graphics.meshDetail;
@@ -431,12 +519,15 @@ const ui = new GameUI(
       ui.setGraphics(next);
       hoverCache = null;
       if (meshChanged) ui.invalidateThumbs();
-      if (!inRun) ui.showTitle(titleInfo());
+      if (world || campaign.active) return;
+      if (onTitle) ui.showTitle(titleInfo());
       else redraw();
     },
   },
   (kind, level) => renderer.thumbnail(kind, level),
 );
+
+const campaign = new CampaignMode({ root: uiEl, renderer, sfx, ui, onMenu: showMenu });
 
 ui.setGraphics(graphics);
 ui.attachSound(sfx.mixer);
@@ -450,13 +541,14 @@ void probeNative().then(async (probe) => {
   const on = savedNative() && (await pick(true));
   ui.attachRenderer(on, `Hardware ray tracing on ${probe.adapter} (${probe.backend}) \u00b7 preview`, pick);
 });
-renderer.setState(state);
-renderer.setSeason(currentSeason(state).id);
+showTitleWorld();
 ui.showTitle(titleInfo());
 
 // Request bubbles follow the camera, so they are repositioned every frame.
 (function bubbles() {
-  if (inRun) ui.placeRequestBubbles(state, (h) => renderer.project(h));
+  if (campaign.active) campaign.placePins();
+  else if (world) ui.placeMapPins((h) => renderer.project(h));
+  else if (inRun) ui.placeRequestBubbles(state, (h) => renderer.project(h));
   sfx.setAmbience(renderer.ambienceLook());
   requestAnimationFrame(bubbles);
 })();
@@ -509,17 +601,167 @@ function loadContinueRun(): { mode: GameMode; state: GameState } | null {
   return null;
 }
 
-function launchArcadeLevel(levelId: number, skipChapterIntro = false): void {
+function showMenu(): void {
+  selected = null;
+  freeKind = null;
+  setIslandAim(false);
+  setPower(null);
+  setBridgeAim(null);
+  ui.setOverSuppressed(false);
+  campaign.close();
+  redraw();
+  showTitleWorld();
+  ui.showTitle(titleInfo());
+}
+
+/** Behind the title: the player's own campaign, or a made-up one with towns, ships and people. */
+function showTitleWorld(): void {
+  const c = loadCampaign() ?? (showcase ??= grownWorld(TITLE_SEED, 30));
+  onTitle = true;
+  hover = null;
+  renderer.setGhost(null, null, false);
+  renderer.setHighlights([]);
+  renderer.setCampaign(sceneOf(c));
+  renderer.setSeason(campaignSeason(c));
+  frameTitle();
+}
+
+/** Home island in the space the menu leaves free: right of it, or above it on a phone. */
+function frameTitle(): void {
+  if (isPortrait()) renderer.recenter([7.5, 7.5], 0.17);
+  else renderer.recenter([13, 8.4], 0.02);
+  renderer.setShowcase(true, isPortrait() ? 0 : 0.17);
+}
+
+function leaveTitleWorld(): void {
+  if (!onTitle) return;
+  onTitle = false;
+  renderer.setShowcase(false);
+  renderer.setCampaign(null);
+}
+
+/** Draws a chapter of the Arcade map. After a win it first shows the map as it was, so the fog lifts in front of the player. */
+function openMap(chapterId?: number): void {
+  const progress = loadArcadeProgress();
+  const before = mapProgress ?? progress;
+  const played = state.levelId !== undefined && inRun ? getLevel(state.levelId) : undefined;
+  const chapter = chapterId ?? played?.chapter ?? getLevel(progress.highestUnlocked)?.chapter ?? 1;
+  const portrait = isPortrait();
+  const saved = readSlot('arcade')?.levelId ?? null;
+  const opening = !world;
+  leaveTitleWorld();
+  const next = buildWorld(chapter, progress, portrait);
+  mapProgress = progress;
+  if (opening) {
+    selected = null;
+    setPower(null);
+    setBridgeAim(null);
+    setIslandAim(false);
+    renderer.setGhost(null, null, false);
+    renderer.setHighlights([]);
+  }
+  const old = buildWorld(chapter, before, portrait);
+  const changed = old.nodes.map((n, i) => (n.state !== next.nodes[i].state || n.stars !== next.nodes[i].stars ? next.nodes[i] : null)).filter((n) => n !== null);
+  const flip = world?.chapter !== chapter || world.portrait !== portrait;
+  world = changed.length ? old : next;
+  renderer.setState(world.state, world.stormAt);
+  renderer.setSeason(world.season);
+  if (flip) frameMap();
+  ui.openArcadeMap(world, before, saved);
+  if (!changed.length) return;
+  setTimeout(() => {
+    if (world !== old) return;
+    world = next;
+    renderer.setState(next.state, next.stormAt);
+    renderer.playEvents(
+      changed.flatMap((n): GameEvent[] => {
+        const b = next.state.cells[key(n.at)]?.building;
+        return b && n.state === 'done' ? [{ type: 'placed', at: n.at, kind: b.kind }] : [];
+      }),
+    );
+    for (const n of changed) renderer.beacon(n.at);
+    if (changed.some((n) => n.type !== 'chest' && n.stars > 0)) renderer.fireworks(changed.some((n) => n.boss) ? 9 : 4);
+    sfx.requestDone();
+    ui.openArcadeMap(next, progress, saved);
+    // The boss is beaten: once the player has seen it, sail on to the next chapter.
+    if (changed.some((n) => n.boss && n.state === 'done') && before.highestUnlocked < progress.highestUnlocked) {
+      setTimeout(() => world === next && openMap(chapter + 1), 3600);
+    }
+  }, opening ? 900 : 350);
+}
+
+function isPortrait(): boolean {
+  return window.innerWidth < window.innerHeight;
+}
+/** Fits the chapter between the header and the strip, which take a bigger share of a small screen. */
+function frameMap(): void {
+  if (isPortrait()) renderer.recenter([12.4, 18.5], -0.02);
+  else if (window.innerHeight <= 500) renderer.recenter([19.6, 14], -0.04);
+  else renderer.recenter([19.6, 11.2], 0.045);
+}
+window.addEventListener('resize', () => {
+  if (onTitle && !campaign.active) requestAnimationFrame(() => onTitle && !campaign.active && frameTitle());
+  if (!world) return;
+  if (world.portrait !== isPortrait()) openMap(world.chapter);
+  // The renderer resizes from its own observer, one frame later.
+  else requestAnimationFrame(() => world && frameMap());
+});
+
+function closeMap(): void {
+  world = null;
+  ui.closeArcadeMap();
+}
+
+/** Riddles: takes back the last card, even after the last one was played. */
+function stepBack(): void {
+  const prev = riddleHistory.pop();
+  if (!prev) return;
+  state = prev;
+  selected = null;
+  ui.setOverSuppressed(false);
+  renderer.setState(state);
+  saveCurrentRun(state);
+  redraw();
+}
+
+/** Points at a good move and picks its card. Costs one of the level's hints, except in riddles. */
+function showHint(): void {
+  if (!inRun || gameMode(state) !== 'arcade' || state.phase !== 'placing') return;
+  const free = isRiddle(state);
+  if (!free && (state.hints ?? 0) <= 0) return ui.toast('No hints left on this level', 'info');
+  const tip = suggestMove(state);
+  if (!tip) return ui.toast('No good move left. Try a new hand or undo', 'info');
+  if (!free) state = { ...state, hints: (state.hints ?? 0) - 1 };
+  setPower(null);
+  setBridgeAim(null);
+  selected = tip.type === 'place' ? tip.handIndex : null;
+  const at = tip.type === 'bridge' ? [tip.from, tip.to] : 'at' in tip ? [tip.at] : [];
+  hint = { state, at };
+  sfx.select();
+  for (const h of at) renderer.beacon(h);
+  ui.toast(tip.why, 'info', 5200);
+  saveCurrentRun(state);
+  redraw();
+}
+
+function launchArcadeLevel(levelId: number, opts: { helped?: boolean; again?: boolean } = {}): void {
   const lvl = getLevel(levelId);
   if (!lvl) return;
+  const skipChapterIntro = !!opts.again;
   const ch = getChapter(lvl.chapter);
   const isFirstOfChapter = levelId === (lvl.chapter - 1) * 5 + 1;
   const seen = loadSeenChapters();
   const begin = () => {
-    const s = newGame(randomSeed(), { mode: 'arcade', levelId });
+    const progress = loadArcadeProgress();
+    const relics: RelicId[] = [...progress.equipped, ...(opts.helped ? (['helping-hand'] as const) : [])];
+    const s = newGame(islandSeed(progress, lvl), { mode: 'arcade', levelId, relics });
     start(s);
     ui.tip('arcade');
+    if (lvl.riddle) ui.tip('riddle');
+    if (relics.length && !lvl.riddle) ui.tip('relics');
+    if (lvl.storm) ui.tip('storm');
     if (bridgeAvailable(s)) ui.tip('bridges');
+    if (lvl.marvels?.length) ui.tip('marvels');
   };
   const scenes: StoryScene[] = [];
   if (!skipChapterIntro && isFirstOfChapter && ch && !seen.includes(ch.id)) {
@@ -527,7 +769,7 @@ function launchArcadeLevel(levelId: number, skipChapterIntro = false): void {
     scenes.push({ label: `Chapter ${ch.id} \u00b7 Opening`, title: ch.name, lines: ch.opening });
   }
   if (!skipChapterIntro && lvl.intro.length > 0) {
-    scenes.push({ label: `Level ${lvl.id} \u00b7 ${lvl.name}`, title: ch?.name ?? lvl.name, lines: lvl.intro });
+    scenes.push({ label: `${lvl.riddle ? 'Riddle' : `Level ${lvl.id}`} \u00b7 ${lvl.name}`, title: ch?.name ?? lvl.name, lines: lvl.intro });
   }
   if (scenes.length > 0) {
     ui.showStory(scenes, begin);
@@ -536,8 +778,22 @@ function launchArcadeLevel(levelId: number, skipChapterIntro = false): void {
   }
 }
 
+/** Shows all the land in the part of the screen the panels and cards leave free. */
+function frameGame(): void {
+  const [w, h] = [window.innerWidth, window.innerHeight];
+  if (h <= 480) renderer.frameLand({ top: 40, right: 85, bottom: 80, left: 12 });
+  else if (w <= 760) renderer.frameLand({ top: 175, right: 6, bottom: 125, left: 6 });
+  // The score panel sits right of the land, or above it on an upright tablet.
+  else if (w <= 1100 && h > w) renderer.frameLand({ top: 395, right: 20, bottom: 260, left: 20 });
+  else renderer.frameLand({ top: 84, right: 335, bottom: 250, left: 20 });
+}
+
 function start(s: GameState): void {
+  if (world) closeMap();
+  leaveTitleWorld();
   state = s;
+  hint = null;
+  riddleHistory = [];
   selected = null;
   freeKind = null;
   setIslandAim(false);
@@ -550,6 +806,7 @@ function start(s: GameState): void {
   ui.setOverSuppressed(false);
   renderer.setState(state);
   renderer.setSeason(currentSeason(state).id);
+  frameGame();
   saveCurrentRun(state);
   redraw();
   if (gameMode(state) === 'classic' || gameMode(state) === 'daily') ui.tip('start');
@@ -558,6 +815,7 @@ function start(s: GameState): void {
 /** A move that can be undone. */
 function act(result: StepResult): void {
   undoPrev = state;
+  if (isRiddle(state)) riddleHistory.push(state);
   apply(result);
 }
 
@@ -590,6 +848,7 @@ function react(e: GameEvent): void {
       // Free build has no targets, rerolls or land prices, so those tips would mislead there.
       if (gameMode(state) !== 'free') {
         ui.tip('score');
+        if (state.turn >= 3 && gameMode(state) === 'arcade') ui.tip('hint');
         if (state.turn >= 2) ui.tip('tools');
       }
       if (Object.values(state.cells).some((c) => c.polluted)) ui.tip('pollution');
@@ -692,6 +951,32 @@ function react(e: GameEvent): void {
       sfx.requestDone();
       ui.toast(e.via === 'ship' ? 'Ship route connected an island!' : 'Island connected!', 'good', 2600);
       break;
+    case 'district': {
+      const first = foundDistrict(e.id);
+      ui.tip('districts');
+      setTimeout(() => {
+        sfx.requestDone();
+        ui.toast(`${first ? 'New district: ' : ''}${districtById(e.id).name}!  +${e.bonus}`, 'good', first ? 3200 : undefined);
+      }, 550);
+      break;
+    }
+    case 'marvel':
+      sfx.requestDone();
+      break;
+    case 'overtime':
+      ui.toast(`Borrowed time! ${e.turns} more turns to reach your goals`, 'info', 4200);
+      sfx.seasonPassed();
+      ui.tip('overtime');
+      break;
+    case 'stormStrike':
+      sfx.crackle();
+      if (e.hits.some((h) => h.result === 'gone' || h.result === 'shrank')) sfx.collapse();
+      if (e.hits.length && e.hits.every((h) => h.result === 'missed' || h.result === 'sheltered')) ui.toast('The storm hit nothing!', 'good');
+      break;
+    case 'stormCalmed':
+      sfx.win();
+      ui.toast(`${STORMS[e.id].name} is calm!  +${e.bonus}`, 'good', 3600);
+      break;
     case 'gameOver':
       finishRun(e.won);
       break;
@@ -703,13 +988,18 @@ function finishRun(won: boolean): void {
   const mode = gameMode(state);
   if (mode === 'arcade' && state.levelId !== undefined) {
     const stars = arcadeStars(state);
+    const chapter = getLevel(state.levelId)?.chapter ?? 1;
+    const before = loadArcadeProgress();
+    const starsBefore = chapterStars(before, chapter);
+    mapProgress = before;
     const prog = recordArcadeResult(state.levelId, stars);
+    if (won) renderer.fireworks(stars * 3);
     const bestStars = (prog.bestStars[state.levelId] ?? 0) as 0 | 1 | 2 | 3;
     const lvl = getLevel(state.levelId);
     const ch = lvl ? getChapter(lvl.chapter) : undefined;
     const scenes: StoryScene[] = [];
     if (won && lvl) {
-      scenes.push({ label: `Level ${lvl.id} \u00b7 Complete`, title: lvl.name, lines: lvl.outro });
+      scenes.push({ label: `${lvl.riddle ? 'Riddle' : `Level ${lvl.id}`} \u00b7 Complete`, title: lvl.name, lines: lvl.outro });
       if (lvl.boss && ch) {
         scenes.push({
           label: lvl.id === 30 ? 'Finale' : `Chapter ${ch.id} \u00b7 Closing`,
@@ -722,12 +1012,12 @@ function finishRun(won: boolean): void {
       ui.setOverSuppressed(true);
       setTimeout(() => {
         const snap = renderer.snapshot();
-        ui.showRunSummary([], snap, false, { arcade: { stars, bestStars, levelId: state.levelId! } });
+        ui.showRunSummary([], snap, false, { arcade: { stars, bestStars, levelId: lvl!.id, progress: prog, starsBefore } });
         ui.showStory(scenes, () => ui.setOverSuppressed(false));
       }, 900);
     } else {
       setTimeout(() => {
-        ui.showRunSummary([], renderer.snapshot(), false, { arcade: { stars, bestStars, levelId: state.levelId! } });
+        ui.showRunSummary([], renderer.snapshot(), false, { arcade: { stars, bestStars, levelId: lvl!.id, progress: prog, starsBefore } });
       }, 900);
     }
     return;
@@ -756,7 +1046,10 @@ function finishRun(won: boolean): void {
 function titleInfo(): TitleInfo {
   const earned = new Set(loadAchievements());
   const cont = loadContinueRun();
+  const camp = loadCampaign();
   return {
+    hasCampaign: camp !== null,
+    campaignLabel: camp ? campaignLabel(camp) : undefined,
     canContinue: cont !== null,
     hasFreeTown: savedFreeTown() !== null,
     hasEndlessRun: (readSlot('endless')?.turn ?? 0) > 0,
@@ -764,6 +1057,7 @@ function titleInfo(): TitleInfo {
     bestOverall: bestOverall(),
     bestToday: bestFor(dailySeed(new Date())),
     unlocked: loadUnlocked(),
+    districts: loadDistricts(),
     graphics,
     achievements: ACHIEVEMENTS.map((a) => ({
       id: a.id,
@@ -883,7 +1177,7 @@ function powerClick(hex: Hex): void {
 function redraw(): void {
   hoverCache = null;
   powerHl = null;
-  ui.render(state, selected, muted, freeKind, islandAim, { undos: freeHistory.length, inspect });
+  ui.render(state, selected, muted, freeKind, islandAim, { undos: isRiddle(state) ? riddleHistory.length : freeHistory.length, inspect });
   refreshPointer();
 }
 
@@ -941,10 +1235,11 @@ function refreshPointer(): void {
     ui.showPowerTip(hover && state.cells[key(hover.hex)] ? targetError(state, power, hover.hex) : null, hover?.screen);
     return;
   }
+  if (world) return ui.showTooltip(null);
   if (!inRun || !hover || !state.cells[key(hover.hex)]) {
     hoverCache = null;
     renderer.setGhost(null, null, false);
-    renderer.setHighlights([]);
+    renderer.setHighlights(inRun ? goldSpots() : []);
     ui.showTooltip(null);
     return;
   }
@@ -963,7 +1258,9 @@ function refreshPointer(): void {
   const req = state.requests.find((r) => r.at.q === hex.q && r.at.r === hex.r);
 
   renderer.setGhost(placingKind, placingKind ? hex : null, preview !== null);
-  renderer.setHighlights(preview ? preview.perCell : []);
+  const marked = new Set((preview?.perCell ?? []).filter((c) => c.delta).map((c) => key(c.at)));
+  renderer.setHighlights([...(preview?.perCell ?? []), ...goldSpots().filter((g) => !marked.has(key(g.at)))]);
+  const storm = state.storm;
   ui.showTooltip({
     cell,
     breakdown: scoreCell(state, hex),
@@ -971,9 +1268,19 @@ function refreshPointer(): void {
     blocked: placingKind && !preview && !cell.building ? blockedReason(hex, placingKind) : null,
     screen,
     hex,
+    needs: cell.building ? growthNeeds(state, cell) : null,
+    mark: storm && storm.hp > 0 && storm.marks.some((m) => m.q === hex.q && m.r === hex.r) ? { strike: stormStrike(storm), turns: storm.strikeIn } : null,
+    frozen: (cell.frozenUntil ?? 0) > state.turn,
     land: cell.locked && canBuyShape(hex) ? { cost: landCost(state), affordable: canBuy(state, hex) } : null,
     request: req ? { text: req.text, turnsLeft: Math.max(0, req.dueTurn - state.turn) } : null,
   });
+}
+
+/** Gold hexes: the hint, or where the picked card would finish a district. */
+function goldSpots(): { at: Hex; delta: number; gold: boolean }[] {
+  const kind = selected !== null ? state.hand[selected]?.kind : freeKind;
+  const spots = hint?.state === state && hint.at.length ? hint.at : kind && state.phase === 'placing' ? districtSpots(state).filter((d) => d.kind === kind).map((d) => d.at) : [];
+  return spots.map((at) => ({ at, delta: 1, gold: true }));
 }
 
 /** A locked cell that touches open land: buyable apart from coins. */
@@ -1010,6 +1317,7 @@ sceneEl.addEventListener('pointerdown', (e) => {
 sceneEl.addEventListener('pointerup', (e) => {
   const d = rightDown;
   rightDown = null;
+  if (e.button === 2 && d && campaign.active && Math.hypot(e.clientX - d.x, e.clientY - d.y) < 6) campaign.cancel();
   if (e.button === 2 && d && (power || bridgeAim || islandAim) && Math.hypot(e.clientX - d.x, e.clientY - d.y) < 6) {
     setIslandAim(false);
     setPower(null);
@@ -1017,6 +1325,18 @@ sceneEl.addEventListener('pointerup', (e) => {
     redraw();
   }
 });
+
+// The campaign gets its keys first, unless a page of the game (settings, help) is open above it.
+window.addEventListener(
+  'keydown',
+  (e) => {
+    if (!campaign.active || document.querySelector('.gt-layer.show:not(.gt-cp-layer)')) return;
+    if (!campaign.key(e)) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  },
+  { capture: true },
+);
 
 function randomSeed(): number {
   return Math.floor(Math.random() * 2 ** 31);
@@ -1028,6 +1348,10 @@ if (import.meta.env.DEV) {
     gridTown: {
       renderer,
       getState: () => state,
+      getWorld: () => world,
+      campaign,
+      openMap,
+      start,
       getGraphics: () => graphics,
       setGraphics: (next: GraphicsSettings) => {
         const meshChanged = next.meshDetail !== graphics.meshDetail;
@@ -1037,12 +1361,15 @@ if (import.meta.env.DEV) {
         ui.setGraphics(next);
         hoverCache = null;
         if (meshChanged) ui.invalidateThumbs();
-        if (!inRun) ui.showTitle(titleInfo());
+        if (campaign.active) return;
+        if (onTitle) ui.showTitle(titleInfo());
         else redraw();
       },
       openSettings: (on = true) => ui.openSettings(on),
       place: (i: number, h: Hex) => act(place(state, i, h)),
       buy: (h: Hex) => act(buyLand(state, h)),
+      extinguish: (h: Hex) => apply(extinguish(state, h)),
+      bridge: (from: Hex, to: Hex) => act(buildBridge(state, from, to)),
       previewPlacement,
       canPlace,
       canBuy,

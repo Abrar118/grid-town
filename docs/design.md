@@ -9,7 +9,7 @@ A cozy puzzle city-builder on a small hex island. Each turn you play one card fr
 - **Ages:** the run moves through six ages, one per 10 turns: Stone, Bronze, Iron, Medieval, Industrial, Modern (60 turns = all six; `currentAge(state)`, derived from `state.turn`, so saves need nothing). Each kind has an age; a kind joins the deck once it is unlocked and its age has come. The five base kinds are Stone. Daily runs use base cards only but still advance through the ages.
 - **Card bag:** cards come from a shuffled bag holding every available kind `max(1, round(weight / 5))` times (seeded, saved with the run). A kind already in your hand is skipped while the bag has anything else. An empty bag is refilled and reshuffled, so every kind comes round within one bag. When a new age starts, its unlocked kinds are shuffled into the bag (nothing happens if there are none). A one-per-island kind (Castle) already built is skipped like a held card.
 - **Reroll:** 2 per season, replaces the whole hand. The discarded cards go to the back of the bag.
-- At the end of each season, the score must be at least that season's **target**: `[100, 175, 270, 380]` (tuned in tests/balance.test.ts). Miss it and the run ends.
+- At the end of each season, the score must be at least that season's **target**: `[95, 190, 320, 480]` (tuned in tests/balance.test.ts). Miss it and the run ends. (Arcade levels have their own goals and a second chance, see Borrowed time.)
 - After seasons 1 to 3, the **Town Council** offers 4 policies (from those not yet owned). Pick 1. Policies last for the rest of the run.
 - Passing Winter wins the run. The final score is what counts.
 
@@ -43,7 +43,7 @@ There are 5 kinds. "Cottage family" means a cottage of any level.
 - **Farm:** base 1 (Orchard 3). +1 per adjacent water or sea, max +3. +1 per adjacent farm.
 - **Workshop:** base 3 (Mill 5). +1 per adjacent forest or mountain.
 
-**Total score** = sum of all building scores + **growth bonus**.
+**Total score** = sum of all building scores + **growth bonus** + **request bonus** + **extras** (districts, moonstones, calmed storms, Lucky Horseshoe).
 
 ### Growth (checked after every placement and repeated until nothing changes)
 
@@ -85,7 +85,7 @@ A building grows at most one level per pass. Passes repeat until stable. A growt
 
 ## The 20 age cards
 
-All are unlockable (card weight 5, so one bag copy each; at weight 8 two copies each flooded the bag and an all-unlocked greedy bot fell to 10/50) and need their achievement (below) before they enter the deck; they are drawn from their age on. "Level 2 base" is the base score of the grown form. A building that grows to level 2 follows the same growth passes and chains as the base kinds. Tenement counts as a cottage (cottage family) for every rule that counts cottages (market, tea house, school, well, chapel, hospital, growth conditions, wishes).
+All are unlockable (card weight 5, so one bag copy each; two copies each would flood the bag) and need their achievement (below) before they enter the deck; they are drawn from their age on. "Level 2 base" is the base score of the grown form. A building that grows to level 2 follows the same growth passes and chains as the base kinds. Tenement counts as a cottage (cottage family) for every rule that counts cottages (market, tea house, school, well, chapel, hospital, growth conditions, wishes).
 
 | Age | Kind (L1 / L2) | Base (L1/L2) | Scoring | Grows when | Limit |
 |---|---|---|---|---|---|
@@ -118,10 +118,6 @@ Cozy low-poly diorama: a floating hex island in a deep blue animated sea with fo
 
 Each season tints the island: spring flowers, golden summer, monsoon rain and darker light, winter snow on the tops.
 
-## Later steps (not in the first build)
-
-Spreading fire. (Requests, pollution, land buying, day/night, walking residents, unlocks and achievements are now in v2 below.)
-
 ## v2 additions
 
 All numbers are starting values; core's balance test tunes targets afterwards.
@@ -141,7 +137,7 @@ All numbers are starting values; core's balance test tunes targets afterwards.
 - A request: `want: 'near'` (have a `kind` within `radius`) or `want: 'avoid'` (no `kind` within `radius`, judged on its due turn). Due 7 turns later. Max 3 open.
 - `near` requests complete the moment they are satisfied: +5 score bonus (added to `requestBonus`) and +3 coins. `avoid` requests are checked at the due turn.
 - A failed request: the resident leaves: −4 `requestBonus`, the building drops one level (min 1).
-- Total score = buildings + growthBonus + requestBonus.
+- Total score = buildings + growthBonus + requestBonus + extraBonus.
 
 ### 3. First run, undo, save
 - 1 **undo** per season (`undos`), restored at season start. Undo reverts the last placement or land purchase of this season (main.ts keeps the previous state).
@@ -154,7 +150,7 @@ All numbers are starting values; core's balance test tunes targets afterwards.
 
 ### 5. Growing the island
 - At the start a seeded stretch of 6 to 10 beach cells on the outer ring is `locked` (still has terrain, shown as wild/misty); everything else is open, and every island has at least 63 open buildable cells (60 turns plus slack).
-- **Coins:** each turn, +1 per market level on the board. Requests give +3.
+- **Coins:** each turn, +1 per market level and +1 per harbor on the board. Requests give +3, districts +2.
 - Buying a locked cell that touches an open cell costs `4 + 2 × landBought` coins. It doesn't use a turn.
 
 ### 6. Unlocks and achievements
@@ -206,11 +202,11 @@ All numbers are starting values; core's balance test tunes targets afterwards.
 - **Scoring:** a burning building scores 0 and does not grow while it burns (it is restored when put out).
 - **Extinguish:** with no card selected, click a burning cell to put it out for 3 coins (`EXTINGUISH_COST`, `canExtinguish`, `extinguish`). No turn is used. Put out the newest flames to stop the chain.
 - **State and events:** `Cell.burning?: number` (turns burned) and `Cell.fireWarning?: boolean` are optional, so old saves load. `stats.burned` (buildings destroyed) and `stats.extinguished`. Events `fireWarning`, `fireStart`, `fireSpread`, `burnedDown` (`kind: null` for forest), `extinguished`.
-- **Why one-way spreading:** letting every burning cell spread each turn is a runaway blaze (greedy bot all four seasons 7/50 without extinguishing, 31/50 with).
+- **Why one-way spreading:** letting every burning cell spread each turn is a runaway blaze.
 - **Presentation:** CellFx draws flickering emissive flames, scorch, black smoke and embers on burning cells and a smoke wisp plus amber ring on the warned cell. Crackle, collapse and hiss sounds are synthesised in `audio/sfx.ts`.
 
 ### 10. Blessings and power cards
-- **Meter:** every `BLESSING_STEP = 80` points of score gained earns a Blessing (`blessingProgress` is 0..79). Only gains above `blessingHigh`, the highest score seen, count, so losing score to a flood or fire and regaining it cannot be farmed. `canBuyBlessing` / `buyBlessing` buy one for `BLESSING_COST = 12` coins (needs a free slot and no open offer). Both cost no turn.
+- **Meter:** every `BLESSING_STEP = 80` points of score gained earns a Blessing (`blessingProgress` is 0..79; every 60 points with the Beacon Shard relic). Old Ruins give one too. Only gains above `blessingHigh`, the highest score seen, count, so losing score to a flood or fire and regaining it cannot be farmed. `canBuyBlessing` / `buyBlessing` buy one for `BLESSING_COST = 12` coins (needs a free slot and no open offer). Both cost no turn.
 - **Offer:** a Blessing draws 3 distinct powers (not already held) with `state.rng` into `powerOffer`, and `choosePower(state, id)` takes one. The offer does not block play (the phase stays `placing`). Holding is capped at `POWER_SLOTS = 2`: with both slots full, earned Blessings wait in `state.blessings` and the offer opens when `usePower` frees a slot. The offer comes from `state.rng`, so identical daily play gives identical offers.
 - **Powers** (`POWERS`, `usePower(state, id, { at, kind, to })`, `powerError` / `canUsePower` to validate): none uses a turn or a hand card. Growth passes and rescoring run after each; no request, hazard or age step runs.
   - `wild-plot`: an open (unlocked, empty) cell of any terrain becomes grass and gets a level 1 building of `powerKinds(state)` (base kinds plus unlocked kinds of the current age or earlier; daily: base only). Terrain and placement limits are checked against grass.
@@ -219,31 +215,77 @@ All numbers are starting values; core's balance test tunes targets afterwards.
   - `move`: a building goes to another empty buildable cell (`to`), keeping its level. Burning buildings cannot be remodelled or moved.
   - `rain-charm`: puts out every fire and sets `rainCharm`, which makes the next flood harmless (cleared on that flood turn).
 - **State and events:** `blessingProgress`, `blessingHigh`, `blessings`, `powers`, `powerOffer`, `rainCharm` (absent in old saves: read with `??`; `blessingHigh` defaults to the current score). Events `blessing {count}`, `powerOffered {ids}`, `powerChosen {id}`, `powerUsed {id, at?, to?, kind?}`, plus `placed`, `grew`, `scoreDelta` and `extinguished` (cost 0) where they fit.
-- **Balance:** the greedy bot (tests/bot.ts) buys a Blessing at 15 coins, prefers wild-plot, blasting, axe, drain, and uses a power whenever it scores. Base deck, 50 seeds: all four seasons 32/50 without powers, 35/50 with; season 1 46/50 and 48/50. Targets and `BLESSING_STEP` unchanged.
+- **Balance:** the greedy bot (tests/bot.ts) buys a Blessing at 15 coins, prefers wild-plot, blasting, axe, drain, and uses a power whenever it scores.
 
 ### Tuned numbers and rulings (core v2)
-- Phase 2A balance: base deck greedy bot 31/50 all four seasons (season 1: 46/50); everything unlocked 22/50. 23 unlockable kinds, 6 ages, 20 policies with 4 offered. The bot in tests/bot.ts takes the first of the 8 original (scoring) policies on offer; taking a random one of all 20 drops it to 19/50 because most new policies guard against hazards the bot already handles.
-- Seasons went from 10 to 15 turns, the hand from 3 to 4 cards, rerolls from 1 to 2. `SEASON_TARGETS` are now `[100, 175, 270, 380]` (greedy bot over 50 seeds: season 1 cleared 46/50, all four 34/50, the same 92% and 68% as the old `[50, 130, 220, 315]` at 10 turns; the bot puts out burning buildings whenever it has 3 coins).
-- Turn-indexed events moved with the longer season: requests every 6th turn due 7 later, floods on turns 5 and 11, fire warning on turn 7 and ignition on turn 8.
+- `SEASON_TARGETS` are `[95, 190, 320, 480]`. tests/balance.test.ts holds them: over 50 seeds the greedy bot must clear season 1 in at least 90% and all four seasons in 50% to 75%. Seasons are 15 turns, the hand is 4 cards, rerolls are 2 a season.
+- Turn-indexed events: requests every 6th turn due 7 later, floods on turns 5 and 11, fire warning on turn 7 and ignition on turn 8.
 - The open island always has at least 63 buildable cells, enough for the whole run. Land never becomes free; buying the 6 to 10 locked beach cells is optional.
 - A garden clears the 6 cells **touching** it, not its own cell, so a lone garden next to a workshop is still smoky.
 - `avoid` requests that hold on their due turn pay the same +5 and +3 coins as `near` ones. A request whose home is gone is dropped with no penalty.
 - `canPlace(state, h, kind?)`: with a kind it also checks the card's terrains (lighthouse: sand).
 
+## Districts
+
+Three buildings that all touch each other (a triangle, not a row) can form a district (`src/core/districts.ts`). Each district counts once per run and pays its points plus 2 coins. One building can be part of several. Any level counts, and Tenements and Apartments count as cottages. The check runs when a building lands on a hex (placed, Wild Plot, Remodel or Move). With a card picked, gold hexes show where it would finish one. The District Book (D) lists all 20 and remembers the ones ever found.
+
+| District | Buildings | Points |
+|---|---|---|
+| Village Green | Cottage, Cottage, Garden | 4 |
+| Market Row | Market, Market, Cottage | 5 |
+| Breadbasket | Farm, Farm, Farm | 5 |
+| Craft Yard | Workshop, Workshop, Market | 5 |
+| Fishers' Wharf | Fishing Hut, Fishing Hut, Market | 6 |
+| Pilgrims' Rest | Shrine, Garden, Well | 6 |
+| Harvest Home | Granary, Farm, Farm | 6 |
+| Potters' Lane | Potter, Market, Cottage | 6 |
+| Herders' Meadow | Pasture, Pasture, Farm | 6 |
+| Tea Garden | Tea House, Garden, Cottage | 6 |
+| Iron Works | Quarry, Smithy, Workshop | 8 |
+| Harbour Watch | Lighthouse, Watchtower, Fishing Hut | 8 |
+| Town Square | Inn, Chapel, Market | 8 |
+| Royal Court | Castle, Chapel, Garden | 9 |
+| Scholars' Corner | School, Garden, Cottage | 7 |
+| Miller's Rise | Windmill, Granary, Farm | 8 |
+| Steam Quarter | Factory, Rail Station, Tenement | 9 |
+| Grand Port | Harbor, Market, Inn | 9 |
+| Green City | Park, Hospital, Cottage | 9 |
+| Solar Commons | Solar Farm, Park, School | 9 |
+
+## Special hexes
+
+Marked hexes scattered from the seed (`src/core/marvels.ts`), apart from each other, without changing the island. Treasure prefers sand.
+
+| Hex | What it does |
+|---|---|
+| Hot Spring | The building on it scores double. Stays. |
+| Old Ruins | The first building earns a Blessing. |
+| Treasure | The first building digs up 6 coins. |
+| Moonstone | The first building starts one level higher (no growth bonus). If its kind has no higher level, +4 points. |
+
+Classic, daily and Endless islands have one of each. Free build has no ruins. Arcade levels and riddles list their own.
+
+## Hints (Arcade)
+
+The Hint button (T) picks a card, lights a hex in gold and says why (`src/core/advisor.ts`). 3 per level; no limit in riddles. It tries every card on every hex, one move ahead. Before that it may suggest putting out a fire, building a bridge the level needs, or rerolling when no card helps the goal. In a riddle it follows the stored answer, or asks you to take back a card if you have left it.
+
+## Borrowed time (Arcade)
+
+Miss a season goal (in the last season: score or objectives) and you get 3 more turns (5 with the Tide Clock relic), once per level. It ends as soon as the goal is met. A level won after borrowed time earns at most 2 stars. There is none for riddles, when no move is possible, or in the last season if a "no losses" or "no cottage loses a level" objective has already failed.
+
 ## Arcade, Endless, and Free Build
 
-Full design in [arcade-design.md](arcade-design.md). Summary of core rules and implementation decisions:
+The Campaign has its own rules: [campaign-design.md](campaign-design.md). Full design of these modes in [arcade-design.md](arcade-design.md). Summary of core rules and implementation decisions:
 
 - **Modes (`GameState.mode`):** `'classic' | 'daily' | 'arcade' | 'endless' | 'free'`. Old saves without `mode` are treated as `'daily'` if `state.daily` is true, else `'classic'`.
 - **Arcade (`src/core/levels.ts`, `src/core/archipelago.ts`):**
-  - 30 levels across 6 chapters (5 per age), each 2 seasons × 8 turns with fixed age and deck = base + all kinds with `age <= level.age` (ignores achievement unlocks).
-  - Hazards scaled to 8-turn seasons: floods on turns 3 & 6, fire warning turn 3 / ignition turn 4, requests every 4th turn due 4 later.
-  - Levels 12 ("Summer fire"), 22 ("first ship route"), and 27 ("flood and fire") swap `startSeason` with their neighbours (13 / 23 / 28) so each matches its hazard pacing while keeping every season shown ≥ 2 times per age.
-  - Bag copies for directly required objective kinds (plus Quarry for Foundry/Plant and Market for Guildhouse) are boosted to `max(3, needed + 1)` so 16-turn runs reliably draw the needed cards.
-  - Multi-island maps (`archipelago.ts`, radius ≤ 7) use verified axial layouts with 60° seeded rotation. Sea gaps are absent from `cells`, so existing rendering and `isWater` rules work directly. Single-island classic/daily generation in `island.ts` is unchanged.
+  - 30 levels across 6 chapters (5 per age), each 2 seasons of 8 turns (some 9 or 10), with a fixed age and deck = base + all kinds with `age <= level.age` (ignores achievement unlocks).
+  - Hazards scaled to Arcade seasons: floods on turns 3 & 6, fire warning turn 3 / ignition turn 4, requests every 4th turn due 4 later.
+  - The bag holds extra copies of the kinds an objective needs, and after 3 draws without a needed card the next one is dealt.
+  - Multi-island maps (`archipelago.ts`, radius ≤ 7) use verified axial layouts with 60° seeded rotation. Single-island levels may be a crescent, atoll, hourglass, star or ridge. Sea gaps are absent from `cells`, so rendering and `isWater` rules work directly. Classic and daily islands come from `island.ts`.
   - **Bridges** (Bronze+): straight axial line of 1–3 sea hexes between land cells on different islands, 4 coins per sea hex, no turn. Stored in `state.bridges`.
   - **Ship routes** (Industrial+): a Harbor on each of two islands links them regardless of distance. To prevent softlocks on ship-only islands, `canPlace` allows placing a `harbor` on an unconnected island's coastal sand once ships are enabled.
-  - **Win & Stars:** both season targets met and all `objectiveProgress(state)` conditions done by turn 16. Stars 1 / 2 / 3 per `level.starThresholds` (1.0× / 1.25× / 1.5× last target).
+  - **Win & Stars:** both season goals met and all `objectiveProgress(state)` conditions done. Stars 1 / 2 / 3 per `level.starThresholds`, generated per level (see arcade-design.md).
 - **Endless:** 15-turn seasons cycle forever, ages advance every 10 turns to Modern then stay. Year 1 uses `SEASON_TARGETS`; thereafter each season adds a step growing 10% per year (`endlessTarget(n)`). Council runs after every season until all 20 policies are owned, then advances directly. Game over on missed target or when `!hasPlayableAction(state)`.
-- **Free build:** no turn limit, targets, or game over; `placeAny(state, kind, h)` places any of the 28 kinds; seasons advance every 15 placements; hazards toggle via `state.freeHazards` (default `true`); locked land is free (`landCost === 0`); all powers are usable freely via `useFreePower(state, id, args)` without holding or consuming cards.
-- **Storage (`src/storage.ts`):** per-mode save slots (`loadModeRun` / `saveModeRun`, classic shares legacy `'run'`), arcade progress (`loadArcadeProgress` / `recordArcadeResult`), and endless best (`loadEndlessBest` / `recordEndlessBest`).
+- **Free build** (saved towns only, no longer on the title)**:** no turn limit, targets, or game over; `placeAny(state, kind, h)` places any of the 28 kinds; seasons advance every 15 placements; hazards toggle via `state.freeHazards` (default `true`); locked land is free (`landCost === 0`); all powers are usable freely via `useFreePower(state, id, args)` without holding or consuming cards.
+- **Storage (`src/storage.ts`):** per-mode save slots (`loadModeRun` / `saveModeRun`, classic shares legacy `'run'`), arcade progress (`loadArcadeProgress` / `recordArcadeResult`: stars, unlocked level, losses, chests, equipped relics, island per level), found districts, and endless best (`loadEndlessBest` / `recordEndlessBest`).

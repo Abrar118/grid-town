@@ -1,13 +1,27 @@
 import type { BuildingKind, GameEvent, GameState, Hex, Level, SeasonId } from '../core/types';
 import type { GraphicsSettings } from './graphics';
+import type { BoatView, FlagView, PersonView } from './people-types';
 
 export interface RendererCallbacks {
   /** Pointer moved over a hex (or off the island: null). `sea` is true for an open-sea hex (only while setSeaPicking(true)). */
   onHover(hex: Hex | null, screen: { x: number; y: number }, sea?: boolean): void;
   /** Left click on a hex (not fired after a camera drag). `sea` is true for an open-sea hex (only while setSeaPicking(true)). */
   onClick(hex: Hex, sea?: boolean): void;
+  /** Campaign: a click on a person (instead of onClick; `at` is the hex behind them), and the person under the pointer (after onHover). */
+  onPerson?(id: number, at: Hex | null): void;
+  onPersonHover?(id: number | null, screen: { x: number; y: number }): void;
+  /** Campaign battles: swords clash, a ship lands, the winners cheer. */
+  onBattleHit?(kind: 'clash' | 'land' | 'cheer'): void;
   /** Optional smoothed FPS report (~2 Hz). */
   onFps?(fps: number): void;
+}
+
+/** Everything a campaign shows: the islands, and who and what moves on and between them. */
+export interface CampaignScene {
+  state: GameState;
+  people: PersonView[];
+  boats: BoatView[];
+  flags: FlagView[];
 }
 
 /** Implemented by IslandRenderer in render/renderer.ts (Three.js). */
@@ -17,7 +31,7 @@ export interface RendererApi {
   /** Ghost preview of a building on a hex. kind or hex null hides it. */
   setGhost(kind: BuildingKind | null, hex: Hex | null, valid: boolean): void;
   /** Highlight hexes (e.g. cells whose score would change). Empty array clears. */
-  setHighlights(hexes: { at: Hex; delta: number }[]): void;
+  setHighlights(hexes: { at: Hex; delta: number; gold?: boolean }[]): void;
   /** Play effects for game events: pop-in, growth glow and sparkles, floating +N numbers, chain banner text in world. */
   playEvents(events: GameEvent[]): void;
   /** Season mood: lighting, tint, rain (monsoon), snow on tops (winter), flowers (spring). Animated transition. */

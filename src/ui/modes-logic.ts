@@ -1,53 +1,26 @@
-import type { GameMode, GameState, Hex } from '../core/types';
+import type { GameMode, GameState, Hex, StormStrike } from '../core/types';
 import {
   AGES,
-  BRIDGE_COST_PER_HEX,
   BUILDINGS,
   CHAPTERS,
   LEVELS,
   SEASONS,
+  STORMS,
+  bridgeCost,
   buildingName,
   currentAge,
   currentSeason,
   endlessTarget,
   gameMode,
   getLevel,
+  isRiddle,
   islandIds,
+  plural,
   straightBridgeSea,
   turnInSeason,
+  turnsLeft,
 } from '../core';
 import type { LevelDef } from '../core/levels';
-
-export interface MapNodePos {
-  x: number;
-  y: number;
-}
-
-/** Coordinates inside a 720x240 parchment sea-chart viewBox for a chapter's winding level path. */
-export function chapterNodePositions(count: number): MapNodePos[] {
-  if (count <= 0) return [];
-  if (count === 1) return [{ x: 360, y: 120 }];
-  const padX = 86;
-  const spanX = 720 - padX * 2;
-  const ys = [148, 86, 152, 84, 134];
-  return Array.from({ length: count }, (_, i) => ({
-    x: Math.round(padX + (spanX * i) / (count - 1)),
-    y: ys[i % ys.length],
-  }));
-}
-
-/** Returns the SVG path `d` attribute connecting the given map nodes with smooth curves. */
-export function windingPath(points: MapNodePos[]): string {
-  if (points.length < 2) return '';
-  let d = `M ${points[0].x} ${points[0].y}`;
-  for (let i = 1; i < points.length; i++) {
-    const p0 = points[i - 1];
-    const p1 = points[i];
-    const cx = Math.round((p0.x + p1.x) / 2);
-    d += ` C ${cx} ${p0.y}, ${cx} ${p1.y}, ${p1.x} ${p1.y}`;
-  }
-  return d;
-}
 
 /** Levels belonging to the given chapter (1..6). */
 export function chapterLevels(chapterId: number): LevelDef[] {
@@ -88,6 +61,16 @@ export interface HudBannerInfo {
   showPips: boolean;
 }
 
+const count = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+const STRIKE_VERB: Record<StormStrike, string> = { wither: 'withers', ignite: 'sets fire', freeze: 'freezes' };
+
+/** When the next storm strike lands and what it does; `here` words it for a marked hex. */
+export function strikeLine(strike: StormStrike, turns: number, here = false): string {
+  const when = turns <= 1 ? 'after your next card' : `in ${turns}${here ? ' turns' : ''}`;
+  return `${here ? 'Storm strikes here' : 'Strikes'} ${when}: ${STRIKE_VERB[strike]}`;
+}
+
 export function formatHudBanner(state: GameState): HudBannerInfo {
   const mode = gameMode(state);
   const season = currentSeason(state);
@@ -100,21 +83,26 @@ export function formatHudBanner(state: GameState): HudBannerInfo {
     const total = state.seasonTargets.length || 2;
     const target = state.seasonTargets[sIdx] ?? 0;
     const prefix = lvl ? `Lv ${lvl.id} \u00b7 ${lvl.name} \u00b7 ` : '';
+    const riddle = isRiddle(state);
     return {
-      primary: `${prefix}${season.name} \u00b7 ${age.name}`,
-      secondary: `S${sIdx + 1}/${total} \u00b7 Turn ${t}/${state.turnsPerSeason}`,
-      goalLabel: `${season.name} goal`,
+      primary: riddle ? `Riddle \u00b7 ${lvl!.name}` : `${prefix}${season.name} \u00b7 ${age.name}`,
+      secondary: riddle
+        ? `${count(state.hand.length, 'card')} left`
+        : (state.overtime ?? 0) > 0
+          ? `Borrowed time \u00b7 ${count(turnsLeft(state), 'turn')} left`
+          : `S${sIdx + 1}/${total} \u00b7 Turn ${t}/${state.turnsPerSeason}`,
+      goalLabel: riddle ? 'Riddle goal' : `${season.name} goal`,
       target,
       seasonIndex: sIdx,
       totalSeasons: total,
-      showPips: true,
+      showPips: !riddle,
     };
   }
 
   if (mode === 'endless') {
     const completed = state.seasonsCompleted ?? 0;
     const year = state.year ?? Math.floor(completed / 4) + 1;
-    const target = endlessTarget(completed);
+    const target = state.seasonTargets[completed] ?? endlessTarget(completed);
     return {
       primary: `Year ${year} \u00b7 ${season.name} \u00b7 ${age.name}`,
       secondary: `Turn ${t} / ${state.turnsPerSeason}`,
@@ -182,14 +170,7 @@ export function bridgeAvailable(state: GameState): boolean {
 export function bridgeCostBetween(state: GameState, from: Hex, to: Hex): number | null {
   const sea = straightBridgeSea(state.cells, from, to);
   if (!sea) return null;
-  return gameMode(state) === 'free' ? 0 : sea.length * BRIDGE_COST_PER_HEX;
-}
-
-function pluralizeName(name: string, count: number): string {
-  if (count === 1) return name;
-  if (name.endsWith('y') && !/[aeiou]y$/i.test(name)) return `${name.slice(0, -1)}ies`;
-  if (name.endsWith('s')) return name;
-  return `${name}s`;
+  return bridgeCost(state, sea.length);
 }
 
 /** Short label for each level objective condition inside the level card (independent of live state). */
@@ -200,7 +181,7 @@ export function describeLevelObjective(level: LevelDef): string[] {
         return `Reach ${c.amount} points`;
       case 'buildCount': {
         const name = buildingName(c.kind, c.minLevel ?? 1);
-        return `Have ${c.count} ${pluralizeName(name, c.count)}`;
+        return `Have ${c.count} ${plural(name, c.count)}`;
       }
       case 'connectAll':
         return 'Connect all islands';
@@ -232,6 +213,16 @@ export function describeLevelObjective(level: LevelDef): string[] {
         return `No ${BUILDINGS[c.kind].names[0]} standing at the end`;
       case 'allAges':
         return 'Build from every age (Stone to Modern)';
+      case 'grow':
+        return `Grow ${c.count} buildings`;
+      case 'chain':
+        return `Set off a chain of ${c.length}`;
+      case 'districts':
+        return c.count === 1 ? 'Form a district (3 matching buildings touching)' : `Form ${c.count} districts`;
+      case 'wishes':
+        return `Grant ${c.count} wishes`;
+      case 'calmStorm':
+        return `Calm ${level.storm ? STORMS[level.storm.id].name : 'the storm'}`;
     }
   });
 }

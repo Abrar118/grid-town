@@ -1,4 +1,5 @@
-import { ACHIEVEMENTS, AGES, BUILDINGS } from '../core';
+import { ACHIEVEMENTS, AGES, BUILDINGS, DISTRICTS } from '../core';
+import type { BuildingKind, DistrictInfo } from '../core/types';
 import type { ThumbnailFn, TitleInfo } from './api';
 import { CardEntry, cardsByAge } from './cards-data';
 import { el, esc, fitToScreen } from './dom';
@@ -199,5 +200,48 @@ export class AchievementsModal extends Page {
       return `<li class="${on ? 'earned' : ''}"><span class="gt-ach-mark" aria-hidden="true">${on ? '\u2713' : ''}</span><span><b>${esc(a.name)}</b><span class="visually-hidden">${on ? ' (earned)' : ' (not earned yet)'}</span> <span class="gt-ach-text">${esc(a.text)}</span>${unlock}</span></li>`;
     }).join('');
     this.body.innerHTML = `<ul class="gt-ach gt-ach-all">${rows}</ul>`;
+  }
+}
+
+/** A district belongs to the age of its newest building. */
+const districtAge = (d: DistrictInfo): number => Math.max(...d.kinds.map((k) => AGES.findIndex((a) => a.id === BUILDINGS[k].age)));
+
+/** The District Book: every district and its recipe. Found ones stand out; the rest are a list of goals. */
+export class DistrictsModal extends Page {
+  private run = 0;
+
+  constructor(parent: HTMLElement, private thumb: ThumbnailFn) {
+    super(parent, 'Collection', 'District Book', 'Close District Book');
+    this.card.classList.add('gt-districts');
+    this.body.tabIndex = 0;
+  }
+
+  protected fill(info: TitleInfo): void {
+    const found = new Set(info.districts);
+    this.sub.textContent = `${DISTRICTS.filter((d) => found.has(d.id)).length} of ${DISTRICTS.length} found`;
+    const card = (d: DistrictInfo): string => {
+      const on = found.has(d.id);
+      const pics = d.kinds.map((k) => `<img alt="" draggable="false" data-kind="${k}">`).join('');
+      return (
+        `<li class="gt-dist${on ? '' : ' unfound'}">` +
+        `<div class="gt-dist-head"><b>${esc(d.name)}<span class="visually-hidden">${on ? ' (found)' : ' (not found yet)'}</span></b><span class="gt-dist-bonus">+${d.bonus}</span></div>` +
+        `<div class="gt-dist-pics">${pics}</div>` +
+        `<p>${esc(d.kinds.map((k) => BUILDINGS[k].names[0]).join(' + '))}</p></li>`
+      );
+    };
+    this.body.innerHTML = AGES.map((a, i) => {
+      const list = DISTRICTS.filter((d) => districtAge(d) === i);
+      return list.length ? `<h3 class="gt-cards-age">${esc(a.name)}</h3><ul class="gt-dist-grid">${list.map(card).join('')}</ul>` : '';
+    }).join('');
+    this.body.scrollTop = 0;
+    this.loadThumbs(++this.run, [...this.body.querySelectorAll('img')]);
+  }
+
+  /** One picture per tick, like the Cards page. */
+  private loadThumbs(run: number, imgs: HTMLImageElement[], i = 0): void {
+    const img = imgs[i];
+    if (!img || run !== this.run) return;
+    img.src = this.thumb(img.dataset.kind as BuildingKind, 1);
+    window.setTimeout(() => this.loadThumbs(run, imgs, i + 1), 0);
   }
 }

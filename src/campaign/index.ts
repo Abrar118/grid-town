@@ -1,0 +1,10 @@
+export * from './types';
+export * from './data';
+export * from './rules';
+export { newCampaign, docksToward, WORLD_RADIUS } from './world';
+export { act } from './actions';
+export { endTurn } from './turn';
+export { winChance, bestStance, AIMS } from './war';
+export { rivalTurn, bestSite } from './rivals';
+export { view, peopleView, boatsView, flagsView, lookOf, personById } from './view';
+export { grownWorld } from './showcase';

@@ -4,28 +4,19 @@ import {
   bridgeAvailable,
   bridgeCostBetween,
   chapterLevels,
-  chapterNodePositions,
   chapterOfLevel,
   continueLabel,
   describeLevelObjective,
   formatHudBanner,
   levelSeasons,
   starText,
-  windingPath,
 } from '../src/ui/modes-logic';
 import { FREE_POWER_IDS, targetError, validTargets } from '../src/ui/powers-logic';
 import { blankState, terrain } from './helpers';
 
 describe('UI mode helpers', () => {
-  it('lays out chapter nodes along a smooth winding path', () => {
-    for (const ch of CHAPTERS) {
-      const lvls = chapterLevels(ch.id);
-      expect(lvls).toHaveLength(5);
-      const pts = chapterNodePositions(lvls.length);
-      expect(pts).toHaveLength(5);
-      for (let i = 1; i < pts.length; i++) expect(pts[i].x).toBeGreaterThan(pts[i - 1].x);
-      expect(windingPath(pts).startsWith(`M ${pts[0].x} ${pts[0].y}`)).toBe(true);
-    }
+  it('groups five levels per chapter', () => {
+    for (const ch of CHAPTERS) expect(chapterLevels(ch.id)).toHaveLength(5);
     expect(chapterOfLevel(1)).toBe(1);
     expect(chapterOfLevel(30)).toBe(6);
   });

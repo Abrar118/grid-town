@@ -5,7 +5,11 @@ import type { BuildingKind, Cell, GameEvent, GameState, Hex, Level, SeasonId } f
 import { currentAge, shipRoutes } from '../core/game';
 import { SeasonalMotes, Starfield } from './ambient';
 import { SeaLinks, type BridgeStyle } from './bridges';
-import type { RendererApi, RendererCallbacks, RendererV2, RendererV3 } from './api';
+import type { CampaignScene, RendererApi, RendererCallbacks, RendererV2, RendererV3 } from './api';
+import { BattleScene } from './battle';
+import { Flags } from './flags';
+import { Fleet } from './fleet';
+import type { BattleView } from './people-types';
 import { CellFx, Coins, Pulses } from './cellfx';
 import { createBuilding, type BuildCtx, type BuildingModel } from './buildings';
 import { SNAPSHOT_TOD, START_TOD, computeLook, makeLook, todAt } from './daynight';
@@ -23,6 +27,8 @@ import { SEASONS, cloneParams, mixParams, type SeasonParams } from './seasons';
 import { buildTerrain, type CellInfo, type TerrainScene } from './terrain';
 import { Walkers, planWalkers, type PlanCell } from './walkers';
 import { Footpaths } from './footpaths';
+import { MarvelFx, STRIKE_COLOR } from './marvels';
+import { DISTRICTS, MARVELS, STORMS } from '../core';
 
 /** Neutral tone mapping keeps colours saturated (ACES greyed them out); a touch less exposure stops greens going neon. */
 const EXPOSURE = 0.88;
@@ -35,6 +41,9 @@ const BUILD_SCALE = 1.25;
 const SEA_PLANE_Y = -0.25;
 /** Distance from the map centre to the farthest cell centre of a radius-5 island. */
 const CLASSIC_REACH = 5 * Math.sqrt(3);
+/** Starting camera angles: down from straight above, and around. */
+const VIEW_POLAR = 0.72;
+const VIEW_AZIMUTH = 0.45;
 /** Card-picture camera: distance and look-at point (tile centre, a little above the ground). */
 const THUMB_DIST = 4.6;
 const THUMB_LOOK = new THREE.Vector3(0, 0.55, 0);
@@ -111,7 +120,7 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
   private readonly seaLife = new SeaLife();
   private readonly rain = new Rain();
   private readonly dust = new ParticlePool(160, false);
-  private readonly sparks = new ParticlePool(300, true);
+  private readonly sparks = new ParticlePool(520, true);
   private readonly columns = new LightColumns();
   private readonly labels: FxLabels;
   private readonly cellFx = new CellFx();
@@ -149,6 +158,29 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
   private readonly walkers: Walkers;
   private readonly footpaths = new Footpaths();
   private readonly links = new SeaLinks(this.mats);
+  private readonly marvelFx = new MarvelFx(this.mats, (k) => {
+    const c = this.terrain?.byKey.get(k);
+    return c && { x: c.x, y: c.topY + c.lift + c.sink, z: c.z };
+  });
+  /** The campaign on screen, or null. */
+  private campaign: CampaignScene | null = null;
+  private readonly topOf = (k: string): { x: number; y: number; z: number } | undefined => {
+    const c = this.terrain?.byKey.get(k);
+    return c && { x: c.x, y: c.topY, z: c.z };
+  };
+  private readonly fleet = new Fleet(this.mats);
+  private readonly flags = new Flags(this.mats, this.topOf);
+  private readonly battle = new BattleScene(this.mats, this.topOf);
+  /** Campaign: clicks and hovers look for people first. */
+  pickPeople = false;
+  /** How far the picture is pushed up, as a share of the height, and to the right, as a share of the width. */
+  private nudge = 0.09;
+  private shift = 0;
+  private stormAt: Hex | undefined;
+  /** Where the camera is gliding to (see glideTo), or null. */
+  private glide: THREE.Vector3 | null = null;
+  /** Camera distance to glide to, or 0 to keep it. */
+  private glideDist = 0;
   /** Island ids that were cut off (not connected to home) in the last synced state. */
   private isoPrev = new Set<number>();
   /** 1 for classic (radius 5) maps; larger maps zoom out, widen the shadow box, fog and pan range by this factor. */
@@ -185,6 +217,10 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
   private hlPool: { group: THREE.Group; ring: THREE.Mesh; fill: THREE.Mesh }[] = [];
   private hlItems: { hex: Hex; group: THREE.Group }[] = [];
   private readonly hlMats = {
+    gold: [
+      new THREE.MeshBasicMaterial({ color: 0xffd048, transparent: true, opacity: 0.9, depthWrite: false, toneMapped: false }),
+      new THREE.MeshBasicMaterial({ color: 0xffd048, transparent: true, opacity: 0.24, depthWrite: false, toneMapped: false }),
+    ],
     plus: [
       new THREE.MeshBasicMaterial({ color: 0x59f08a, transparent: true, opacity: 0.9, depthWrite: false, toneMapped: false }),
       new THREE.MeshBasicMaterial({ color: 0x59f08a, transparent: true, opacity: 0.22, depthWrite: false, toneMapped: false }),
@@ -298,7 +334,8 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     // scene graph
     this.islandRoot.add(this.buildingsRoot, this.hlGroup, this.ghostRoot);
     this.ghostRoot.visible = false;
-    this.islandRoot.add(this.links.group, this.cellFx.group, this.pulses.group, this.coins.mesh, this.footpaths.group, this.walkers.group, this.fireflies.mesh);
+    this.islandRoot.add(this.links.group, this.cellFx.group, this.pulses.group, this.coins.mesh, this.footpaths.group, this.walkers.group, this.fireflies.mesh, this.marvelFx.group, this.fleet.group, this.flags.group, this.battle.group);
+    this.battle.onHit = (_x, _y, _z, kind) => this.callbacks.onBattleHit?.(kind);
     this.scene.add(this.islandRoot);
     this.rain.lines.position.set(0, 0, 0);
     this.scene.add(this.seaLife.group, this.stars.points, this.motes.points, this.rain.lines, this.dust.points, this.sparks.points, this.columns.group);
@@ -341,9 +378,11 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
 
   // ---------------------------------------------------------------- API
 
-  setState(state: GameState): void {
+  /** `stormAt` pins the storm boss to a hex (the world map) instead of over its marks. */
+  setState(state: GameState, stormAt?: Hex): void {
     if (state === this.lastState) return;
     this.lastState = state;
+    this.stormAt = stormAt;
     let sig = `${state.seed}:${state.radius}:`;
     for (const k in state.cells) sig += k + state.cells[k].terrain[0];
     const fresh = sig !== this.terrainSig;
@@ -363,6 +402,9 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     this.syncCells(state, fresh);
     this.syncLinks(state, fresh);
     this.cellFx.syncFire(state.cells, fresh);
+    this.marvelFx.sync(state, stormAt);
+    for (const k in state.cells) if (state.cells[k].marvel) t.decor.setHidden(k, true);
+    t.decor.commit();
     let changed = false;
     for (const k in state.cells) {
       const b = state.cells[k].building;
@@ -391,10 +433,55 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
       wsig += c.locked || this.isoPrev.has(c.islandId ?? 0) ? `${k}L;` : c.building ? `${k}${c.building.kind[0]}${c.building.level};` : '';
     }
     for (const b of state.bridges ?? []) wsig += `b${b.from.q},${b.from.r};`;
+    for (const p of this.campaign?.people ?? []) wsig += `p${p.id}${p.look.hat}${p.look.tool}${p.home.q},${p.home.r}>${p.work?.q},${p.work?.r};`;
     if (wsig !== this.walkSig) {
       this.walkSig = wsig;
       this.rebuildLife();
     }
+  }
+
+  /** Shows a campaign (its islands, people, ships and flags), or null to clear what only a campaign has. */
+  setCampaign(scene: CampaignScene | null): void {
+    this.campaign = scene;
+    if (scene) {
+      this.setState(scene.state);
+      this.fleet.setBoats(scene.boats, scene.state.cells);
+      this.flags.set(scene.flags);
+      return;
+    }
+    this.battle.skip();
+    this.fleet.setBoats([], {});
+    this.fleet.reset();
+    this.flags.set([]);
+    this.walkers.select(null);
+    this.pickPeople = false;
+    this.walkSig = '';
+  }
+
+  /** Rings a person of the campaign. */
+  selectPerson(id: number | null): void {
+    this.walkers.select(id);
+  }
+
+  /** Plays a landing on the shore. Returns how many seconds it takes. */
+  playBattle(b: BattleView): number {
+    return this.battle.play(b, this.time);
+  }
+
+  skipBattle(): void {
+    this.battle.skip();
+  }
+
+  /** The title screen: the camera circles slowly, with the picture pushed aside (`shift`: share of the width) to leave room for the menu. */
+  setShowcase(on: boolean, shift = 0): void {
+    this.shift = on ? shift : 0;
+    this.controls.autoRotate = on && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+    this.controls.autoRotateSpeed = 0.22;
+    this.offsetView();
+  }
+
+  private offsetView(): void {
+    this.camera.setViewOffset(this.width, this.height, Math.round(-this.width * this.shift), Math.round(this.height * this.nudge), this.width, this.height);
   }
 
   /** Time of day (0..1, 0 = midnight). Pass null to go back to the real-time cycle. For tuning and tests. */
@@ -477,7 +564,7 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
         const st = this.lastState;
         this.terrainSig = '';
         this.lastState = null;
-        this.setState(st);
+        this.setState(st, this.stormAt);
         this.introT0 = savedIntro;
         if (this.time - this.introT0 >= 1) {
           this.islandRoot.scale.setScalar(1);
@@ -536,7 +623,8 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     return m;
   }
 
-  setHighlights(hexes: { at: Hex; delta: number }[]): void {
+  /** Green for a gain, red for a loss, gold for a suggestion. */
+  setHighlights(hexes: { at: Hex; delta: number; gold?: boolean }[]): void {
     for (const it of this.hlItems) it.group.visible = false;
     this.hlItems = [];
     if (!this.terrain) return;
@@ -558,7 +646,7 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
         slot = { group: g, ring, fill };
         this.hlPool.push(slot);
       }
-      const m = h.delta > 0 ? this.hlMats.plus : this.hlMats.minus;
+      const m = h.gold ? this.hlMats.gold : h.delta > 0 ? this.hlMats.plus : this.hlMats.minus;
       slot.ring.material = m[0];
       slot.fill.material = m[1];
       slot.group.position.set(c.x, c.topY + c.lift + 0.03, c.z);
@@ -622,6 +710,20 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
           break;
         case 'islandRaised':
           this.raiseFx(ev.cells, ev.at);
+          break;
+        case 'district':
+          this.districtFx(ev.id, ev.at, ev.bonus);
+          break;
+        case 'marvel':
+          this.marvelBurst(ev.at, MARVELS[ev.id].name);
+          break;
+        case 'stormStrike':
+          this.marvelFx.play(ev);
+          for (const h of ev.hits) this.strikeFx(h.at, STRIKE_COLOR[ev.strike], h.result === 'sheltered');
+          break;
+        case 'stormCalmed':
+          this.labels.add(new THREE.Vector3(0, 3, 0), `${STORMS[ev.id].name} is calm!<small>+${ev.bonus}</small>`, 'fx-chain', born, 700, 2600, 26, true);
+          this.fireworks(5);
           break;
         case 'chain':
           this.labels.add(new THREE.Vector3(0, 2.4, 0), `Chain \u00d7${ev.length}!<small>+${ev.bonus}</small>`, 'fx-chain', born, (ev.length * 0.35 + 0.15) * 1000, 1900, 26, true);
@@ -730,6 +832,7 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     this.flushLeaving(false);
     this.cellFx.dispose();
     this.pulses.dispose();
+    this.marvelFx.dispose();
     this.coins.dispose();
     this.terrain?.dispose();
     this.sea?.dispose();
@@ -744,6 +847,9 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     this.walkers.dispose();
     this.footpaths.dispose();
     this.links.dispose();
+    this.fleet.dispose();
+    this.flags.dispose();
+    this.battle.dispose();
     this.fireflies.dispose();
     this.labels.dispose();
     this.postFx.apply(this.renderer, false);
@@ -756,7 +862,7 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     this.hoverMat.dispose();
     this.pickProxyGeo.dispose();
     this.pickProxyMat.dispose();
-    for (const m of [...this.hlMats.plus, ...this.hlMats.minus]) m.dispose();
+    for (const m of Object.values(this.hlMats).flat()) m.dispose();
     this.puffGeom.dispose();
     this.mats.dispose();
     if (this.thumbRenderer) {
@@ -787,6 +893,8 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     for (const e of [...this.entries.values()]) this.removeEntry(e);
     this.flushLeaving(false);
     this.pending.clear();
+    this.marvelFx.clear();
+    this.glide = null;
     this.walkers.clear();
     this.walkSig = '';
     this.setHighlights([]);
@@ -1093,6 +1201,162 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     return new THREE.Vector3(x, (c ? c.topY : 0.3) + up, z);
   }
 
+  /** Back to the starting view, centred on the map. `half` = [width, depth] in world units that must fit from the centre out. */
+  recenter(half?: [number, number], nudge = 0.09): void {
+    this.glide = null;
+    this.nudge = nudge;
+    this.shift = 0;
+    this.offsetView();
+    this.controls.target.set(0, 0.3, 0);
+    this.fitCamera();
+    if (!half) return;
+    const t = Math.tan((this.camera.fov * Math.PI) / 360);
+    const dist = Math.max(half[0] / (t * (this.width / this.height)), half[1] / t);
+    const from = this.tmpOffset.subVectors(this.camera.position, this.controls.target).normalize();
+    this.camera.position.copy(this.controls.target).addScaledVector(from, Math.min(dist, this.controls.maxDistance));
+    this.controls.update();
+  }
+
+  /** Starting view that shows all the land inside the free part of the screen (`inset`: pixels covered by panels on each side). */
+  frameLand(inset: { top: number; right: number; bottom: number; left: number }): void {
+    const list = this.terrain?.list;
+    if (!list?.length) return;
+    this.glide = null;
+    const w = this.width - inset.left - inset.right;
+    const h = this.height - inset.top - inset.bottom;
+    this.shift = (inset.left - inset.right) / 2 / this.width;
+    this.nudge = (inset.bottom - inset.top) / 2 / this.height;
+    this.offsetView();
+    const min = 13;
+    const max = this.controls.maxDistance;
+    const v = new THREE.Vector3();
+    const place = (az: number, dist: number, x: number, z: number): void => {
+      this.controls.target.set(x, 0.3, z);
+      this.camera.position.set(x + dist * Math.sin(VIEW_POLAR) * Math.sin(az), 0.3 + dist * Math.cos(VIEW_POLAR), z + dist * Math.sin(VIEW_POLAR) * Math.cos(az));
+      this.camera.lookAt(this.controls.target);
+      this.camera.updateMatrixWorld();
+    };
+    const solve = (az: number, cells = list): { az: number; dist: number; x: number; z: number } => {
+      let dist = 24 * this.viewScale;
+      let x = 0;
+      let z = 0;
+      // Each pass measures the land on screen, then moves and zooms to fit; four passes are enough.
+      for (let i = 0; i < 5; i++) {
+        place(az, dist, x, z);
+        let [x0, x1, y0, y1] = [Infinity, -Infinity, Infinity, -Infinity];
+        for (const c of cells) {
+          for (const [dx, dy, dz] of [[-1, 0, 0], [1, 0, 0], [0, 0, -1], [0, 0, 1], [0, 0.9, 0]]) {
+            v.set(c.x + dx, c.topY + dy, c.z + dz).project(this.camera);
+            x0 = Math.min(x0, v.x);
+            x1 = Math.max(x1, v.x);
+            y0 = Math.min(y0, v.y);
+            y1 = Math.max(y1, v.y);
+          }
+        }
+        const scale = Math.max(((x1 - x0) / 2) * (this.width / w), ((y1 - y0) / 2) * (this.height / h));
+        // Screen centre of the land, as a step on the ground from the centre of the free area.
+        const half = dist * Math.tan((this.camera.fov * Math.PI) / 360);
+        const right = ((x0 + x1) / 2 - 2 * this.shift) * half * this.camera.aspect;
+        const back = (-((y0 + y1) / 2 - 2 * this.nudge) * half) / Math.cos(VIEW_POLAR);
+        x += right * Math.cos(az) + back * Math.sin(az);
+        z += -right * Math.sin(az) + back * Math.cos(az);
+        dist = clamp(dist * scale, min, max);
+      }
+      return { az, dist, x, z };
+    };
+    let best = solve(VIEW_AZIMUTH);
+    // A tall screen may turn the view when that shows the land clearly bigger.
+    if (this.height > this.width) {
+      for (const turn of [-1, 1, -2, 2, 3]) {
+        const o = solve(VIEW_AZIMUTH + (turn * Math.PI) / 6);
+        if (o.dist < best.dist * 0.88) best = o;
+      }
+    }
+    place(best.az, best.dist, best.x, best.z);
+    this.controls.update();
+    // Hexes too small to tap: after a look at the whole map, glide down to the land that is already open.
+    const hexPx = (Math.sqrt(3) * this.height) / (2 * best.dist * Math.tan((this.camera.fov * Math.PI) / 360));
+    const open = list.filter((c) => !c.locked);
+    if (hexPx > 40 || !open.length || open.length === list.length) return;
+    const home = solve(best.az, open);
+    place(best.az, best.dist, best.x, best.z);
+    this.controls.update();
+    const from = this.camera.position.clone();
+    this.timers.push({
+      at: this.time + 1.6,
+      fn: () => {
+        if (this.camera.position.distanceTo(from) > 0.05) return; // the player has moved the view already
+        this.glide = new THREE.Vector3(home.x, 0.3, home.z);
+        this.glideDist = Math.max(home.dist, best.dist * 0.55);
+      },
+    });
+  }
+
+  /** A beam of light on a hex (a hint, an islet just reached). */
+  beacon(hex: Hex): void {
+    const p = this.worldTop(hex, 0);
+    this.columns.add(p.x, p.y, p.z, this.time);
+    this.pulses.ring({ x: p.x, y: p.y + 0.06, z: p.z, color: 0xffd35a, t0: this.time, dur: 1.1, s0: 0.5, s1: 1.4, opacity: 1 });
+  }
+
+  /** Smoothly centres the view on a hex (null keeps the current view), from `dist` away if given. */
+  glideTo(hex: Hex | null, dist = 0): void {
+    this.glide = hex ? this.worldTop(hex, 0) : null;
+    this.glideDist = dist;
+  }
+
+  private districtFx(id: string, at: Hex[], bonus: number): void {
+    const mid = new THREE.Vector3();
+    at.forEach((h, i) => {
+      const p = this.worldTop(h, 0);
+      mid.add(p);
+      this.pulses.ring({ x: p.x, y: p.y + 0.06, z: p.z, color: 0xffd35a, t0: this.time + 0.45 + i * 0.12, dur: 1.2, s0: 0.95, s1: 1.02, opacity: 1 });
+      this.pulses.ring({ x: p.x, y: p.y + 0.08, z: p.z, color: 0xfff0b8, t0: this.time + 0.6 + i * 0.12, dur: 1.2, s0: 0.9, s1: 0.9, opacity: 0.8, rise: 0.8 });
+    });
+    mid.multiplyScalar(1 / at.length);
+    this.labels.add(mid.clone().setY(mid.y + 1.5), `${DISTRICTS.find((d) => d.id === id)?.name ?? ''}<small>+${bonus}</small>`, 'fx-chain fx-district', this.time, 550, 2300, 30, true);
+    this.timers.push({ at: this.time + 0.6, fn: () => this.burst(mid.x, mid.y + 0.9, mid.z, [0xffd86b, 0xfff3c4], 26, 1.5) });
+  }
+
+  private marvelBurst(at: Hex, name: string): void {
+    const p = this.worldTop(at, 0.4);
+    this.labels.add(p.clone().setY(p.y + 0.9), name, 'fx-plus', this.time, 420, 1700, 60);
+    this.timers.push({ at: this.time + 0.35, fn: () => this.burst(p.x, p.y, p.z, [0x9ff5e2, 0xffe7a0], 22, 1.6) });
+  }
+
+  private strikeFx(at: Hex, color: number, sheltered: boolean): void {
+    const p = this.worldTop(at, 0);
+    if (sheltered) {
+      this.pulses.dome({ x: p.x, y: p.y, z: p.z, color: 0xffc94d, t0: this.time, dur: 1.2, s0: 0.65, s1: 1.1, opacity: 0.4 });
+      this.labels.add(p.clone().setY(p.y + 0.9), 'Sheltered', 'fx-plus', this.time, 150, 1300, 50);
+      return;
+    }
+    this.pulses.ring({ x: p.x, y: p.y + 0.06, z: p.z, color, t0: this.time, dur: 0.7, s0: 0.4, s1: 1.5, opacity: 1 });
+    this.burst(p.x, p.y + 0.2, p.z, [color, 0xffffff], 20, 1.8);
+    const c = this.terrain?.byKey.get(keyOf(at.q, at.r));
+    if (c) this.puffDust(c);
+  }
+
+  private burst(x: number, y: number, z: number, colors: number[], n: number, speed: number): void {
+    const cols = colors.map((c) => new THREE.Color(c));
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const up = Math.random() * 2 - 0.5;
+      const sp = speed * (0.6 + Math.random() * 0.6);
+      this.sparks.emit({ x, y, z, vx: Math.cos(a) * sp, vy: up * sp, vz: Math.sin(a) * sp, life: 0.8 + Math.random() * 0.6, s0: 0.17, s1: 0.02, color: cols[i % cols.length], alpha: 1, gravity: 1.6, drag: 0.9 });
+    }
+  }
+
+  /** A few rockets over the town, for wins and calmed storms. */
+  fireworks(count = 7): void {
+    const palette = [[0xffd86b, 0xfff3c4], [0xff8f6b, 0xffd2b0], [0x7fe8d8, 0xd8fff6], [0xc7a0ff, 0xf0e0ff], [0x8fd0ff, 0xe0f4ff]];
+    for (let i = 0; i < count; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const r = 1.5 + Math.random() * 4.5;
+      this.timers.push({ at: this.time + 0.3 + i * 0.38, fn: () => this.burst(Math.cos(a) * r, 3.2 + Math.random() * 1.8, Math.sin(a) * r, palette[i % palette.length], 42, 2.6) });
+    }
+  }
+
   private puffDust(c: CellInfo): void {
     const col = new THREE.Color(0xeadfc8);
     for (let i = 0; i < 10; i++) {
@@ -1369,12 +1633,29 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     return this.todOverride ?? todAt(this.time, START_TOD);
   }
 
+  /** On a big map one shadow box over everything would be blurry, so the box follows the camera and grows with its distance. */
+  private aimShadows(): void {
+    const at = this.controls.target;
+    const half = clamp(Math.ceil((this.camera.position.distanceTo(at) * 0.62) / 4) * 4, 13, 13 * this.viewScale);
+    this.sun.target.position.set(Math.round(at.x / 2) * 2, 0, Math.round(at.z / 2) * 2);
+    // Farther back along the same ray, so a wide box still starts in front of everything.
+    this.sun.position.multiplyScalar(half / 13).add(this.sun.target.position);
+    const sc = this.sun.shadow.camera;
+    if (sc.right === half) return;
+    sc.left = sc.bottom = -half;
+    sc.right = sc.top = half;
+    sc.far = 50 * (half / 13);
+    sc.updateProjectionMatrix();
+  }
+
   /** Season palette modulated by the time of day: lights, sky, fog, sea, clouds, beam, night uniform. */
   private applyLook(tod: number): void {
     const L = this.look;
     const p = this.seasonCur;
     computeLook(L, p, tod);
     this.sun.position.copy(L.lightPos);
+    this.sun.target.position.set(0, 0, 0);
+    if (this.viewScale > 1.6) this.aimShadows();
     this.sun.color.copy(L.lightColor);
     this.sun.intensity = L.lightIntensity;
     // keep the penumbra a similar world size across shadow-map resolutions (soft diorama shadows)
@@ -1437,17 +1718,13 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
       for (const h of b.sea) if (this.links.deckAt(keyOf(h.q, h.r))) cells.push({ q: h.q, r: h.r, walkable: true });
     }
     if (this.links.animating) revealing = true;
-    const plans = planWalkers(cells, this.seed, this.walkers.destinations());
-    this.walkers.rebuild(
-      plans,
-      (key) => {
-        const c = t.byKey.get(key);
-        if (!c) return this.links.deckAt(key) ? { ...this.links.deckAt(key)!, building: false } : undefined;
-        return { x: c.x, y: c.topY, z: c.z, building: !!this.lastState?.cells[key]?.building };
-      },
-      this.seed,
-      this.time,
-    );
+    const cellAt = (key: string): { x: number; y: number; z: number; building: boolean } | undefined => {
+      const c = t.byKey.get(key);
+      if (!c) return this.links.deckAt(key) ? { ...this.links.deckAt(key)!, building: false } : undefined;
+      return { x: c.x, y: c.topY, z: c.z, building: !!this.lastState?.cells[key]?.building };
+    };
+    if (this.campaign) this.walkers.setPeople(this.campaign.people, cells, cellAt, this.seed, this.time);
+    else this.walkers.rebuild(planWalkers(cells, this.seed, this.walkers.destinations()), cellAt, this.seed, this.time);
     this.fireflies.setSources(spots, this.seed);
     this.footpaths.setTerrain((key) => {
       const c = t.byKey.get(key);
@@ -1464,7 +1741,7 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
 
   private readonly clampPan = (): void => {
     const t = this.controls.target;
-    const MAX = 6.5 * this.viewScale * (this.wideView ? 1.8 : 1);
+    const MAX = this.campaign ? CLASSIC_REACH * this.viewScale : 6.5 * this.viewScale * (this.wideView ? 1.8 : 1);
     const r = Math.hypot(t.x, t.z);
     let dx = 0;
     let dz = 0;
@@ -1487,12 +1764,10 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     const t = Math.tan((this.camera.fov * Math.PI) / 360);
     const aspect = this.width / this.height;
     const dist = Math.min(34 * this.viewScale, Math.max(7.8 / t, 10.5 / (t * Math.min(aspect, 2.2))) * 1.2 * this.viewScale);
-    const polar = 0.72;
-    const az = 0.45;
     this.camera.position.set(
-      this.controls.target.x + dist * Math.sin(polar) * Math.sin(az),
-      this.controls.target.y + dist * Math.cos(polar),
-      this.controls.target.z + dist * Math.sin(polar) * Math.cos(az),
+      this.controls.target.x + dist * Math.sin(VIEW_POLAR) * Math.sin(VIEW_AZIMUTH),
+      this.controls.target.y + dist * Math.cos(VIEW_POLAR),
+      this.controls.target.z + dist * Math.sin(VIEW_POLAR) * Math.cos(VIEW_AZIMUTH),
     );
     this.controls.update();
   }
@@ -1509,13 +1784,14 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     // Nudge the island up so the card hand at the bottom covers less of it.
-    this.camera.setViewOffset(w, h, 0, Math.round(h * 0.09), w, h);
+    this.offsetView();
     this.camera.updateProjectionMatrix();
     const px = this.renderer.domElement.height / (2 * Math.tan((this.camera.fov * Math.PI) / 360));
     this.dust.setScale(px);
     this.sparks.setScale(px);
     this.motes.setScale(px);
     this.stars.setDpr(dpr);
+    this.applyViewRange();
     if (first) this.fitCamera();
   }
 
@@ -1559,7 +1835,8 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
 
   /** Island aiming zooms out 1.8x further (camera range, fog, pan limit) so open sea is visible. */
   private applyViewRange(): void {
-    const k = this.viewScale * (this.wideView ? 1.8 : 1);
+    // A narrow screen has to stand further back to see the same width.
+    const k = this.viewScale * (this.wideView ? 1.8 : 1) * Math.max(1, (0.8 * this.height) / this.width);
     this.controls.maxDistance = 36 * k;
     this.fogObj.near = 45 * k;
     this.fogObj.far = 125 * k;
@@ -1645,7 +1922,9 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     if (!d || d.button !== 0 || wasDrag) return;
     if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > DRAG_PX) return;
     const c = this.pick(e.clientX, e.clientY);
-    if (c) this.callbacks.onClick({ q: c.q, r: c.r });
+    const person = this.pickPeople ? this.walkers.personAt(this.raycaster) : null;
+    if (person !== null) this.callbacks.onPerson?.(person, c && { q: c.q, r: c.r });
+    else if (c) this.callbacks.onClick({ q: c.q, r: c.r });
     else if (this.seaPicking) {
       const sea = this.pickSea(e.clientX, e.clientY);
       if (sea) this.callbacks.onClick(sea, true);
@@ -1695,7 +1974,7 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
       this.tmpFwd.y = 0;
       if (this.tmpFwd.lengthSq() > 1e-6) this.tmpFwd.normalize();
       this.tmpRight.set(-this.tmpFwd.z, 0, this.tmpFwd.x);
-      const speed = 9.5 * dt;
+      const speed = 9.5 * dt * clamp(this.camera.position.distanceTo(target) / 24, 1, 3);
       const dx = (this.tmpRight.x * this.camPanX - this.tmpFwd.x * this.camPanZ) * speed;
       const dz = (this.tmpRight.z * this.camPanX - this.tmpFwd.z * this.camPanZ) * speed;
       target.x += dx;
@@ -1751,9 +2030,26 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
       const rect = this.container.getBoundingClientRect();
       const sea = !c && this.seaPicking ? this.pickSea(this.pointerX, this.pointerY) : null;
       this.callbacks.onHover(c ? { q: c.q, r: c.r } : sea, { x: this.pointerX - rect.left, y: this.pointerY - rect.top }, !!sea);
+      if (this.pickPeople) this.callbacks.onPersonHover?.(this.walkers.personAt(this.raycaster), { x: this.pointerX - rect.left, y: this.pointerY - rect.top });
     }
 
     this.updateCameraKeys(dt);
+    if (this.glide) {
+      const target = this.controls.target;
+      const k = Math.min(1, dt * 3.2);
+      const dx = (this.glide.x - target.x) * k;
+      const dz = (this.glide.z - target.z) * k;
+      target.x += dx;
+      target.z += dz;
+      this.camera.position.x += dx;
+      this.camera.position.z += dz;
+      this.clampPan();
+      this.tmpOffset.subVectors(this.camera.position, target);
+      const d = this.tmpOffset.length();
+      const dd = this.glideDist ? (this.glideDist - d) * k : 0;
+      if (dd) this.camera.position.copy(target).addScaledVector(this.tmpOffset, (d + dd) / d);
+      if (this.dragged || Math.hypot(dx, dz) + Math.abs(dd) < 0.001) this.glide = null;
+    }
     this.controls.update();
     this.update(dt);
     if (this.native) {
@@ -1784,6 +2080,9 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     this.walkers.update(dt, time, night);
     this.footpaths.update(dt);
     this.links.update(dt, time);
+    this.fleet.update(dt, time);
+    this.flags.update(time);
+    this.battle.update(dt, time);
     const sp = this.seasonCur;
     this.fireflies.update(time, smoothstep(0.35, 0.85, night) * (1 - sp.rain * 0.85) * (1 - clamp(sp.snow / 0.55)));
 
@@ -1916,6 +2215,7 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     this.sparks.update(dt);
     this.columns.update(time);
     this.cellFx.update(time);
+    this.marvelFx.update(time, dt, this.camera);
     this.pulses.update(time);
     this.coins.update(dt);
   }

@@ -56,6 +56,7 @@ describe('arcade level data', () => {
       expect(lvl.seasonTargets).toHaveLength(2);
       expect(lvl.seasonTargets[1]).toBeGreaterThan(lvl.seasonTargets[0]);
       expect(lvl.starThresholds[0]).toBe(lvl.seasonTargets[1]);
+      expect(lvl.seeds).toHaveLength(3);
       expect(lvl.starThresholds[1]).toBeGreaterThan(lvl.starThresholds[0]);
       expect(lvl.starThresholds[2]).toBeGreaterThan(lvl.starThresholds[1]);
       expect(lvl.objective.length).toBeGreaterThan(0);
@@ -206,7 +207,7 @@ describe('arcade run rules, objectives, and stars', () => {
 
     // End season 2 with 3-star score
     const lvl = getLevel(1)!;
-    s = { ...s, turn: 15, growthBonus: lvl.starThresholds[2] + 5, score: lvl.starThresholds[2] + 5 };
+    s = { ...s, turn: 15, stats: { ...s.stats, grown: 5 }, growthBonus: lvl.starThresholds[2] + 5, score: lvl.starThresholds[2] + 5 };
     const slot2 = s.hand.findIndex((c) => Object.values(s.cells).some((cell2) => canPlace(s, cell2, c.kind)));
     const cell2 = Object.values(s.cells).find((c) => canPlace(s, c, s.hand[slot2].kind))!;
     const end = place(s, slot2, cell2);
@@ -214,9 +215,9 @@ describe('arcade run rules, objectives, and stars', () => {
     expect(arcadeStars(end.state)).toBe(3);
   });
 
-  it('loses early if season 1 target is missed', () => {
+  it('loses early if season 1 target is missed and borrowed time is spent', () => {
     let s = newGame(2, { mode: 'arcade', levelId: 5 });
-    s = { ...s, turn: 7, growthBonus: -50 };
+    s = { ...s, turn: 7, growthBonus: -500, overtimeUsed: true };
     const cell = Object.values(s.cells).find((c) => canPlace(s, c, s.hand[0].kind))!;
     const res = place(s, 0, cell);
     expect(res.state.phase).toBe('lost');
@@ -225,7 +226,7 @@ describe('arcade run rules, objectives, and stars', () => {
 
   it('loses on final turn if score target is met but objective is incomplete', () => {
     let s = newGame(3, { mode: 'arcade', levelId: 6 }); // connect 2 islands
-    s = { ...s, turn: 15, seasonsCompleted: 1, seasonIndex: 3, growthBonus: 200 };
+    s = { ...s, turn: 15, seasonStart: 8, seasonsCompleted: 1, seasonIndex: 3, growthBonus: 200, overtimeUsed: true };
     const cell = Object.values(s.cells).find((c) => canPlace(s, c, s.hand[0].kind))!;
     const res = place(s, 0, cell);
     expect(res.state.phase).toBe('lost');
@@ -248,9 +249,10 @@ describe('endless mode', () => {
     expect(endlessTarget(1)).toBe(SEASON_TARGETS[1]);
     expect(endlessTarget(2)).toBe(SEASON_TARGETS[2]);
     expect(endlessTarget(3)).toBe(SEASON_TARGETS[3]);
-    expect(endlessTarget(4)).toBe(380 + 121);
-    expect(endlessTarget(5)).toBe(380 + 242);
-    expect(endlessTarget(8)).toBe(endlessTarget(7) + 133);
+    // The last step (480 - 320 = 160) grows 10% a year.
+    expect(endlessTarget(4)).toBe(480 + 176);
+    expect(endlessTarget(5)).toBe(480 + 352);
+    expect(endlessTarget(8)).toBe(endlessTarget(7) + 194);
   });
 
   it('cycles past Winter into Year 2 and keeps Modern age', () => {

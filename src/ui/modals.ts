@@ -1,10 +1,44 @@
-import type { GameState } from '../core/types';
-import { POLICIES, SEASONS, endlessTarget, gameMode, getLevel, objectiveProgress } from '../core';
-import { PRESET_LABELS } from '../render/graphics';
+import type { DistrictId, GameState } from '../core/types';
+import { LEVELS, POLICIES, SEASONS, endlessTarget, gameMode, getLevel, objectiveProgress, type ObjectiveCondition } from '../core';
 import type { StartMode, RunSummary, ThumbnailFn, TitleInfo, UIHandlers } from './api';
-import { AchievementsModal, CardsModal } from './collection';
+import { AchievementsModal, CardsModal, DistrictsModal } from './collection';
 import { ICON, el, esc, fitToScreen } from './dom';
+import { HELP_AFTER, SAIL_AFTER, chapterStars, nextChest } from './journey';
 import { starText } from './modes-logic';
+import { chestIcon } from './relic-icons';
+import { TitleScreen } from './title';
+
+const STAR = `<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 2.500l4 8.600 9.400 1.100-7 6.400 1.900 9.300L16 23.200l-8.300 4.700 1.900-9.300-7-6.400 9.400-1.100z"/></svg>`;
+
+const SCORE_TIP = 'Look for a hex that touches several good neighbours before you play a card.';
+const BRIDGE_TIP = 'Save a few coins early for a bridge, and aim it across the narrowest water.';
+const TIPS: Record<ObjectiveCondition['type'], string> = {
+  score: SCORE_TIP,
+  buildCount: 'Start on the goal buildings early, then give them the neighbours they like so they grow.',
+  connectAll: BRIDGE_TIP,
+  connectN: BRIDGE_TIP,
+  minBridges: BRIDGE_TIP,
+  shipRoutes: 'A Harbor on the shore opens a ship route. Keep a good coast hex free for it.',
+  kindOnEachIsland: 'Save one spot on every island before you fill up your home island.',
+  surviveHazard: 'Watch the warnings, and keep your best buildings away from the trouble.',
+  distinctKinds: 'Mix it up. A new kind of building counts for more here than another of the same.',
+  coins: 'Hold on to your coins near the end. Land and rerolls can wait.',
+  noCottageDrop: 'Give your cottages quiet, friendly neighbours so none of them loses a level.',
+  noSmokeOnCottages: 'Keep smoky buildings well away from your cottages.',
+  noKind: 'Check which building the goal leaves out, and do not let one stay standing.',
+  allAges: 'Keep at least one building from every age standing.',
+  grow: 'Hover a building to see what it needs to grow, then bring it those neighbours.',
+  chain: 'Set up buildings that are one neighbour short, then play the card that sets them all off.',
+  districts: 'Three matching buildings that touch make a district. Plan the corners first.',
+  wishes: 'Check the speech bubbles and grant the wish that runs out soonest.',
+  calmStorm: 'Growth, districts and granted wishes all wear the storm down.',
+};
+
+/** One suggestion for the loss screen: the first goal left undone, else the score. `done` lines up with `objective`. */
+export function loseTip(objective: ObjectiveCondition[], done: boolean[]): string {
+  const missed = objective[done.indexOf(false)];
+  return missed ? TIPS[missed.type] : SCORE_TIP;
+}
 
 function layer(cls: string): HTMLElement {
   const l = el('div', `gt-layer ${cls}`);
@@ -39,28 +73,24 @@ export class Modals {
   private info: TitleInfo | null = null;
   private cards: CardsModal;
   private achievements: AchievementsModal;
+  private districts: DistrictsModal;
+  private screen: TitleScreen;
   titleVisible = false;
 
   constructor(parent: HTMLElement, private handlers: UIHandlers, private onOpenSettings: () => void, thumb: ThumbnailFn) {
     parent.append(this.policy, this.over, this.title);
     this.cards = new CardsModal(parent, thumb);
     this.achievements = new AchievementsModal(parent);
-    this.title.innerHTML = `
-      <div class="gt-title-card gt-paper" role="dialog" aria-label="Grid Town">
-        <div class="gt-label">A cozy island puzzle</div>
-        <h1 class="gt-brush gt-title-banner"><span>Grid Town</span></h1>
-        <ol class="gt-howto">
-          <li>Play a card onto an empty hex. Every building scores from its neighbours.</li>
-          <li>The right neighbours make buildings grow, and growth can chain.</li>
-          <li>Reach each season's score target to keep the town alive.</li>
-        </ol>
-        <div class="gt-best" data-slot="best"></div>
-        <div class="gt-btn-row gt-title-actions" data-slot="btns"></div>
-      </div>`;
+    this.districts = new DistrictsModal(parent, thumb);
+    this.screen = new TitleScreen(this.title);
     this.title.addEventListener('click', (e) => {
       const t = e.target as HTMLElement;
       if (t.closest('[data-act="ach"]')) {
         this.achievements.setOpen(true, this.info!);
+        return;
+      }
+      if (t.closest('[data-act="districts"]')) {
+        this.openDistricts(this.info!.districts);
         return;
       }
       if (t.closest('[data-act="cards"]')) {
@@ -69,6 +99,11 @@ export class Modals {
       }
       if (t.closest('[data-act="gfx"]')) {
         this.onOpenSettings();
+        return;
+      }
+      if (t.closest('[data-act="campaign"]')) {
+        this.hideTitle();
+        this.handlers.onOpenCampaign();
         return;
       }
       if (t.closest('[data-act="arcade"]')) {
@@ -84,8 +119,7 @@ export class Modals {
       if (!b) return;
       // Starting over deletes the saved town, so it takes a second click.
       if (b.dataset.mode?.endsWith('-new') && !b.classList.contains('armed')) {
-        b.classList.add('armed');
-        b.textContent = 'Replace old town?';
+        this.screen.arm(b);
         return;
       }
       this.hideTitle();
@@ -95,6 +129,24 @@ export class Modals {
     this.over.addEventListener('click', (e) => {
       const t = e.target as HTMLElement;
       const act = t.closest<HTMLElement>('[data-over]')?.dataset.over;
+      if (act === 'island') {
+        this.summary = null;
+        this.handlers.onNewIsland();
+        return;
+      }
+      if (act === 'help') {
+        const id = this.lastState?.levelId;
+        this.summary = null;
+        if (id !== undefined) this.handlers.onPlayLevel(id, true);
+        return;
+      }
+      if (act === 'back' || act === 'sail') {
+        this.summary = null;
+        show(this.over, false);
+        if (act === 'back') this.handlers.onStepBack();
+        else this.handlers.onSailPast();
+        return;
+      }
       if (act === 'next') {
         this.summary = null;
         this.handlers.onNextLevel();
@@ -128,56 +180,35 @@ export class Modals {
     });
   }
 
-  private slot(name: string): HTMLElement {
-    return this.title.querySelector<HTMLElement>(`[data-slot="${name}"]`)!;
-  }
-
   showTitle(info: TitleInfo): void {
+    // Also called to redraw a title already on screen (a graphics change), which must not move the focus.
+    const fresh = !this.titleVisible;
     this.info = info;
     this.summary = null;
-    this.slot('best').innerHTML =
-      info.bestOverall > 0 || info.bestToday > 0
-        ? `<span>Best <b>${info.bestOverall}</b></span><span>Best today <b>${info.bestToday}</b></span>`
-        : '';
-    this.slot('btns').innerHTML =
-      `<div class="gt-title-primary">` +
-      `<button type="button" class="gt-btn" data-act="arcade">Arcade</button>` +
-      (info.canContinue
-        ? `<button type="button" class="gt-btn alt" data-act="continue">${esc(info.continueLabel ?? 'Continue')}</button>`
-        : '') +
-      `</div>` +
-      `<div class="gt-title-modes">` +
-      `<button type="button" class="gt-chip gt-mode-btn" data-mode="random">New island</button>` +
-      `<button type="button" class="gt-chip gt-mode-btn" data-mode="daily">Daily island</button>` +
-      `<button type="button" class="gt-chip gt-mode-btn" data-mode="endless">${info.hasEndlessRun ? 'My endless run' : 'Endless'}</button>` +
-      (info.hasEndlessRun ? `<button type="button" class="gt-chip gt-mode-btn" data-mode="endless-new">New endless</button>` : '') +
-      `<button type="button" class="gt-chip gt-mode-btn" data-mode="free">${info.hasFreeTown ? 'My free town' : 'Free build'}</button>` +
-      (info.hasFreeTown ? `<button type="button" class="gt-chip gt-mode-btn" data-mode="free-new">New free town</button>` : '') +
-      `</div>` +
-      `<div class="gt-title-links">` +
-      `<button type="button" class="gt-link" data-act="cards">Cards</button>` +
-      `<span class="gt-title-dot" aria-hidden="true">\u00b7</span>` +
-      `<button type="button" class="gt-link" data-act="ach">Achievements (${info.achievements.filter((a) => a.earned).length}/${info.achievements.length})</button>` +
-      `<span class="gt-title-dot" aria-hidden="true">\u00b7</span>` +
-      `<button type="button" class="gt-link" data-act="gfx">Graphics: ${esc(PRESET_LABELS[info.graphics.preset])}</button>` +
-      `</div>`;
     this.titleVisible = true;
     show(this.title, true);
-    fitToScreen(this.title.querySelector<HTMLElement>('.gt-title-card')!);
-    // Focus the dialog itself (not a button) so keyboard and screen-reader users land in it
-    // without a focus ring showing on a button at every launch; Tab reaches the buttons.
+    this.screen.render(info, fresh);
+    if (!fresh) return;
+    // Focus the screen itself (not a button) so keyboard and screen-reader users land in it
+    // without a focus ring showing at every launch; arrows and Tab reach the buttons.
     this.title.tabIndex = -1;
     this.title.focus({ preventScroll: true });
   }
 
-  /** True while the Cards or Achievements page is open on top of the title. */
+  /** True while the Cards, Achievements or District Book page is open. */
   get pageOpen(): boolean {
-    return this.cards.isOpen || this.achievements.isOpen;
+    return this.cards.isOpen || this.achievements.isOpen || this.districts.isOpen;
+  }
+
+  /** The District Book, also reachable during a run (when the title has never been shown). */
+  openDistricts(districts: DistrictId[]): void {
+    this.districts.setOpen(true, { ...this.info, districts } as TitleInfo);
   }
 
   closePage(): void {
     this.cards.setOpen(false);
     this.achievements.setOpen(false);
+    this.districts.setOpen(false);
   }
 
   hideTitle(): void {
@@ -216,9 +247,10 @@ export class Modals {
           mode === 'arcade' || mode === 'endless'
             ? SEASONS[s.seasonIndex % SEASONS.length]
             : SEASONS[Math.min(s.policies.length, SEASONS.length - 1)];
+        const done = Math.max(0, (s.seasonsCompleted ?? 1) - 1);
         const target =
           mode === 'endless'
-            ? endlessTarget(Math.max(0, (s.seasonsCompleted ?? 1) - 1))
+            ? s.seasonTargets[done] ?? endlessTarget(done)
             : mode === 'arcade'
               ? s.seasonTargets[Math.max(0, (s.seasonsCompleted ?? 1) - 1)] ?? 0
               : s.seasonTargets[Math.min(s.policies.length, s.seasonTargets.length - 1)] ?? 0;
@@ -273,30 +305,82 @@ export class Modals {
 
   private renderArcadeOver(s: GameState, won: boolean, sum: RunSummary | null): void {
     const lvl = s.levelId !== undefined ? getLevel(s.levelId) : undefined;
+    const riddle = !!lvl?.riddle;
     const stars = sum?.arcade?.stars ?? (won ? 1 : 0);
-    const bestStars = sum?.arcade?.bestStars ?? stars;
-    const objs = objectiveProgress(s)
+    const progress = sum?.arcade?.progress;
+    const statuses = objectiveProgress(s);
+    const objs = statuses
       .map(
         (o) =>
           `<li class="${o.done ? 'done' : 'miss'}"><span class="gt-obj-mark" aria-hidden="true">${o.done ? '\u2713' : '\u2717'}</span><span>${esc(o.label)}${o.needed > 1 ? ` (${o.current}/${o.needed})` : ''}</span></li>`,
       )
       .join('');
-    const hasNext = won && (s.levelId ?? 30) < 30;
+    const list = objs ? `<ul class="gt-over-objs">${objs}</ul>` : '';
+    const photo = sum?.snapshot ? `<div class="gt-photo"><img alt="Your island" src="${esc(sum.snapshot)}"></div>` : '';
+    const score = `<div class="gt-final"><span class="gt-label">Final score</span><b>${s.score}</b></div>`;
+    const button = (act: string, cls: string, text: string): string => `<button type="button" class="${cls}" data-over="${act}">${text}</button>`;
+    let left: string;
+    let right: string;
+    let buttons: string;
+
+    if (won) {
+      const best = sum?.arcade?.bestStars ?? stars;
+      const row = [0, 1, 2].map((i) => `<span class="gt-rw-star${i < stars ? ' on' : ''}" style="--i:${i}">${STAR}</span>`).join('');
+      // Borrowed time caps a level at 2 stars, so no score would earn the third.
+      const more = lvl && stars < (s.overtimeUsed ? 2 : 3) ? lvl.starThresholds[stars as 0 | 1 | 2] - s.score : 0;
+      left =
+        `<div class="gt-rw-stars" role="img" aria-label="${stars} of 3 stars">${row}</div>` +
+        (best > stars ? `<div class="gt-over-best">Best ${starText(best)}</div>` : '') +
+        photo +
+        score +
+        (more > 0 ? `<p class="gt-rw-next">${more} more point${more === 1 ? '' : 's'} for ${stars + 1} stars</p>` : '');
+
+      const chest = lvl && progress ? nextChest(progress, lvl.chapter) : null;
+      let bar = '';
+      if (chest && progress) {
+        const now = chapterStars(progress, chest.chapter);
+        const from = Math.min(1, (sum?.arcade?.starsBefore ?? now) / chest.cost);
+        const to = Math.min(1, now / chest.cost);
+        bar =
+          `<div class="gt-rw-chest${to === 1 ? ' ready' : ''}">${chestIcon(40)}<div>` +
+          `<span>${to === 1 ? 'A chest is ready on the map!' : `Next chest: ${now} / ${chest.cost} \u2605`}</span>` +
+          `<div class="gt-rw-bar" aria-hidden="true"><i style="--from:${from};--to:${to}"></i></div></div></div>`;
+      }
+      right = (s.overtimeUsed ? `<p class="gt-rw-note">Borrowed time keeps this at 2 stars</p>` : '') + list + bar;
+
+      const hasNext = !!lvl && !riddle && lvl.id < LEVELS[LEVELS.length - 1].id;
+      buttons = button('map', 'gt-btn', 'Continue') + (hasNext ? button('next', 'gt-btn alt', 'Next level') : '') + button('retry', 'gt-link', 'Play again');
+    } else {
+      const season = Math.min(Math.max(0, (s.seasonsCompleted ?? 1) - 1), s.seasonTargets.length - 1);
+      const target = s.seasonTargets[season] ?? 0;
+      const tip = lvl ? loseTip(lvl.objective, statuses.map((o) => o.done)) : SCORE_TIP;
+      const fails = !riddle && lvl && progress ? (progress.fails[lvl.id] ?? 0) : 0;
+      const last = LEVELS[LEVELS.length - 1].id;
+      left = `<p class="gt-rw-kind">So close. Good towns often take a few tries.</p>` + photo + score;
+      right =
+        (s.score < target ? `<p class="gt-rw-note">Season goal ${target}, you reached ${s.score}.</p>` : '') +
+        list +
+        `<p class="gt-rw-tip"><b>Tip</b> ${esc(tip)}</p>` +
+        (fails >= HELP_AFTER && !s.relics?.includes('helping-hand')
+          ? `<div class="gt-rw-offer"><span>Want a Helping Hand? Lower goals, 4 more coins and a reroll.</span>${button('help', 'gt-chip', 'Use Helping Hand')}</div>`
+          : '') +
+        // Nothing lies past the last level, so there is nowhere to sail to.
+        (fails >= SAIL_AFTER && lvl && lvl.id === progress!.highestUnlocked && lvl.id < last
+          ? `<div class="gt-rw-offer"><span>Captain Wren can sail you past this one.</span>${button('sail', 'gt-chip', 'Sail past')}</div>`
+          : '');
+      buttons =
+        (riddle
+          ? button('back', 'gt-btn', 'Take back a card') + button('retry', 'gt-btn alt', 'Start over')
+          : button('retry', 'gt-btn', 'Try again') + button('island', 'gt-btn alt', 'New island')) + button('map', 'gt-link', 'Map');
+    }
+
     this.over.innerHTML = `
-      <div class="gt-postcard gt-paper ${won ? 'won' : 'lost'}" role="dialog" aria-label="Level complete">
+      <div class="gt-postcard gt-arcade-over gt-paper ${won ? 'won' : 'lost'}" role="dialog" aria-label="${won ? 'Level complete' : 'Level not finished'}">
         <div class="gt-stamp" aria-hidden="true">${won ? 'Cleared' : 'Try again'}</div>
-        <div class="gt-label">Arcade \u00b7 Level ${lvl?.id ?? s.levelId ?? ''}</div>
+        <div class="gt-label">Arcade \u00b7 ${riddle ? 'Riddle' : `Level ${lvl?.id ?? s.levelId ?? ''}`}</div>
         <h2 class="gt-brush gt-over-head"><span>${esc(lvl?.name ?? (won ? 'Level cleared!' : 'Not quite yet'))}</span></h2>
-        <div class="gt-over-stars" aria-label="${stars} of 3 stars">${starText(stars)}</div>
-        <div class="gt-over-best">Best ${starText(bestStars)}</div>
-        ${sum?.snapshot ? `<div class="gt-photo"><img alt="Your island" src="${esc(sum.snapshot)}"></div>` : ''}
-        <div class="gt-final"><span class="gt-label">Final score</span><b>${s.score}</b></div>
-        ${objs ? `<ul class="gt-over-objs">${objs}</ul>` : ''}
-        <div class="gt-btn-row">
-          ${hasNext ? `<button type="button" class="gt-btn" data-over="next">Next level</button>` : ''}
-          <button type="button" class="gt-btn${hasNext ? ' alt' : ''}" data-over="retry">Retry</button>
-          <button type="button" class="gt-link" data-over="map">Map</button>
-        </div>
+        <div class="gt-rw-cols"><div>${left}</div><div>${right}</div></div>
+        <div class="gt-btn-row">${buttons}</div>
       </div>`;
   }
 

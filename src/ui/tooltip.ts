@@ -1,7 +1,8 @@
 import type { BuildingKind, Terrain } from '../core/types';
-import { EXTINGUISH_COST, buildingName } from '../core';
+import { EXTINGUISH_COST, MARVELS, buildingName, districtById } from '../core';
 import type { TooltipInfo } from './api';
 import { el, esc, signed, tone } from './dom';
+import { strikeLine } from './modes-logic';
 
 const TERRAIN: Record<Terrain, string> = { grass: 'Grass', sand: 'Sand', forest: 'Forest', mountain: 'Mountain', water: 'Pond' };
 
@@ -52,8 +53,11 @@ export class Tooltip {
     const { cell, breakdown, preview, land, request } = info;
     const b = cell.building;
     const pollutedPart = breakdown.parts.some((p) => /pollut|smoke/i.test(p.label));
+    const marvel = cell.marvel ? MARVELS[cell.marvel] : null;
+    const marvelLine = marvel ? `<div class="gt-tip-marvel"><b>${esc(marvel.name)}</b>${esc(marvel.text)}</div>` : '';
     const extras = () => {
       let x = '';
+      if (info.mark) x += `<div class="gt-tip-warn">${strikeLine(info.mark.strike, info.mark.turns, true)}</div>`;
       if (request) {
         const t = request.turnsLeft;
         x += `<div class="gt-tip-req">\u201c${esc(request.text)}\u201d<span>${t <= 0 ? 'due now' : `${t} turn${t === 1 ? '' : 's'} left`}</span></div>`;
@@ -72,10 +76,21 @@ export class Tooltip {
       }
       out += `<div class="gt-tip-row total"><span>Score</span><i></i><b class="${tone(breakdown.total)}">${signed(breakdown.total)}</b></div>`;
       if (cell.polluted && !pollutedPart && AFFECTED.includes(b.kind)) out += `<div class="gt-tip-warn">Polluted: \u22122</div>`;
+      if (info.frozen) out += `<div class="gt-tip-frozen">Frozen: no score, no growth</div>`;
+      if (cell.marvel === 'spring') out += marvelLine;
+      if (info.needs?.length) {
+        const rows = info.needs
+          .map((n) => {
+            const ok = n.have >= n.need;
+            return `<div class="gt-tip-need${ok ? ' ok' : ''}"><i>${ok ? '\u2713' : '\u00b7'}</i><span>${esc(n.label)}</span><b>${Math.min(n.have, n.need)}/${n.need}</b></div>`;
+          })
+          .join('');
+        out += `<div class="gt-tip-needs"><div class="gt-tip-needs-h">To grow:</div>${rows}</div>`;
+      }
       return out + extras();
     }
     if (cell.locked) {
-      out += `<div class="gt-tip-title">Wild land</div>`;
+      out += `<div class="gt-tip-title">Wild land</div>` + marvelLine;
       if (land) {
         out += land.cost === 0
           ? `<div class="gt-tip-buy ok">Click to open (free)</div>`
@@ -87,10 +102,11 @@ export class Tooltip {
       }
       return out + extras();
     }
-    out += `<div class="gt-tip-title">${TERRAIN[cell.terrain]}</div>`;
+    out += `<div class="gt-tip-title">${TERRAIN[cell.terrain]}</div>` + marvelLine;
     if (preview) {
       if (preview.chain >= 2) out += `<div class="gt-tip-chain">Chain \u00d7${preview.chain}</div>`;
       out += `<div class="gt-tip-delta ${tone(preview.delta)}">${signed(preview.delta)}</div>`;
+      if (preview.districts?.length) out += `<div class="gt-tip-forms">Forms: ${preview.districts.map((id) => esc(districtById(id).name)).join(', ')}</div>`;
       for (const g of preview.grows) out += `<div class="gt-tip-grow">Grows: ${esc(g.name)}</div>`;
       if (preview.requestsDone.length > 0) out += `<div class="gt-tip-done">Completes a request</div>`;
     } else if (info.blocked) {

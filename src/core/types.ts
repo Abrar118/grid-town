@@ -98,6 +98,75 @@ export interface Cell extends Hex {
   fireWarning?: boolean;
   /** Island index for multi-island maps (0 = home). Absent in classic/daily single-island maps. */
   islandId?: number;
+  /** A special hex (see marvels.ts). Springs stay under the building; the others are used up by the first one. */
+  marvel?: MarvelId;
+  /** Frozen by a storm: the building here scores nothing and can't grow until state.turn reaches this. */
+  frozenUntil?: number;
+}
+
+/** Special hexes that reward whoever builds on them. */
+export type MarvelId = 'spring' | 'ruins' | 'chest' | 'moonstone';
+
+export interface MarvelInfo {
+  id: MarvelId;
+  name: string;
+  text: string;
+}
+
+/** Three touching buildings that form a named bonus (see districts.ts). */
+export type DistrictId =
+  | 'village-green' | 'market-row' | 'breadbasket' | 'craft-yard' | 'fishers-wharf' | 'pilgrims-rest'
+  | 'harvest-home' | 'potters-lane' | 'herders-meadow' | 'tea-garden'
+  | 'iron-works' | 'harbour-watch'
+  | 'town-square' | 'royal-court' | 'scholars-corner' | 'millers-rise'
+  | 'steam-quarter' | 'grand-port'
+  | 'green-city' | 'solar-commons';
+
+export interface DistrictInfo {
+  id: DistrictId;
+  name: string;
+  /** The three kinds that must touch each other, in any order (a Tenement counts as a cottage). */
+  kinds: [BuildingKind, BuildingKind, BuildingKind];
+  bonus: number;
+}
+
+/** Permanent finds from Arcade chests; a few can be carried into each level (see relics.ts). */
+export type RelicId =
+  | 'purse' | 'loaded-die' | 'compass' | 'trowel' | 'horseshoe' | 'rain-bell'
+  | 'quill' | 'ruler' | 'tide-clock' | 'beacon-shard' | 'ferry-token' | 'storm-glass'
+  /** Not a find: help offered after losing a level twice. */
+  | 'helping-hand';
+
+export interface RelicInfo {
+  id: RelicId;
+  name: string;
+  text: string;
+}
+
+export type StormId = 'gale' | 'undertow' | 'cinder' | 'frost' | 'squall' | 'long-storm';
+export type StormStrike = 'wither' | 'ignite' | 'freeze';
+
+export interface StormInfo {
+  id: StormId;
+  name: string;
+  text: string;
+  /** Strike used each time, in order, repeating. */
+  strikes: StormStrike[];
+  /** Hexes marked per strike. */
+  marks: number;
+  /** Only coastal hexes are marked. */
+  coastOnly?: boolean;
+}
+
+/** The boss of a chapter: calm it by growing the town while it strikes marked hexes. */
+export interface StormState {
+  id: StormId;
+  hp: number;
+  maxHp: number;
+  /** Placements until the marked hexes are struck. */
+  strikeIn: number;
+  strikes: number;
+  marks: Hex[];
 }
 
 export interface Request {
@@ -158,8 +227,25 @@ export interface GameState {
   rng: number;
   /** Game mode. Old saves lack it (derived from `daily`). */
   mode?: GameMode;
-  /** Arcade level id (1..30) when mode === 'arcade'. */
+  /** Arcade level id (1..30, riddles from 101) when mode === 'arcade'. */
   levelId?: number;
+  /** Arcade: the turn the current season began on. Old saves lack it (derived from the turn count). */
+  seasonStart?: number;
+  /** Arcade: extra turns granted this season because its goal was missed (once per level). */
+  overtime?: number;
+  overtimeUsed?: boolean;
+  /** Arcade: draws in a row without a card the objective still needs. */
+  drought?: number;
+  /** Relics carried into this level. */
+  relics?: RelicId[];
+  /** The chapter boss, while it still rages (hp > 0) or once calmed (hp 0). */
+  storm?: StormState;
+  /** Districts formed this run (each counts once) and the hexes they were formed on. */
+  districts?: { id: DistrictId; at: Hex[] }[];
+  /** Points from districts, moonstones and calmed storms. */
+  extraBonus?: number;
+  /** Hints left (Arcade). */
+  hints?: number;
   radius: number;
   cells: Record<CellKey, Cell>;
   /** Placements made so far in the whole run (0..60). */
@@ -268,7 +354,14 @@ export type GameEvent =
   | { type: 'powerUsed'; id: PowerId; at?: Hex; to?: Hex; kind?: BuildingKind }
   | { type: 'bridgeBuilt'; from: Hex; to: Hex; sea: Hex[]; cost: number }
   | { type: 'islandConnected'; islandId: number; via: 'bridge' | 'ship' }
-  | { type: 'islandRaised'; islandId: number; at: Hex; cells: Hex[] };
+  | { type: 'islandRaised'; islandId: number; at: Hex; cells: Hex[] }
+  | { type: 'district'; id: DistrictId; at: Hex[]; bonus: number }
+  | { type: 'marvel'; id: MarvelId; at: Hex }
+  | { type: 'overtime'; turns: number }
+  | { type: 'stormMarks'; at: Hex[]; strike: StormStrike }
+  | { type: 'stormHit'; amount: number; hp: number }
+  | { type: 'stormStrike'; strike: StormStrike; hits: { at: Hex; result: 'gone' | 'shrank' | 'burning' | 'frozen' | 'sheltered' | 'missed' }[] }
+  | { type: 'stormCalmed'; id: StormId; bonus: number };
 
 export interface StepResult {
   state: GameState;
@@ -289,6 +382,8 @@ export interface PlacementPreview {
   chain: number;
   /** Requests this move would complete. */
   requestsDone: number[];
+  /** Districts this move would form. */
+  districts: DistrictId[];
 }
 
 export interface BuildingInfo {
