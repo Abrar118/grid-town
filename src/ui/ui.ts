@@ -305,8 +305,8 @@ export class GameUI implements UIApi {
   }
 
   /** Renderer choice in settings (desktop app with a ray-query GPU only). */
-  attachRenderer(on: boolean, sub: string, onPick: (rt: boolean) => Promise<boolean>): void {
-    this.settings.addRenderer(on, sub, onPick);
+  attachRenderer(on: boolean, sub: string, onPick: (rt: boolean) => Promise<boolean>, upscaler = ''): void {
+    this.settings.addRenderer(on, sub, onPick, upscaler);
   }
 
   setGraphics(settings: GraphicsSettings): void {

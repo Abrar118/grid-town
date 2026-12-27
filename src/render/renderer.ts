@@ -19,7 +19,7 @@ import { SNAPSHOT_TOD, START_TOD, computeLook, makeLook, todAt } from './daynigh
 import { FxLabels, LightColumns, ParticlePool, Rain } from './effects';
 import { Fireflies } from './fireflies';
 import { beveledHexTopGeom } from './geom';
-import { DEFAULT_GRAPHICS, detailConfig, normalizeGraphics, type DetailConfig, type GraphicsSettings } from './graphics';
+import { DEFAULT_GRAPHICS, UPSCALE_FACTOR, detailConfig, normalizeGraphics, type DetailConfig, type GraphicsSettings } from './graphics';
 import { SIZE, SQRT3, clamp, easeOutBack, easeOutCubic, hash, hexToWorld, keyOf, smoothstep } from './hex';
 import { LAYER, groundMaterial, makeMats, U, type Mats } from './materials';
 import { PostFx } from './postfx';
@@ -2234,7 +2234,7 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     this.controls.update();
     this.update(dt);
     if (this.native) {
-      this.native.frame(this.scene, this.camera, this.sun, this.hemi, this.renderer.toneMappingExposure, this.look, this.graphics.postFx, this.time, this.graphics.renderScale, detailConfig(this.graphics).grade);
+      this.native.frame(this.scene, this.camera, this.sun, this.hemi, this.renderer.toneMappingExposure, this.look, this.graphics.postFx, this.time, this.graphics.renderScale, detailConfig(this.graphics).grade, UPSCALE_FACTOR[this.graphics.upscale]);
     } else {
       this.postFx.updateCamera(this.camera);
       this.renderer.render(this.scene, this.camera);

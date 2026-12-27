@@ -618,7 +618,7 @@ void probeNative().then(async (probe) => {
     return on;
   };
   const on = savedNative() && (await pick(true));
-  ui.attachRenderer(on, `Hardware ray tracing on ${probe.adapter} (${probe.backend}) \u00b7 preview`, pick);
+  ui.attachRenderer(on, `Hardware ray tracing on ${probe.adapter} (${probe.backend}) \u00b7 preview`, pick, probe.upscaler);
 });
 showTitleWorld();
 ui.showTitle(titleInfo());

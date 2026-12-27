@@ -2,6 +2,9 @@ export type QualityPreset = 'low' | 'medium' | 'high' | 'ultra' | 'custom';
 export type MeshDetail = 'low' | 'medium' | 'high';
 export type ShadowQuality = 'off' | 'low' | 'high' | 'ultra';
 export type RenderScale = 1 | 1.5 | 2;
+export type Upscale = 'off' | 'quality' | 'balanced' | 'performance';
+/** Ray-traced renderer only: rendered size / shown size for each upscaling level. */
+export const UPSCALE_FACTOR: Record<Upscale, number> = { off: 1, quality: 2 / 3, balanced: 0.58, performance: 0.5 };
 
 export interface GraphicsSettings {
   preset: QualityPreset;
@@ -17,11 +20,13 @@ export interface GraphicsSettings {
   renderScale: RenderScale;
   /** Live FPS badge in the bottom-right corner. */
   showFps: boolean;
+  /** Ray-traced renderer only: render smaller and upscale, where the machine can (MetalFX). */
+  upscale: Upscale;
 }
 
 export type PresetKey = Exclude<QualityPreset, 'custom'>;
 
-type PresetBody = Omit<GraphicsSettings, 'preset' | 'showFps'>;
+type PresetBody = Omit<GraphicsSettings, 'preset' | 'showFps' | 'upscale'>;
 
 export const GRAPHICS_PRESETS: Record<PresetKey, PresetBody> = {
   low: { meshDetail: 'low', shadows: 'off', postFx: false, ambientFx: false, renderScale: 1 },
@@ -43,6 +48,7 @@ export const DEFAULT_GRAPHICS: GraphicsSettings = {
   preset: 'high',
   ...GRAPHICS_PRESETS.high,
   showFps: false,
+  upscale: 'performance',
 };
 
 const MESH_VALUES: readonly MeshDetail[] = ['low', 'medium', 'high'];
@@ -71,6 +77,7 @@ export function applyPreset(preset: PresetKey, prev: GraphicsSettings = DEFAULT_
     preset,
     ...GRAPHICS_PRESETS[preset],
     showFps: prev.showFps,
+    upscale: prev.upscale,
   };
 }
 
@@ -82,11 +89,13 @@ export function normalizeGraphics(raw: unknown): GraphicsSettings {
   const ambientFx = typeof o.ambientFx === 'boolean' ? o.ambientFx : DEFAULT_GRAPHICS.ambientFx;
   const renderScale = SCALE_VALUES.includes(o.renderScale as RenderScale) ? (o.renderScale as RenderScale) : DEFAULT_GRAPHICS.renderScale;
   const showFps = typeof o.showFps === 'boolean' ? o.showFps : DEFAULT_GRAPHICS.showFps;
+  const upscale = Object.hasOwn(UPSCALE_FACTOR, String(o.upscale)) ? (o.upscale as Upscale) : DEFAULT_GRAPHICS.upscale;
   const body: PresetBody = { meshDetail, shadows, postFx, ambientFx, renderScale };
   return {
     preset: detectPreset(body),
     ...body,
     showFps,
+    upscale,
   };
 }
 

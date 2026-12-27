@@ -202,14 +202,14 @@ describe('NativeScene frame header', () => {
 // ---- parity with the WebGL look ----
 type Frame = { inst: Float32Array[]; uniforms: Float32Array; textures: ArrayBuffer[] };
 
-async function frameOf(scene: THREE.Scene, grade = false): Promise<Frame> {
+async function frameOf(scene: THREE.Scene, grade = false, upscale?: number): Promise<Frame> {
   const cam = new THREE.PerspectiveCamera(50, 1.6, 0.1, 200);
   cam.position.set(5, 8, 12);
   cam.lookAt(0, 0, 0);
   const sun = new THREE.DirectionalLight(0xffffff, 1);
   const hemi = new THREE.HemisphereLight(0x000000, 0x000000, 1);
   calls.length = 0;
-  new N.NativeScene().frame(scene, cam, sun, hemi, 1, undefined, true, 0, Infinity, grade);
+  new N.NativeScene().frame(scene, cam, sun, hemi, 1, undefined, true, 0, Infinity, grade, upscale);
   await vi.waitFor(() => expect(calls.some((c) => c.cmd === 'rt_frame')).toBe(true));
   const buf = calls.find((c) => c.cmd === 'rt_frame')!.args;
   const [, total, , lights] = new Uint32Array(buf, 0, 4);
@@ -321,6 +321,13 @@ describe('textured surfaces', () => {
     expect(uniforms[152]).toBeCloseTo(0.2, 5);
     expect(uniforms[154]).toBeCloseTo(0.4, 5);
     expect(uniforms[155]).toBeCloseTo(0.4, 5);
+  });
+});
+
+describe('upscaling', () => {
+  it('sends the render factor in its own uniform slot', async () => {
+    expect((await frameOf(new THREE.Scene())).uniforms[158]).toBe(1);
+    expect((await frameOf(new THREE.Scene(), false, 0.5)).uniforms[158]).toBe(0.5);
   });
 });
 

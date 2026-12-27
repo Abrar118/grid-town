@@ -15,6 +15,8 @@ struct U {
   fog: vec4<f32>,
   post: vec4<f32>,
   tint_frame: vec4<f32>,  // atmosphere tint rgb, frame index
+  other: array<vec4<f32>, 18>, // sea, screen, ripples: not read here
+  upscale: vec4<f32>,     // jitter x, y (render pixels), render size / output size
 };
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var light_tex: texture_2d<f32>; // this frame's noisy light
@@ -42,17 +44,6 @@ const FLAT: f32 = 0.001;        // variance below this: nothing to smooth
 }
 
 fn lum(c: vec3<f32>) -> f32 { return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)); }
-
-// The same sub-pixel jitter as scene.wgsl, in clip space.
-fn halton(index: u32, base: u32) -> f32 {
-  var f = 1.0; var r = 0.0; var n = index;
-  while (n > 0u) { f /= f32(base); r += f * f32(n % base); n /= base; }
-  return r;
-}
-fn jitter() -> vec2<f32> {
-  let k = u32(u.tint_frame.w) % 16u + 1u;
-  return vec2<f32>(halton(k, 2u), halton(k, 3u)) - 0.5;
-}
 
 struct Accum {
   @location(0) light: vec4<f32>, // rgb, variance
@@ -100,7 +91,7 @@ struct Accum {
 
   // Where was this surface point last frame? The geometry was jittered, the history is not.
   let size = vec2<f32>(dim);
-  let j = jitter();
+  let j = u.upscale.xy;
   let uv = pos.xy / size;
   let hit = uv - vec2<f32>(j.x, -j.y) / size;
   let d = textureLoad(depth_tex, p, 0);

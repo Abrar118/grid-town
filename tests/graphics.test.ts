@@ -4,7 +4,7 @@ import { newGame } from '../src/core';
 import type { BuildingKind, Level } from '../src/core/types';
 import { SeasonalMotes, Starfield } from '../src/render/ambient';
 import { createBuilding } from '../src/render/buildings';
-import { DEFAULT_GRAPHICS, applyPreset, detailConfig, normalizeGraphics } from '../src/render/graphics';
+import { DEFAULT_GRAPHICS, UPSCALE_FACTOR, applyPreset, detailConfig, normalizeGraphics } from '../src/render/graphics';
 import { GROUND, makeMats } from '../src/render/materials';
 import { buildNoiseData } from '../src/render/surface';
 import { SEASONS } from '../src/render/seasons';
@@ -59,6 +59,22 @@ describe('graphics presets and normalization', () => {
     expect(repaired.renderScale).toBe(DEFAULT_GRAPHICS.renderScale);
     expect(repaired.postFx).toBe(DEFAULT_GRAPHICS.postFx);
     expect(repaired.preset).toBe('high');
+  });
+});
+
+describe('upscaling setting', () => {
+  it('loads old saved settings with the default and repairs unknown levels', () => {
+    const { upscale: _, ...old } = { ...DEFAULT_GRAPHICS, showFps: true };
+    expect(normalizeGraphics(old)).toEqual({ ...DEFAULT_GRAPHICS, showFps: true });
+    expect(normalizeGraphics({ ...old, upscale: 'toString' }).upscale).toBe(DEFAULT_GRAPHICS.upscale);
+    expect(normalizeGraphics({ ...old, upscale: 'off' }).upscale).toBe('off');
+  });
+
+  it('is kept across presets and does not make them Custom', () => {
+    const g = applyPreset('low', { ...DEFAULT_GRAPHICS, upscale: 'balanced' });
+    expect(g.upscale).toBe('balanced');
+    expect(normalizeGraphics(g).preset).toBe('low');
+    expect(UPSCALE_FACTOR).toEqual({ off: 1, quality: 2 / 3, balanced: 0.58, performance: 0.5 });
   });
 });
 

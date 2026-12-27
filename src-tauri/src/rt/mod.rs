@@ -1,6 +1,8 @@
 //! Native ray-traced renderer (docs/native-rt.md). A wgpu surface on the window, under the
 //! transparent webview. JS streams geometry and textures once and per-frame uniforms, lights and
 //! instances (full or delta, see docs/native-rt.md); this rasterises them.
+mod upscale;
+
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use tauri::{ipc::InvokeBody, AppHandle, Manager, WebviewWindow};
@@ -8,11 +10,15 @@ use tauri::{ipc::InvokeBody, AppHandle, Manager, WebviewWindow};
 /// Floats per instance: mat4 (16), tint rgba, emissive rgb + snow, meta (geo id, tex id, surface kind, flags).
 const INST_F32: usize = 28;
 const INST: usize = INST_F32 * 4;
-/// Frame uniforms: 39 vec4s. Frame header: magic, totals, light count, clear colour, then the uniforms.
-const UNIFORM: usize = 39 * 16;
+/// Frame uniforms: 40 vec4s. Frame header: magic, totals, light count, clear colour, then the uniforms.
+const UNIFORM: usize = 40 * 16;
 const HEAD: usize = 32 + UNIFORM;
 const MAX_LIGHTS: usize = 128;
 const LIGHT: usize = 32;
+/// Point lights are binned in a `GRID` x `GRID` map over the ground, so a pixel only visits those near it.
+const GRID: usize = 32;
+/// The map's origin and cells per unit (vec4), then one bit per light for every cell.
+const GRID_BYTES: usize = 16 + GRID * GRID * MAX_LIGHTS / 8;
 const MAGIC_FULL: u32 = 0x5254_0000;
 const MAGIC_DELTA: u32 = 0x5254_0001;
 /// Instance flag bits: low two bits are the pass (0 opaque, 1 water, 2 translucent, 3 additive).
@@ -26,6 +32,10 @@ const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// G-buffer colour (albedo / PI, below 1).
 const BASE: wgpu::TextureFormat = wgpu::TextureFormat::Rgb10a2Unorm;
 const BLOOM_LEVELS: usize = 4;
+/// Where each opaque or water pixel was last frame minus where it is now, in texture coordinates.
+const MOTION: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
+/// An instance that moved further than this in one frame is another one in the same slot.
+const MAX_STEP: f32 = 0.5;
 
 struct Gpu {
     instance: wgpu::Instance,
@@ -63,10 +73,14 @@ struct Target {
     /// One + One, no depth write: glows.
     additive: wgpu::RenderPipeline,
     uniforms: wgpu::Buffer,
-    /// Point lights, `MAX_LIGHTS` slots.
+    /// Point lights, `MAX_LIGHTS` slots, and which of them reach each ground cell (`light_grid`).
     lights: wgpu::Buffer,
+    grid: wgpu::Buffer,
     bind: wgpu::BindGroup,
     instances: wgpu::Buffer,
+    /// Each instance's matrix in the frame before, for motion vectors; `moved` while any of them differs.
+    prev: wgpu::Buffer,
+    moved: bool,
     layout: wgpu::BindGroupLayout,
     /// Instances in the TLAS (see FLAG_TLAS_*); slots past `tlas_used` are cleared.
     tlas: wgpu::Tlas,
@@ -80,8 +94,14 @@ struct Target {
     prev_cam: [f32; 3],
     history: bool,
     frame: u32,
-    /// Internal render size / surface size (the Resolution setting), from JS.
+    /// Output size / surface size (the Resolution setting), from JS.
     scale: f32,
+    /// Render size / output size (the Upscaling setting), from JS; 1 = off.
+    factor: f32,
+    /// Forget the upscaler's history on the next draw.
+    reset: bool,
+    /// This frame's sub-pixel jitter in render pixels.
+    jitter: [f32; 2],
     timing: Option<Timing>,
 }
 
@@ -90,11 +110,15 @@ type Group = wgpu::BindGroup;
 
 /// Size-dependent post targets, rebuilt on resize.
 struct Post {
-    /// Depth (sampled by the temporal pass for reprojection) and the linear HDR scene colour.
+    /// Render size.
     w: u32,
     h: u32,
+    /// Depth (sampled by the temporal pass for reprojection) and the linear HDR scene colour.
     depth: View,
     hdr: View,
+    motion: View,
+    /// Present when upscaling: it replaces the temporal pass and writes `hist`, then at output size.
+    upscaler: Option<upscale::Upscaler>,
     /// Ping-pong anti-aliasing history.
     hist: [View; 2],
     /// G-buffer of the opaque pass (scene.wgsl fs_gbuf). `light` is also a denoiser scratch target.
@@ -160,8 +184,9 @@ struct Timing {
     n: u32,
     /// parse, upload + TLAS, acquire, encode + submit, whole rt_frame, interval between calls
     cpu: [f64; 6],
-    /// scene pass, submit -> done wall time of the whole frame on an idle queue (sampled frames only)
-    gpu: [f64; 2],
+    /// scene pass, submit -> done wall time of the whole frame on an idle queue, the upscaler's own command
+    /// buffer (sampled frames only)
+    gpu: [f64; 3],
 }
 
 impl Timing {
@@ -177,7 +202,7 @@ impl Timing {
             last: None,
             n: 0,
             cpu: [0.0; 6],
-            gpu: [0.0; 2],
+            gpu: [0.0; 3],
         }
     }
 }
@@ -340,6 +365,8 @@ pub struct Probe {
     supported: bool,
     adapter: String,
     backend: String,
+    /// The upscaling technique, or "" when there is none.
+    upscaler: String,
 }
 
 /// GRIDTOWN_RT_TIMING set? (JS then logs its own frame costs through `rt_log`.)
@@ -358,14 +385,14 @@ pub fn rt_log(msg: String) {
 pub async fn rt_probe() -> Probe {
     // The native layer composites under the webview on macOS and Windows; elsewhere the game uses WebGL.
     if !cfg!(any(target_os = "macos", target_os = "windows")) {
-        return Probe { supported: false, adapter: String::new(), backend: String::new() };
+        return Probe { supported: false, adapter: String::new(), backend: String::new(), upscaler: String::new() };
     }
     match gpu() {
         Some(g) => {
             let info = g.adapter.get_info();
-            Probe { supported: true, adapter: info.name, backend: format!("{:?}", info.backend) }
+            Probe { supported: true, adapter: info.name, backend: format!("{:?}", info.backend), upscaler: upscale::name(&g.device).into() }
         }
-        None => Probe { supported: false, adapter: String::new(), backend: String::new() },
+        None => Probe { supported: false, adapter: String::new(), backend: String::new(), upscaler: String::new() },
     }
 }
 
@@ -444,14 +471,36 @@ fn view(g: &Gpu, w: u32, h: u32, format: wgpu::TextureFormat, usage: wgpu::Textu
         .create_view(&Default::default())
 }
 
-fn post_targets(g: &Gpu, p: &PostPipes, uniforms: &wgpu::Buffer, c: &wgpu::SurfaceConfiguration, scale: f32) -> Post {
+fn post_targets(g: &Gpu, p: &PostPipes, uniforms: &wgpu::Buffer, c: &wgpu::SurfaceConfiguration, scale: f32, factor: f32) -> Post {
     use wgpu::TextureUsages as T;
-    let (w, h) = (((c.width as f32 * scale) as u32).max(1), ((c.height as f32 * scale) as u32).max(1));
+    let out = (((c.width as f32 * scale) as u32).max(1), ((c.height as f32 * scale) as u32).max(1));
+    let upscaler = (factor < 1.0).then(|| upscale::Upscaler::new(&g.device, upscale::render_size(out, factor), out)).flatten();
+    let (w, h) = if upscaler.is_some() { upscale::render_size(out, factor) } else { out };
     let rt = T::RENDER_ATTACHMENT | T::TEXTURE_BINDING;
     let depth = view(g, w, h, DEPTH, rt);
     let hdr = view(g, w, h, HDR, rt);
-    let hist = [view(g, w, h, HDR, rt), view(g, w, h, HDR, rt)];
-    let mips: Vec<View> = (1..=BLOOM_LEVELS).map(|k| view(g, (w >> k).max(1), (h >> k).max(1), HDR, rt)).collect();
+    let motion = view(g, w, h, MOTION, rt);
+    // MetalFX writes its output from a compute shader.
+    let hist_use = if upscaler.is_some() { rt | T::STORAGE_BINDING } else { rt };
+    let hist = [view(g, out.0, out.1, HDR, hist_use), view(g, out.0, out.1, HDR, hist_use)];
+    if upscaler.is_some() {
+        // wgpu clears a texture it has not seen written before reading it, which would wipe the upscaler's
+        // output: clear both through wgpu once, so it counts them as written.
+        let mut enc = g.device.create_command_encoder(&Default::default());
+        for v in &hist {
+            enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: v,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                })],
+                ..Default::default()
+            });
+        }
+        g.queue.submit([enc.finish()]);
+    }
+    let mips: Vec<View> = (1..=BLOOM_LEVELS).map(|k| view(g, (out.0 >> k).max(1), (out.1 >> k).max(1), HDR, rt)).collect();
     // New textures start zeroed, so a resize also forgets the denoiser's history.
     let full_size = || view(g, w, h, HDR, rt);
     let (light, add, accum, filtered) = (full_size(), full_size(), full_size(), full_size());
@@ -495,7 +544,7 @@ fn post_targets(g: &Gpu, p: &PostPipes, uniforms: &wgpu::Buffer, c: &wgpu::Surfa
         })
     });
     let resolve = group(&p.resolve, None, &[(7, &light), (8, &base), (9, &add)]);
-    Post { w, h, depth, hdr, hist, mips, temporal, composite, basic, light, base, add, nd, moments, accum, filtered, reproject, atrous, resolve }
+    Post { w, h, depth, hdr, motion, upscaler, hist, mips, temporal, composite, basic, light, base, add, nd, moments, accum, filtered, reproject, atrous, resolve }
 }
 
 fn post_pipes(g: &Gpu, format: wgpu::TextureFormat) -> PostPipes {
@@ -549,7 +598,7 @@ fn post_pipes(g: &Gpu, format: wgpu::TextureFormat) -> PostPipes {
     let down = pipe(&basic, "fs_down", HDR, None);
     let up = pipe(&basic, "fs_up", HDR, Some(wgpu::BlendState { color: add, alpha: add }));
     let denoise = d.create_shader_module(wgpu::include_wgsl!("denoise.wgsl"));
-    let filter = |fs: &str, targets: usize, depth_stencil: Option<wgpu::DepthStencilState>| {
+    let filter = |fs: &str, targets: &[Option<wgpu::ColorTargetState>], depth_stencil: Option<wgpu::DepthStencilState>| {
         d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(fs),
             layout: None,
@@ -558,7 +607,7 @@ fn post_pipes(g: &Gpu, format: wgpu::TextureFormat) -> PostPipes {
                 module: &denoise,
                 entry_point: Some(fs),
                 compilation_options: Default::default(),
-                targets: &vec![Some(HDR.into()); targets],
+                targets,
             }),
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil,
@@ -567,8 +616,9 @@ fn post_pipes(g: &Gpu, format: wgpu::TextureFormat) -> PostPipes {
             cache: None,
         })
     };
-    let reproject = filter("fs_reproject", 2, None);
-    let atrous = [filter("fs_atrous1", 1, None), filter("fs_atrous2", 1, None), filter("fs_atrous4", 1, None), filter("fs_atrous8", 1, None)];
+    let one = [Some(HDR.into())];
+    let reproject = filter("fs_reproject", &[Some(HDR.into()), Some(HDR.into())], None);
+    let atrous = ["fs_atrous1", "fs_atrous2", "fs_atrous4", "fs_atrous8"].map(|fs| filter(fs, &one, None));
     // Resolve is the first draw of the forward pass, which has the depth buffer attached: leave it alone.
     let untouched = wgpu::DepthStencilState {
         format: DEPTH,
@@ -577,7 +627,8 @@ fn post_pipes(g: &Gpu, format: wgpu::TextureFormat) -> PostPipes {
         stencil: Default::default(),
         bias: Default::default(),
     };
-    let resolve = filter("fs_resolve", 1, Some(untouched));
+    let keep_motion = Some(wgpu::ColorTargetState { format: MOTION, blend: None, write_mask: wgpu::ColorWrites::empty() });
+    let resolve = filter("fs_resolve", &[Some(HDR.into()), keep_motion], Some(untouched));
     PostPipes { full, basic, sampler, temporal, reproject, atrous, resolve, prefilter, down, up, composite }
 }
 
@@ -604,6 +655,12 @@ fn target(g: &Gpu, surface: wgpu::Surface<'static>, config: wgpu::SurfaceConfigu
         usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
+    let grid = d.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("light grid"),
+        size: GRID_BYTES as u64,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
     let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry { binding, visibility, ty, count: None };
     let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: None,
@@ -611,6 +668,7 @@ fn target(g: &Gpu, surface: wgpu::Surface<'static>, config: wgpu::SurfaceConfigu
             entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }),
             entry(1, wgpu::ShaderStages::FRAGMENT, wgpu::BindingType::AccelerationStructure { vertex_return: false }),
             entry(2, wgpu::ShaderStages::FRAGMENT, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None }),
+            entry(3, wgpu::ShaderStages::FRAGMENT, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None }),
         ],
     });
     // Neutral defaults for the post uniforms until the first frame arrives (exposure, saturation, tint).
@@ -618,15 +676,17 @@ fn target(g: &Gpu, surface: wgpu::Surface<'static>, config: wgpu::SurfaceConfigu
     init[75] = 1.0;
     init[78] = 1.0;
     init[80..83].fill(1.0);
+    init[158] = 1.0;
     g.queue.write_buffer(&uniforms, 0, init.iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<_>>().as_slice());
     let pipes = post_pipes(g, config.format);
-    let post = post_targets(g, &pipes, &uniforms, &config, 1.0);
+    let post = post_targets(g, &pipes, &uniforms, &config, 1.0, 1.0);
     let tlas = new_tlas(g, 1);
-    let bind = bind_group(g, &layout, &uniforms, &tlas, &lights);
+    let bind = bind_group(g, &layout, &uniforms, &tlas, &lights, &grid);
     let attr = |format, loc| [wgpu::VertexAttribute { format, offset: 0, shader_location: loc }];
     let v3 = |loc| attr(wgpu::VertexFormat::Float32x3, loc);
     let (a0, a1, a2, a3) = (v3(0), v3(1), v3(2), attr(wgpu::VertexFormat::Float32x2, 3));
     let inst = wgpu::vertex_attr_array![4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4, 9 => Float32x4, 10 => Float32x4];
+    let prev_mat = wgpu::vertex_attr_array![11 => Float32x4, 12 => Float32x4, 13 => Float32x4, 14 => Float32x4];
     let vb = |stride, attrs| wgpu::VertexBufferLayout { array_stride: stride, step_mode: wgpu::VertexStepMode::Vertex, attributes: attrs };
     let pipeline_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: None,
@@ -646,6 +706,7 @@ fn target(g: &Gpu, surface: wgpu::Surface<'static>, config: wgpu::SurfaceConfigu
                 Some(vb(12, &a2)),
                 Some(vb(8, &a3)),
                 Some(wgpu::VertexBufferLayout { array_stride: INST as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &inst }),
+                Some(wgpu::VertexBufferLayout { array_stride: 64, step_mode: wgpu::VertexStepMode::Instance, attributes: &prev_mat }),
             ],
         },
         fragment: Some(wgpu::FragmentState {
@@ -676,21 +737,76 @@ fn target(g: &Gpu, surface: wgpu::Surface<'static>, config: wgpu::SurfaceConfigu
     let target = |blend| Some(wgpu::ColorTargetState { format: HDR, blend, write_mask: wgpu::ColorWrites::ALL });
     let base = Some(wgpu::ColorTargetState { format: BASE, blend: None, write_mask: wgpu::ColorWrites::ALL });
     // Opaque surfaces fill the G-buffer (light, base, add, normal + depth); the rest draws into the HDR picture.
-    let pipeline = make("fs_gbuf", &[target(None), base, target(None), target(None)], true);
-    let (water, blended, additive) = (make("fs", &[target(alpha)], true), make("fs", &[target(alpha)], false), make("fs", &[target(Some(add))], false));
-    let instances = d.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("instances"),
-        size: 4,
-        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
+    let motion = |write_mask| Some(wgpu::ColorTargetState { format: MOTION, blend: None, write_mask });
+    let (moves, stays) = (motion(wgpu::ColorWrites::ALL), motion(wgpu::ColorWrites::empty()));
+    let pipeline = make("fs_gbuf", &[target(None), base, target(None), target(None), moves.clone()], true);
+    // The sea writes depth, so it writes motion too; see-through things keep the motion of what is behind.
+    let water = make("fs", &[target(alpha), moves], true);
+    let (blended, additive) = (make("fs", &[target(alpha), stays.clone()], false), make("fs", &[target(Some(add)), stays], false));
+    let instances = instance_buffer(g, 4);
+    let prev = instance_buffer(g, 4);
     let [r, gr, b] = untone([0.10, 0.32, 0.42], 1.0);
     let clear = wgpu::Color { r: r as f64, g: gr as f64, b: b as f64, a: 1.0 };
     Target {
-        surface, config, post, pipes, hist: 0, bloom: false, pipeline, water, blended, additive, uniforms, lights, bind, instances, layout,
+        surface, config, post, pipes, hist: 0, bloom: false, pipeline, water, blended, additive, uniforms, lights, grid, bind, instances, prev, moved: false, layout,
         tlas, tlas_used: 0, tlas_cap: 1, clear, cpu: Vec::new(), runs: Vec::new(),
-        prev_vp: [0.0; 16], prev_cam: [0.0; 3], history: false, frame: 0, scale: 1.0, timing: timing_on().then(|| Timing::new(g)),
+        prev_vp: [0.0; 16], prev_cam: [0.0; 3], history: false, frame: 0, scale: 1.0, factor: 1.0, reset: true, jitter: [0.0; 2], timing: timing_on().then(|| Timing::new(g)),
     }
+}
+
+fn instance_buffer(g: &Gpu, size: u64) -> wgpu::Buffer {
+    g.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("instances"),
+        size,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+/// Each new instance's matrix in the frame before (16 floats each), and whether any differs from today's.
+/// JS keeps instances in a stable order, so within a run of the same length the n-th is the n-th of the frame
+/// before; a changed run, or a jump further than `MAX_STEP`, counts as not moved.
+fn prev_mats(old: &[u8], old_runs: &[Run], new: &[u8], runs: &[Run]) -> (Vec<u8>, bool) {
+    let mut out: Vec<u8> = new.chunks_exact(INST).flat_map(|c| c[..64].iter().copied()).collect();
+    let mut moved = false;
+    let before: HashMap<_, _> = old_runs.iter().map(|r| ((r.pass, r.geo, r.tex), r)).collect();
+    for r in runs {
+        let Some(o) = before.get(&(r.pass, r.geo, r.tex)).filter(|o| o.n == r.n) else { continue };
+        for k in 0..r.n {
+            let (i, j) = ((r.first + k) as usize, (o.first + k) as usize);
+            let was = &old[j * INST..j * INST + 64];
+            let now = &mut out[i * 64..(i + 1) * 64];
+            if was == now {
+                continue;
+            }
+            let step: f32 = f32s(&was[48..60]).zip(f32s(&now[48..60])).map(|(a, b)| (a - b) * (a - b)).sum();
+            if step <= MAX_STEP * MAX_STEP {
+                now.copy_from_slice(was);
+                moved = true;
+            }
+        }
+    }
+    (out, moved)
+}
+
+/// Bins the lights (pos + radius, colour) by the ground square their radius covers: see `GRID_BYTES`.
+fn light_grid(lights: &[u8]) -> Vec<u8> {
+    let at: Vec<[f32; 3]> = lights.chunks_exact(LIGHT).map(|l| { let v: Vec<f32> = f32s(&l[..16]).collect(); [v[0], v[2], v[3]] }).collect();
+    let lo = |k: usize| at.iter().map(|l| l[k] - l[2]).fold(f32::MAX, f32::min);
+    let hi = |k: usize| at.iter().map(|l| l[k] + l[2]).fold(f32::MIN, f32::max);
+    let (x0, z0) = (lo(0), lo(1));
+    let per_unit = GRID as f32 / (hi(0) - x0).max(hi(1) - z0).max(1.0);
+    let mut bits = vec![0u32; GRID * GRID * MAX_LIGHTS / 32];
+    for (i, l) in at.iter().enumerate().take(MAX_LIGHTS) {
+        let cell = |v: f32, origin: f32| (((v - origin) * per_unit).max(0.0) as usize).min(GRID - 1);
+        for z in cell(l[1] - l[2], z0)..=cell(l[1] + l[2], z0) {
+            for x in cell(l[0] - l[2], x0)..=cell(l[0] + l[2], x0) {
+                bits[(z * GRID + x) * MAX_LIGHTS / 32 + i / 32] |= 1 << (i % 32);
+            }
+        }
+    }
+    let head = [x0, z0, per_unit, 0.0].into_iter().flat_map(f32::to_le_bytes);
+    head.chain(bits.into_iter().flat_map(u32::to_le_bytes)).collect()
 }
 
 /// A TLAS with room for `cap` instances, built empty once so it is valid to bind before the first frame.
@@ -707,7 +823,7 @@ fn new_tlas(g: &Gpu, cap: u32) -> wgpu::Tlas {
     tlas
 }
 
-fn bind_group(g: &Gpu, layout: &wgpu::BindGroupLayout, uniforms: &wgpu::Buffer, tlas: &wgpu::Tlas, lights: &wgpu::Buffer) -> wgpu::BindGroup {
+fn bind_group(g: &Gpu, layout: &wgpu::BindGroupLayout, uniforms: &wgpu::Buffer, tlas: &wgpu::Tlas, lights: &wgpu::Buffer, grid: &wgpu::Buffer) -> wgpu::BindGroup {
     g.device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
         layout,
@@ -715,6 +831,7 @@ fn bind_group(g: &Gpu, layout: &wgpu::BindGroupLayout, uniforms: &wgpu::Buffer, 
             wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::AccelerationStructure(tlas) },
             wgpu::BindGroupEntry { binding: 2, resource: lights.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 3, resource: grid.as_entire_binding() },
         ],
     })
 }
@@ -862,6 +979,8 @@ pub fn rt_frame(request: tauri::ipc::Request<'_>) -> Result<(), String> {
         return Err("bad frame size".into());
     }
     let body = &b[body_at..];
+    // The instances as they were, if this frame changes any: motion vectors need both.
+    let before = (magic == MAGIC_FULL || count > 0).then(|| t.cpu.clone());
     let changed = match magic {
         MAGIC_FULL => {
             if count != total || body.len() != total * INST {
@@ -891,14 +1010,20 @@ pub fn rt_frame(request: tauri::ipc::Request<'_>) -> Result<(), String> {
     };
 
     let c: Vec<f32> = f32s(&b[16..28]).collect();
-    // Uniform 103 carries the Resolution setting as internal size / surface size; the targets follow it.
-    let scale = f32::from_le_bytes([b[32 + 103 * 4], b[33 + 103 * 4], b[34 + 103 * 4], b[35 + 103 * 4]]).clamp(0.25, 1.0);
-    if (scale - t.scale).abs() > 0.005 {
+    // Uniform 103 carries the Resolution setting as output size / surface size, 158 the Upscaling setting as
+    // render size / output size; the targets follow them.
+    let head = |i: usize| f32::from_bits(u32_at(b, 32 + i * 4));
+    let scale = head(103).clamp(0.25, 1.0);
+    // The debug view skips temporal accumulation, upscaling, bloom and the grade (post.wgsl checks sun.w too).
+    let debug = std::env::var_os("GRIDTOWN_RT_DEBUG").is_some();
+    let factor = if debug || upscale::name(&g.device).is_empty() { 1.0 } else { head(158).clamp(0.5, 1.0) };
+    if (scale - t.scale).abs() > 0.005 || (factor - t.factor).abs() > 0.005 {
         t.scale = scale;
-        t.post = post_targets(g, &t.pipes, &t.uniforms, &t.config, scale);
+        t.factor = factor;
+        t.post = post_targets(g, &t.pipes, &t.uniforms, &t.config, scale, factor);
         t.history = false;
     }
-    // JS leaves prev_vp, the debug flag, prev_cam, frame index and screen for us.
+    // JS leaves prev_vp, the debug flag, prev_cam, frame index, screen and jitter for us.
     let mut un = b[32..HEAD].to_vec();
     let uf: Vec<f32> = f32s(&un).collect();
     // Clear and fog colours are display colours; the main pass is linear HDR before the tone map.
@@ -909,8 +1034,6 @@ pub fn rt_frame(request: tauri::ipc::Request<'_>) -> Result<(), String> {
     let (prev_vp, prev_cam) = if t.history { (t.prev_vp.as_slice(), t.prev_cam.as_slice()) } else { (vp, cam) };
     put(&mut un, 32, prev_vp);
     put(&mut un, 56, &[prev_cam[0], prev_cam[1], prev_cam[2], t.history as u32 as f32]);
-    // The debug view skips temporal accumulation, bloom and the grade (post.wgsl checks sun.w too).
-    let debug = std::env::var_os("GRIDTOWN_RT_DEBUG").is_some();
     if debug {
         // sun.w = 1 makes scene.wgsl show ray hits: red = AO hits, green = sun visibility.
         put(&mut un, 51, &[1.0]);
@@ -919,6 +1042,11 @@ pub fn rt_frame(request: tauri::ipc::Request<'_>) -> Result<(), String> {
     put(&mut un, 83, &[(t.frame & 0xFF_FFFF) as f32]);
     let (w, h) = (t.post.w as f32, t.post.h as f32);
     put(&mut un, 96, &[w, h, 1.0 / w, 1.0 / h]);
+    // The factor actually in use: MetalFX may be missing or refuse the size.
+    let used = if t.post.upscaler.is_some() { t.factor } else { 1.0 };
+    t.jitter = if debug { [0.0; 2] } else { upscale::jitter(t.frame, used) };
+    put(&mut un, 156, &[t.jitter[0], t.jitter[1], used, 0.0]);
+    t.reset |= !t.history;
     g.queue.write_buffer(&t.uniforms, 0, &un);
     t.prev_vp.copy_from_slice(vp);
     t.prev_cam.copy_from_slice(cam);
@@ -928,21 +1056,27 @@ pub fn rt_frame(request: tauri::ipc::Request<'_>) -> Result<(), String> {
     let t_parse = t0.elapsed();
     if nl > 0 {
         g.queue.write_buffer(&t.lights, 0, &b[HEAD..body_at]);
+        g.queue.write_buffer(&t.grid, 0, &light_grid(&b[HEAD..body_at]));
     }
     if changed {
         if t.cpu.len() as u64 > t.instances.size() {
-            t.instances = g.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("instances"),
-                size: (t.cpu.len() as u64).next_power_of_two(),
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
+            t.instances = instance_buffer(g, (t.cpu.len() as u64).next_power_of_two());
+            t.prev = instance_buffer(g, (t.cpu.len() as u64).next_power_of_two());
         }
+        let runs = build_runs(&t.cpu);
+        let (prev, moved) = prev_mats(before.as_deref().unwrap_or(&[]), &t.runs, &t.cpu, &runs);
+        t.runs = runs;
+        t.moved = moved;
         if !t.cpu.is_empty() {
             g.queue.write_buffer(&t.instances, 0, &t.cpu);
+            g.queue.write_buffer(&t.prev, 0, &prev);
         }
-        t.runs = build_runs(&t.cpu);
         build_tlas(t, g);
+    } else if t.moved {
+        // everything has come to rest
+        let (prev, _) = prev_mats(&[], &[], &t.cpu, &t.runs);
+        g.queue.write_buffer(&t.prev, 0, &prev);
+        t.moved = false;
     }
     let t_up = t0.elapsed();
     draw(t, g);
@@ -961,13 +1095,13 @@ pub fn rt_frame(request: tauri::ipc::Request<'_>) -> Result<(), String> {
             let c = tm.cpu.map(|x| x / n);
             let sn = (tm.n / TIMING_EVERY).max(1) as f64;
             eprintln!(
-                "rt timing ({} frames, {}x{}): cpu ms parse {:.2} upload+tlas {:.2} acquire {:.2} encode+submit {:.2} total {:.2} | interval {:.2} ({:.0} fps) | gpu ms scene {:.2} frame (idle queue, submit->done) {:.2}",
-                tm.n, t.post.w, t.post.h, c[0], c[1], c[2], c[3], c[4], c[5], 1000.0 / c[5].max(0.001),
-                tm.gpu[0] / sn, tm.gpu[1] / sn
+                "rt timing ({} frames, {}x{} x{:.2}): cpu ms parse {:.2} upload+tlas {:.2} acquire {:.2} encode+submit {:.2} total {:.2} | interval {:.2} ({:.0} fps) | gpu ms scene {:.2} frame (idle queue, submit->done) {:.2} upscale {:.2}",
+                tm.n, t.post.w, t.post.h, t.post.upscaler.as_ref().map_or(1.0, |_| t.factor), c[0], c[1], c[2], c[3], c[4], c[5], 1000.0 / c[5].max(0.001),
+                tm.gpu[0] / sn, tm.gpu[1] / sn, tm.gpu[2] / sn
             );
             tm.n = 0;
             tm.cpu = [0.0; 6];
-            tm.gpu = [0.0; 2];
+            tm.gpu = [0.0; 3];
         }
     }
     Ok(())
@@ -980,8 +1114,9 @@ pub fn resize(width: u32, height: u32) {
         t.config.width = width.max(1);
         t.config.height = height.max(1);
         t.surface.configure(&g.device, &t.config);
-        t.post = post_targets(g, &t.pipes, &t.uniforms, &t.config, t.scale);
+        t.post = post_targets(g, &t.pipes, &t.uniforms, &t.config, t.scale, t.factor);
         t.history = false;
+        t.reset = true;
         g.queue.write_buffer(&t.uniforms, 59 * 4, &0f32.to_le_bytes()); // prev_cam.w: redraw without history
         draw(t, g);
     }
@@ -1017,7 +1152,7 @@ fn build_tlas(t: &mut Target, g: &Gpu) {
     if n as u32 > t.tlas_cap {
         t.tlas_cap = (n as u32).next_power_of_two();
         t.tlas = new_tlas(g, t.tlas_cap);
-        t.bind = bind_group(g, &t.layout, &t.uniforms, &t.tlas, &t.lights);
+        t.bind = bind_group(g, &t.layout, &t.uniforms, &t.tlas, &t.lights, &t.grid);
         t.tlas_used = 0;
     }
     let geos = GEOS.lock().unwrap();
@@ -1069,7 +1204,7 @@ fn draw(t: &mut Target, g: &Gpu) {
         // The background is all `add`: no light on it, so it comes out as the clear colour.
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("gbuffer"),
-            color_attachments: &[attach(&p.light, zero), attach(&p.base, zero), attach(&p.add, wgpu::LoadOp::Clear(t.clear)), attach(&p.nd[cur], zero)],
+            color_attachments: &[attach(&p.light, zero), attach(&p.base, zero), attach(&p.add, wgpu::LoadOp::Clear(t.clear)), attach(&p.nd[cur], zero), attach(&p.motion, zero)],
             depth_stencil_attachment: depth(wgpu::LoadOp::Clear(1.0)),
             timestamp_writes: qs.map(|q| wgpu::RenderPassTimestampWrites { query_set: q, beginning_of_pass_write_index: Some(0), end_of_pass_write_index: Some(1) }),
             ..Default::default()
@@ -1085,7 +1220,7 @@ fn draw(t: &mut Target, g: &Gpu) {
         // Resolve the lit opaque picture, then water, translucent and additive surfaces on top of it.
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("forward"),
-            color_attachments: &[attach(&p.hdr, wgpu::LoadOp::Clear(wgpu::Color::BLACK))],
+            color_attachments: &[attach(&p.hdr, wgpu::LoadOp::Clear(wgpu::Color::BLACK)), attach(&p.motion, wgpu::LoadOp::Load)],
             depth_stencil_attachment: depth(wgpu::LoadOp::Load),
             ..Default::default()
         });
@@ -1094,8 +1229,19 @@ fn draw(t: &mut Target, g: &Gpu) {
         pass.draw(0..3, 0..1);
         draw_runs(t, g, &mut pass, false);
     }
-    // Anti-alias into the other history texture, bloom from it, then grade into the surface.
-    fullscreen(&mut enc, &[&p.hist[cur]], &pp.temporal, &p.temporal[t.hist], false);
+    // Anti-alias (or upscale) into the other history texture, bloom from it, then grade into the surface.
+    let mut done: Vec<wgpu::CommandBuffer> = Vec::new();
+    if let Some(up) = &p.upscaler {
+        done.push(enc.finish());
+        let mut raw = g.device.create_command_encoder(&Default::default());
+        let inputs = upscale::Inputs { color: &p.hdr, depth: &p.depth, motion: &p.motion, output: &p.hist[cur] };
+        up.encode(&mut raw, &inputs, t.jitter, t.reset);
+        done.push(raw.finish());
+        enc = g.device.create_command_encoder(&Default::default());
+    } else {
+        fullscreen(&mut enc, &[&p.hist[cur]], &pp.temporal, &p.temporal[t.hist], false);
+    }
+    t.reset = false;
     if t.bloom {
         fullscreen(&mut enc, &[&p.mips[0]], &pp.prefilter, &p.basic[cur], false);
         for k in 1..BLOOM_LEVELS {
@@ -1115,7 +1261,8 @@ fn draw(t: &mut Target, g: &Gpu) {
         let _ = g.device.poll(wgpu::PollType::wait_indefinitely()); // drain, so the wait below is this frame alone
     }
     let submitted = std::time::Instant::now();
-    g.queue.submit([enc.finish()]);
+    done.push(enc.finish());
+    g.queue.submit(done);
     g.queue.present(frame);
     if let Some(path) = shot_path(t.frame) {
         shoot(t, g, &path);
@@ -1128,6 +1275,7 @@ fn draw(t: &mut Target, g: &Gpu) {
         tm.read.slice(..).map_async(wgpu::MapMode::Read, |_| {});
         let _ = g.device.poll(wgpu::PollType::wait_indefinitely());
         tm.gpu[1] += submitted.elapsed().as_secs_f64() * 1e3;
+        tm.gpu[2] += t.post.upscaler.as_ref().map_or(0.0, |u| u.gpu_ms());
         if has_qs {
             if let Ok(v) = tm.read.slice(..).get_mapped_range() {
                 let ts: Vec<u64> = v.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect();
@@ -1200,6 +1348,7 @@ fn shoot(t: &Target, g: &Gpu, path: &str) {
 fn draw_runs(t: &Target, g: &Gpu, pass: &mut wgpu::RenderPass<'_>, opaque: bool) {
     pass.set_bind_group(0, &t.bind, &[]);
     pass.set_vertex_buffer(4, t.instances.slice(..));
+    pass.set_vertex_buffer(5, t.prev.slice(..));
     let geos = GEOS.lock().unwrap();
     let texs = TEXS.lock().unwrap();
     // JS sends runs in pass order, so blended ones draw over a finished depth buffer.
@@ -1328,6 +1477,45 @@ mod tests {
         }
         let opts = naga::back::msl::Options { lang_version: (2, 4), ..Default::default() };
         naga::back::msl::write_string(&module, &info, &opts, &naga::back::msl::PipelineOptions::default()).expect("msl");
+    }
+
+    #[test]
+    fn motion_follows_an_instance_but_not_a_jump() {
+        use super::{build_runs, f32s, prev_mats, INST, INST_F32};
+        // two instances of geometry 1, `x` apart
+        let inst = |x: [f32; 2]| -> Vec<u8> {
+            x.iter()
+                .flat_map(|&x| {
+                    let mut f = [0f32; INST_F32];
+                    f[12] = x;
+                    f[24] = 1.0;
+                    f.into_iter().flat_map(f32::to_le_bytes)
+                })
+                .collect()
+        };
+        let (old, new) = (inst([1.0, 5.0]), inst([1.1, 9.0]));
+        let (prev, moved) = prev_mats(&old, &build_runs(&old), &new, &build_runs(&new));
+        let x: Vec<f32> = prev.chunks_exact(64).map(|m| f32s(&m[48..52]).next().unwrap()).collect();
+        assert_eq!((x, moved), (vec![1.0, 9.0], true));
+        // a run that changed length is left alone
+        let (_, moved) = prev_mats(&old[..INST], &build_runs(&old[..INST]), &new, &build_runs(&new));
+        assert!(!moved);
+    }
+
+    #[test]
+    fn light_grid_puts_a_light_in_every_cell_it_reaches() {
+        use super::{f32s, light_grid, u32_at, GRID, GRID_BYTES};
+        // two lights of radius 1, 30 apart: the map spans 32 units, so a cell is one unit
+        let lights: Vec<u8> = [[0.0f32, 0.0, 0.0, 1.0], [30.0, 0.0, 30.0, 1.0]]
+            .iter()
+            .flat_map(|l| l.iter().chain(&[0.0; 4]).flat_map(|f| f.to_le_bytes()).collect::<Vec<u8>>())
+            .collect();
+        let g = light_grid(&lights);
+        assert_eq!(g.len(), GRID_BYTES);
+        assert_eq!(f32s(&g[..12]).collect::<Vec<_>>(), [-1.0, -1.0, 1.0]);
+        let cell = |x: usize, z: usize| u32_at(&g, 16 + (z * GRID + x) * 16);
+        // light 0 covers x and z from -1 to 1, cells 0..=2; light 1 cells 30..=31
+        assert_eq!([cell(0, 0), cell(2, 2), cell(3, 0), cell(16, 16), cell(30, 30), cell(31, 31)], [1, 1, 0, 0, 2, 2]);
     }
 
     #[test]

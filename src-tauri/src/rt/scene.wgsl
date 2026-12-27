@@ -5,7 +5,8 @@ enable wgpu_ray_query;
 
 // Lights follow three.js: colour x intensity, Lambert = albedo / PI. Output is linear HDR (no exposure or
 // tone map, fog applied here); post.wgsl anti-aliases, blooms and tone maps. Rust passes fog.rgb pre-inverted.
-// Layout is the 39 vec4s native.ts writes; Rust fills prev_vp, sun.w (debug), prev_cam, tint_frame.w, screen.
+// Layout is the 40 vec4s native.ts writes; Rust fills prev_vp, sun.w (debug), prev_cam, tint_frame.w, screen
+// and upscale.
 struct U {
   vp: mat4x4<f32>, inv_vp: mat4x4<f32>, prev_vp: mat4x4<f32>,
   sun: vec4<f32>,         // dir.xyz, debug flag
@@ -22,11 +23,16 @@ struct U {
   sea_extra: vec4<f32>,   // max depth, fog near, fog far
   ripples: array<vec4<f32>, 12>,
   plain_sky: vec4<f32>,   // fog rgb as displayed (for sea reflections), cloud shadow strength
+  upscale: vec4<f32>,     // jitter x, y (render pixels), render size / output size
 };
 struct PtLight { pos_rad: vec4<f32>, col: vec4<f32> };
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var tlas: acceleration_structure;
 @group(0) @binding(2) var<storage, read> lights: array<PtLight>; // first u.post.w entries are valid
+// Which lights reach each square of the ground: one bit per light, filled by Rust (light_grid).
+const GRID: i32 = 32;
+struct Grid { at: vec4<f32>, cells: array<vec4<u32>> }; // at: origin x, z, cells per unit
+@group(0) @binding(3) var<storage, read> grid: Grid;
 @group(1) @binding(0) var tex: texture_2d<f32>;
 @group(1) @binding(1) var samp: sampler;
 @group(1) @binding(2) var normal_tex: texture_2d<f32>;
@@ -50,6 +56,8 @@ struct VIn {
   @location(4) m0: vec4<f32>, @location(5) m1: vec4<f32>, @location(6) m2: vec4<f32>, @location(7) m3: vec4<f32>,
   @location(8) tint: vec4<f32>, @location(9) emis: vec4<f32>,
   @location(10) info: vec4<f32>, // geo id, tex id, surface kind, flags
+  // the instance's matrix in the frame before
+  @location(11) p0: vec4<f32>, @location(12) p1: vec4<f32>, @location(13) p2: vec4<f32>, @location(14) p3: vec4<f32>,
 };
 struct VOut {
   @builtin(position) clip: vec4<f32>,
@@ -59,17 +67,9 @@ struct VOut {
   @location(6) @interpolate(flat) info: vec4<f32>,
   @location(7) local: vec3<f32>,
   @location(8) snow: f32,
+  @location(9) now: vec4<f32>,    // clip position without the jitter
+  @location(10) before: vec4<f32>, // and in the frame before
 };
-
-fn halton(index: u32, base: u32) -> f32 {
-  var f = 1.0; var r = 0.0; var n = index;
-  while (n > 0u) { f /= f32(base); r += f * f32(n % base); n /= base; }
-  return r;
-}
-fn jitter() -> vec2<f32> {
-  let k = u32(u.tint_frame.w) % 16u + 1u;
-  return vec2<f32>(halton(k, 2u), halton(k, 3u)) - 0.5;
-}
 
 @vertex fn vs(v: VIn) -> VOut {
   let m = mat4x4<f32>(v.m0, v.m1, v.m2, v.m3);
@@ -77,8 +77,10 @@ fn jitter() -> vec2<f32> {
   var o: VOut;
   var c = u.vp * w;
   c.z = (c.z + c.w) * 0.5; // GL clip depth (-w..w) -> wgpu (0..w)
-  // Sub-pixel jitter: the temporal pass averages these into anti-aliasing (no MSAA).
-  if (u.sun.w < 0.5) { c = vec4<f32>(c.xy + jitter() * 2.0 * u.screen.zw * c.w, c.zw); }
+  o.now = c;
+  o.before = u.prev_vp * (mat4x4<f32>(v.p0, v.p1, v.p2, v.p3) * vec4<f32>(v.pos, 1.0));
+  // Sub-pixel jitter: the temporal pass or the upscaler averages these into anti-aliasing (no MSAA).
+  if (u.sun.w < 0.5) { c = vec4<f32>(c.xy + u.upscale.xy * 2.0 * u.screen.zw * c.w, c.zw); }
   o.clip = c;
   o.col = select(vec3<f32>(1.0), v.col, (u32(v.info.w) & FLAG_USE_VCOL) != 0u) * v.tint.rgb;
   o.nrm = (m * vec4<f32>(v.nrm, 0.0)).xyz;
@@ -125,6 +127,8 @@ fn h3(c: vec3<i32>) -> f32 {
 }
 // Value noise in 0..1 (xyz = gradient). Octave faded out when finer than a pixel, like the mipmaps did.
 fn vnoise3(p: vec3<f32>, ch: f32, freq: f32, fw: f32) -> vec4<f32> {
+  let w = 1.0 - smoothstep(0.15, 0.6, freq * fw);
+  if (w <= 0.0) { return vec4<f32>(0.5, 0.0, 0.0, 0.0); } // faded out altogether: skip the hashing
   let q = p * freq + vec3<f32>(ch * 13.7, ch * 7.1, ch * 3.3);
   let i = floor(q);
   let f = q - i;
@@ -144,7 +148,6 @@ fn vnoise3(p: vec3<f32>, ch: f32, freq: f32, fw: f32) -> vec4<f32> {
   let k7 = -a + b + cc - d + e - ff - g + h;
   let v = a + k1 * uu.x + k2 * uu.y + k4 * uu.z + k3 * uu.x * uu.y + k5 * uu.y * uu.z + k6 * uu.z * uu.x + k7 * uu.x * uu.y * uu.z;
   let gr = du * vec3<f32>(k1 + k3 * uu.y + k6 * uu.z + k7 * uu.y * uu.z, k2 + k3 * uu.x + k5 * uu.z + k7 * uu.z * uu.x, k4 + k5 * uu.y + k6 * uu.x + k7 * uu.x * uu.y);
-  let w = 1.0 - smoothstep(0.15, 0.6, freq * fw);
   return vec4<f32>(mix(0.5, v, w), gr * (freq * w));
 }
 
@@ -206,9 +209,15 @@ fn point_lights(world: vec3<f32>, o: vec3<f32>, n: vec3<f32>, pick: f32) -> vec3
   var pick_w = 0.0;
   var pick_pos = vec3<f32>(0.0);
   var pick_d = 0.0;
-  let count = min(u32(u.post.w + 0.5), arrayLength(&lights));
-  for (var k = 0u; k < count; k++) {
-    let L = lights[k];
+  let cell = vec2<i32>(floor((world.xz - grid.at.xy) * grid.at.z));
+  if (any(cell < vec2<i32>(0)) || any(cell >= vec2<i32>(GRID))) { return total; }
+  var near = grid.cells[cell.y * GRID + cell.x];
+  // the set bits, lowest first (the lights' own order)
+  for (var word = 0u; word < 4u;) {
+    let bits = near[word];
+    if (bits == 0u) { word++; continue; }
+    near[word] = bits & (bits - 1u);
+    let L = lights[word * 32u + firstTrailingBit(bits)];
     let dv = L.pos_rad.xyz - world;
     let d2 = dot(dv, dv);
     let r2 = L.pos_rad.w * L.pos_rad.w;
@@ -439,14 +448,16 @@ fn shade(i: VOut) -> Surf {
   // ground textures are projected from world space: from above on flat faces, sideways on cliffs
   let guv = select(vec2<f32>(i.world.x + i.world.z, i.world.y), i.world.xz, up_facing) * 0.6;
   let uv = select(i.uv, guv, is_ground);
-  let t = textureSample(tex, samp, uv);
-  let t_far = textureSample(tex, samp, uv.yx * 0.23); // a second, larger sample hides the ground tiling
-  let nm = textureSample(normal_tex, samp, uv).xyz * 2.0 - 1.0;
+  // Upscaling: pick the mip levels (and fade the noise detail) as at the output size, so textures stay sharp.
+  let bias = log2(u.upscale.z);
+  let t = textureSampleBias(tex, samp, uv, bias);
+  let t_far = textureSampleBias(tex, samp, uv.yx * 0.23, bias); // a second, larger sample hides the ground tiling
+  let nm = textureSampleBias(normal_tex, samp, uv, bias).xyz * 2.0 - 1.0;
   let dp1 = dpdx(i.world);
   let dp2 = -dpdy(i.world); // screen y up, as in GLSL
   let duv1 = dpdx(uv);
   let duv2 = -dpdy(uv);
-  let fw = max(length(dp1), length(dp2)); // pixel footprint in world units
+  let fw = max(length(dp1), length(dp2)) * u.upscale.z; // output pixel footprint in world units
   let depth = 1.0 / i.clip.w; // view-space depth, as THREE's vFogDepth
   var ng = normalize(i.nrm);
   if (dot(ng, u.cam.xyz - i.world) < 0.0) { ng = -ng; } // double-sided faces
@@ -533,20 +544,31 @@ fn shade(i: VOut) -> Surf {
 struct GOut {
   @location(0) light: vec4<f32>, @location(1) base: vec4<f32>, @location(2) add: vec4<f32>,
   @location(3) nd: vec4<f32>, // geometric normal, view depth (0 = sky)
+  @location(4) motion: vec2<f32>,
 };
+// Where this surface was last frame minus where it is now, in texture coordinates.
+fn motion(i: VOut) -> vec2<f32> { return (i.before.xy / i.before.w - i.now.xy / i.now.w) * vec2<f32>(0.5, -0.5); }
 // Opaque pass: fog is split over base and add, so denoise.wgsl only has to compute base * light + add.
 @fragment fn fs_gbuf(i: VOut) -> GOut {
   let s = shade(i);
   var f = smoothstep(u.sea_extra.y, u.sea_extra.z, s.depth); // THREE.Fog
   if (u.sun.w > 0.5) { f = 0.0; }
-  return GOut(vec4<f32>(s.light, 0.0), vec4<f32>(s.base * (1.0 - f), 0.0), vec4<f32>(mix(s.add, u.fog.rgb, f), 1.0), vec4<f32>(s.n, s.depth));
+  return GOut(vec4<f32>(s.light, 0.0), vec4<f32>(s.base * (1.0 - f), 0.0), vec4<f32>(mix(s.add, u.fog.rgb, f), 1.0), vec4<f32>(s.n, s.depth), motion(i));
 }
 
 // Water, translucent and additive surfaces, over the denoised picture (their own light is not filtered).
-@fragment fn fs(i: VOut) -> @location(0) vec4<f32> {
+// Only the water pipeline writes the motion.
+struct Over { @location(0) color: vec4<f32>, @location(1) motion: vec2<f32> };
+@fragment fn fs(i: VOut) -> Over {
   let s = shade(i);
   let kind = u32(i.info.z + 0.5);
-  if (kind == 5u) { return vec4<f32>(s.add, s.alpha); }
-  if (u.sun.w > 0.5) { return vec4<f32>(s.add, 1.0); }
-  return finish(s.base * s.light + s.add, s.alpha, u32(i.info.w + 0.5), s.depth);
+  var c: vec4<f32>;
+  if (kind == 5u) {
+    c = vec4<f32>(s.add, s.alpha);
+  } else if (u.sun.w > 0.5) {
+    c = vec4<f32>(s.add, 1.0);
+  } else {
+    c = finish(s.base * s.light + s.add, s.alpha, u32(i.info.w + 0.5), s.depth);
+  }
+  return Over(c, motion(i));
 }

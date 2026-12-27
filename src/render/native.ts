@@ -14,6 +14,8 @@ export interface NativeProbe {
   supported: boolean;
   adapter: string;
   backend: string;
+  /** The upscaling technique ("MetalFX"), or "" when there is none. */
+  upscaler: string;
 }
 
 /** Resolves to the GPU probe inside the Tauri app; null in the browser or on failure. */
@@ -45,9 +47,9 @@ export async function setNative(on: boolean): Promise<boolean> {
 /** Per-instance float layout: mat4 (16), tint rgba (4), emis rgb + snow (4), meta (geo, tex, surf, flags) (4). */
 export const INST_F32 = 28;
 export const INST_BYTES = INST_F32 * 4;
-/** Frame header: 16 B meta + 16 B clear + 624 B uniform block `U` (39 vec4s). */
-export const FRAME_HEAD_BYTES = 16 + 16 + 39 * 16;
-export const UNIFORM_F32 = 39 * 4;
+/** Frame header: 16 B meta + 16 B clear + 640 B uniform block `U` (40 vec4s). */
+export const FRAME_HEAD_BYTES = 16 + 16 + 40 * 16;
+export const UNIFORM_F32 = 40 * 4;
 export const MAGIC_FULL = 0x52540000;
 export const MAGIC_DELTA = 0x52540001;
 export const MAX_LIGHTS = 128;
@@ -464,6 +466,7 @@ export class NativeScene {
     time = 0,
     renderScale = Infinity,
     grade = false,
+    upscale = 1,
   ): void {
     if (!invoke) return;
     if (this.busy) {
@@ -691,7 +694,7 @@ export class NativeScene {
       this.lightsBuf[o + 7] = 0;
     }
 
-    // Pack uniform block `U` (38 vec4s = 152 floats).
+    // Pack uniform block `U` (40 vec4s = 160 floats).
     const u = this.uniforms;
     u.fill(0);
     this.vp.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
@@ -801,6 +804,8 @@ export class NativeScene {
     }
     // Plain fog colour (Rust pre-inverts the one above) for the sea's sky reflection, and cloud shadow strength.
     u.set([fogCol.r, fogCol.g, fogCol.b, U.clouds.value], 152);
+    // Render size / output size (the Upscaling setting). [156..158) jitter filled by Rust.
+    u[158] = upscale;
 
     const packet = this.delta.encode(
       [bg.r, bg.g, bg.b],

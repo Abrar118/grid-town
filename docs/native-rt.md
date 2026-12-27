@@ -218,7 +218,7 @@ Not tried: a depth-only prepass for opaque geometry. Apple GPUs already shade on
   - `MAGIC_FULL = 0x5254_0000`
   - `MAGIC_DELTA = 0x5254_0001`
 - **Bytes `16..32`** (`f32[4]`): `[clear_r, clear_g, clear_b, 1.0]`
-- **Bytes `32..640`** (`608` bytes = `152` `f32`s = `38 × vec4<f32>` uniform struct `U`):
+- **Bytes `32..672`** (`640` bytes = `160` `f32`s = `40 × vec4<f32>` uniform struct `U`):
   | Float range | Field | Notes |
   |---|---|---|
   | `0..16` | `vp: mat4x4<f32>` | Current view-projection (GL clip z `-w..w`) |
@@ -239,7 +239,9 @@ Not tried: a depth-only prepass for opaque geometry. Apple GPUs already shade on
   | `96..100` | `screen: vec4<f32>` | `(w, h, 1/w, 1/h)` — **Filled by Rust** |
   | `100..104` | `sea_extra: vec4<f32>` | `(uMaxD=6, fog_near=45, fog_far=125, render_scale)` |
   | `104..152` | `ripples: array<vec4<f32>, 12>` | `(x, z, t0, 0)` monsoon rain ripples |
-- **Bytes `640 .. 640 + light_count * 32`**: `light_count` (`0..=128`) `PtLight { pos_rad: vec4<f32>, col: vec4<f32> }`.
+  | `152..156` | `plain_sky: vec4<f32>` | `(plain fog rgb, cloud shadow strength)` |
+  | `156..160` | `upscale: vec4<f32>` | `(jitter.x, jitter.y, factor, 0)` — JS writes the factor at `158`, **Rust fills the rest** |
+- **Bytes `672 .. 672 + light_count * 32`**: `light_count` (`0..=128`) `PtLight { pos_rad: vec4<f32>, col: vec4<f32> }`.
 - **Remainder**:
   - `MAGIC_FULL`: `total_instances * 112` bytes.
   - `MAGIC_DELTA`: `patch_count` records of `(u32 slot_idx, [u8; 112])` (`116` bytes each).
@@ -250,9 +252,19 @@ Not tried: a depth-only prepass for opaque geometry. Apple GPUs already shade on
 
 Added to the protocol; where this differs from the sections above, this is current.
 
-- Uniform block `U` is 39 `vec4`s (header 656 bytes). Floats `152..156`: plain (not pre-inverted) fog rgb for the sea's sky reflection, and cloud shadow strength.
+- Uniform block `U` is 40 `vec4`s (header 672 bytes). Floats `152..156`: plain (not pre-inverted) fog rgb for the sea's sky reflection, and cloud shadow strength.
 - Instance flag bits: `32` ground texture projected from world space (one `rt_tex` per layer), `64` normal map, `128` pond shading, `256` `uv.x` is the vertex alpha.
 - `rt_tex` flag `8`: a same-sized normal map follows the colour image. Rust builds mipmaps on upload.
 - The sky HDR's ambient light is averaged in JS (`skyLight` in `sky.ts`) and added to the hemisphere colours.
 - The High+ colour grade is in `post.wgsl`, signalled by saturation 1.15.
 - Not ported: roughness/specular on land and buildings, contact-shadow decals (rays cover them), tilt-shift blur, wind sway on trees.
+
+## Upscaling (step 5, Mac) (2026-12-27)
+
+- `src-tauri/src/rt/upscale.rs` is the only file that knows MetalFX. A DLSS backend for Windows goes in the same slot: `name`, `new(device, input, output)`, `encode(encoder, inputs, jitter, reset)`.
+- The G-buffer, denoiser and forward pass run at output size x factor (Quality 0.67, Balanced 0.58, Performance 0.5, the default). MetalFX temporal replaces `fs_temporal`; bloom and composite run at output size. Off, or a Mac without MetalFX, keeps the old path.
+- Inputs: HDR colour, depth (not reversed: far = 1), motion (RG16F, previous minus current in UV), jitter in render pixels as `(+x, -y)`. Any other sign blurs a still camera.
+- Moving things get true motion from the previous frame's instance matrix. No reactive mask: boats and walkers showed no trails.
+- Scene textures use a mip bias of log2(factor). The jitter cycle is 8 / factor² frames.
+- The framework is weak-linked, so the app still starts where it is missing. The command buffer for MetalFX is its own, submitted between wgpu's two.
+- Point lights are binned on the CPU into a 32 x 32 ground grid (`light_grid`), so a night pixel only loops over the lights that reach it. Same picture; at night it took Off from 20 to 15 ms.

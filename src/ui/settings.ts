@@ -132,21 +132,7 @@ export class SettingsModal {
       this.presetRow.appendChild(b);
     }
 
-    for (const row of ROWS) {
-      const wrap = el('div', 'gt-gfx-row');
-      const info = el('div', 'gt-gfx-info');
-      info.append(el('div', 'gt-gfx-name', row.label), el('div', 'gt-gfx-sub', row.sub));
-      const seg = el('div', 'gt-seg');
-      for (const opt of row.opts) {
-        const b = el('button', 'gt-seg-btn', opt.label);
-        b.type = 'button';
-        b.dataset.key = row.key;
-        b.dataset.val = opt.value;
-        seg.appendChild(b);
-      }
-      wrap.append(info, seg);
-      this.rowsBox.appendChild(wrap);
-    }
+    for (const row of ROWS) this.rowsBox.appendChild(this.row(row));
     if (canFullscreen()) this.addFullscreen();
 
     const foot = el('div', 'gt-settings-foot');
@@ -183,6 +169,37 @@ export class SettingsModal {
     });
 
     this.sync();
+  }
+
+  /** A row like those of `ROWS`, so the click handler and `sync` treat it the same. */
+  private row(row: Row): HTMLElement {
+    const wrap = el('div', 'gt-gfx-row');
+    const info = el('div', 'gt-gfx-info');
+    info.append(el('div', 'gt-gfx-name', row.label), el('div', 'gt-gfx-sub', row.sub));
+    const seg = el('div', 'gt-seg');
+    for (const opt of row.opts) {
+      const b = el('button', 'gt-seg-btn', opt.label);
+      b.type = 'button';
+      b.dataset.key = row.key;
+      b.dataset.val = opt.value;
+      seg.appendChild(b);
+    }
+    wrap.append(info, seg);
+    return wrap;
+  }
+
+  private upscalingRow(technique: string): HTMLElement {
+    return this.row({
+      key: 'upscale',
+      label: 'Upscaling',
+      sub: `${technique}: smoother play, slightly softer picture`,
+      opts: [
+        { value: 'off', label: 'Off' },
+        { value: 'quality', label: 'Quality' },
+        { value: 'balanced', label: 'Balanced' },
+        { value: 'performance', label: 'Performance' },
+      ],
+    });
   }
 
   /** "Fullscreen: Off / On" row; it follows changes made any other way (F11, Esc, the green button). */
@@ -235,8 +252,11 @@ export class SettingsModal {
     this.rowsBox.append(box);
   }
 
-  /** "Renderer: WebGL / Ray traced" row; only added once the GPU probe passes. */
-  addRenderer(on: boolean, sub: string, onPick: (rt: boolean) => Promise<boolean>): void {
+  /**
+   * "Renderer: WebGL / Ray traced" row; only added once the GPU probe passes. With an `upscaler` ("MetalFX")
+   * an "Upscaling" row follows, shown while ray tracing is on.
+   */
+  addRenderer(on: boolean, sub: string, onPick: (rt: boolean) => Promise<boolean>, upscaler = ''): void {
     const wrap = el('div', 'gt-gfx-row');
     const info = el('div', 'gt-gfx-info');
     info.append(el('div', 'gt-gfx-name', 'Renderer'), el('div', 'gt-gfx-sub', sub));
@@ -248,14 +268,18 @@ export class SettingsModal {
       seg.appendChild(b);
       return b;
     });
-    const mark = (rt: boolean): void =>
+    const upscaling = upscaler ? this.upscalingRow(upscaler) : null;
+    const mark = (rt: boolean): void => {
       btns.forEach((b, i) => {
         b.classList.toggle('on', (i === 1) === rt);
         b.setAttribute('aria-pressed', String((i === 1) === rt));
       });
+      if (upscaling) upscaling.hidden = !rt;
+    };
     mark(on);
     wrap.append(info, seg);
-    this.rowsBox.prepend(wrap);
+    this.rowsBox.prepend(...(upscaling ? [wrap, upscaling] : [wrap]));
+    this.sync();
   }
 
   get isOpen(): boolean {

@@ -28,6 +28,9 @@ strip = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
+# MetalFX upscaling (src/rt/upscale.rs); the framework is weak-linked in build.rs.
+objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "MTLCommandBuffer", "MTLDevice", "MTLPixelFormat", "MTLResource", "MTLTexture"] }
+objc2-metal-fx = { version = "0.3.2", default-features = false, features = ["std", "MTLFXTemporalScaler"] }
 
 # DX12 only exposes ray queries with Shader Model 6.5, which needs DXC (FXC stops at 5.1).
 [target.'cfg(windows)'.dependencies]
