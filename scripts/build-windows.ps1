@@ -16,6 +16,8 @@ if ($env:DLSS_SDK) {
   [IO.File]::WriteAllText($conf, $json)
   $dlss = @('--features', 'dlss', '--config', $conf)
 }
+# The game shows NVIDIA's credit when this is set (src/ui/splash.ts).
+$env:VITE_DLSS = if ($dlss) { '1' } else { $null }
 Write-Host ('DLSS: ' + $(if ($dlss) { 'on' } else { 'off (DLSS_SDK is not set)' }))
 npm run tauri -- build --bundles nsis @dlss
 Get-ChildItem src-tauri\target\release\bundle\nsis\*.exe | Select-Object Name, @{n='MB';e={[math]::Round($_.Length/1MB,1)}}

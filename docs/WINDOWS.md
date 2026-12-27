@@ -45,7 +45,8 @@ No Upscaling row on the RTX card: `rt.log` has a line starting `rt: no DLSS:` th
 
 Before any public release, NVIDIA's licence also asks you to tell them first
 (https://developer.nvidia.com/sw-notification) and to credit DLSS with NVIDIA's marks on the splash screen, about
-box and credits. The game does not do the credit yet.
+box and credits. A DLSS build names DLSS in text on a launch splash and on the Credits page. The NVIDIA logo is not
+included: using NVIDIA's marks needs their written approval of a sample, sent at least two weeks ahead.
 
 ## Check after install
 Title screen, Renderer -> Ray traced (island visible under the UI), Arcade level, cards fan, Free build Island card, story dialogue, Graphics settings tiers, FPS.

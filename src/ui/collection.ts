@@ -1,8 +1,10 @@
+import { version } from '../../package.json';
 import { ACHIEVEMENTS, AGES, BUILDINGS, DISTRICTS, isFuture } from '../core';
 import type { BuildingKind, DistrictInfo } from '../core/types';
 import type { ThumbnailFn, TitleInfo } from './api';
 import { CardEntry, cardsByAge } from './cards-data';
 import { el, esc, fitToScreen } from './dom';
+import { dlssBuild } from './splash';
 
 const LOCK = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>`;
 
@@ -246,4 +248,42 @@ export class DistrictsModal extends Page {
     img.src = this.thumb(img.dataset.kind as BuildingKind, 1);
     window.setTimeout(() => this.loadThumbs(run, imgs, i + 1), 0);
   }
+}
+
+/** Who and what made the game. */
+export class CreditsModal extends Page {
+  constructor(parent: HTMLElement) {
+    super(parent, 'Grid Town', 'Credits', 'Close credits');
+    this.card.classList.add('gt-credits');
+    this.body.tabIndex = 0;
+  }
+
+  protected fill(): void {
+    this.sub.textContent = `Version ${version}`;
+    this.body.innerHTML = creditsHtml();
+    this.body.scrollTop = 0;
+  }
+}
+
+export function creditsHtml(): string {
+  const part = (title: string, ...lines: string[]): string =>
+    `<h3 class="gt-cards-age">${title}</h3>` + lines.map((l) => `<p>${l}</p>`).join('');
+  return (
+    part('Game', 'Made by Abrar Mahir Esam', 'Licensed under the Apache License 2.0') +
+    (dlssBuild()
+      ? part(
+          'NVIDIA',
+          'This game uses NVIDIA DLSS on NVIDIA RTX graphics cards.',
+          '\u00a9 2026 NVIDIA Corporation. NVIDIA, the NVIDIA logo, GeForce RTX and NVIDIA RTX are trademarks and/or registered trademarks of NVIDIA Corporation in the U.S. and other countries.',
+        )
+      : '') +
+    part('Technology', 'Three.js (MIT)', 'Tauri and wgpu (MIT or Apache 2.0)') +
+    part(
+      'Art and sound',
+      '3D models and ground textures: original work',
+      'Sky lighting: Poly Haven HDRI via @pmndrs/assets (CC0)',
+      'Fonts: Fredoka and Nunito (SIL Open Font License)',
+      'Sounds: generated in code',
+    )
+  );
 }

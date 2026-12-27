@@ -1,7 +1,8 @@
 import type { DistrictId, GameState } from '../core/types';
 import { LEVELS, POLICIES, SEASONS, endlessTarget, gameMode, getLevel, objectiveProgress, type ObjectiveCondition } from '../core';
 import type { StartMode, RunSummary, ThumbnailFn, TitleInfo, UIHandlers } from './api';
-import { AchievementsModal, CardsModal, DistrictsModal } from './collection';
+import { showSplash } from './splash';
+import { AchievementsModal, CardsModal, CreditsModal, DistrictsModal } from './collection';
 import { ICON, el, esc, fitToScreen } from './dom';
 import { HELP_AFTER, SAIL_AFTER, chapterStars, nextChest } from './journey';
 import { starText } from './modes-logic';
@@ -78,6 +79,7 @@ export class Modals {
   private cards: CardsModal;
   private achievements: AchievementsModal;
   private districts: DistrictsModal;
+  private credits: CreditsModal;
   private screen: TitleScreen;
   titleVisible = false;
 
@@ -86,7 +88,9 @@ export class Modals {
     this.cards = new CardsModal(parent, thumb);
     this.achievements = new AchievementsModal(parent);
     this.districts = new DistrictsModal(parent, thumb);
+    this.credits = new CreditsModal(parent);
     this.screen = new TitleScreen(this.title);
+    showSplash(parent);
     this.title.addEventListener('click', (e) => {
       const t = e.target as HTMLElement;
       if (t.closest('[data-act="ach"]')) {
@@ -99,6 +103,10 @@ export class Modals {
       }
       if (t.closest('[data-act="cards"]')) {
         this.cards.setOpen(true, this.info!);
+        return;
+      }
+      if (t.closest('[data-act="credits"]')) {
+        this.credits.setOpen(true, this.info!);
         return;
       }
       if (t.closest('[data-act="gfx"]')) {
@@ -199,9 +207,9 @@ export class Modals {
     this.title.focus({ preventScroll: true });
   }
 
-  /** True while the Cards, Achievements or District Book page is open. */
+  /** True while the Cards, Achievements, District Book or Credits page is open. */
   get pageOpen(): boolean {
-    return this.cards.isOpen || this.achievements.isOpen || this.districts.isOpen;
+    return this.cards.isOpen || this.achievements.isOpen || this.districts.isOpen || this.credits.isOpen;
   }
 
   /** The District Book, also reachable during a run (when the title has never been shown). */
@@ -213,6 +221,7 @@ export class Modals {
     this.cards.setOpen(false);
     this.achievements.setOpen(false);
     this.districts.setOpen(false);
+    this.credits.setOpen(false);
   }
 
   hideTitle(): void {

@@ -138,7 +138,8 @@
 .gt-root .gtl-item[data-back],
 .gt-root [data-menu='free'] .gtl-item,
 .gt-root .gtl-item[data-mode='endless-new'],
-.gt-root .gtl-item[data-act='exit']:nth-child(even) {
+.gt-root .gtl-item[data-act='exit']:nth-child(even),
+.gt-root .gtl-item[data-act='credits']:last-child:nth-child(even) {
   grid-column: 1 / -1;
 }
 
@@ -368,4 +369,30 @@
     animation: none !important;
     transition: none !important;
   }
+}
+
+/* ---------- Launch Splash (DLSS builds) ---------- */
+.gt-root .gt-splash {
+  position: absolute;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  background: var(--tb-ink);
+  color: var(--tb-white);
+  font-family: var(--font-display);
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.gt-splash-name {
+  font-size: 56px;
+  font-weight: 700;
+}
+
+.gt-splash-credit {
+  font-size: 22px;
 }

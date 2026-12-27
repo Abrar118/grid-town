@@ -30,6 +30,7 @@ const ICO = {
   collection: `<svg viewBox="0 0 24 24" class="gtl-ico" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="2" fill="#FFFFFF" stroke="#162E4E" stroke-width="2"/><rect x="13" y="3" width="8" height="8" rx="2" fill="#FFD426" stroke="#162E4E" stroke-width="2"/><rect x="3" y="13" width="8" height="8" rx="2" fill="#57D145" stroke="#162E4E" stroke-width="2"/><rect x="13" y="13" width="8" height="8" rx="2" fill="#FFFFFF" stroke="#162E4E" stroke-width="2"/></svg>`,
   gfx: `<svg viewBox="0 0 24 24" class="gtl-ico" aria-hidden="true"><path d="M9.7 2.5h4.6l.8 2.8a7.4 7.4 0 0 1 1.9 1.1l2.8-.9 2.3 4-2.1 1.9a7.8 7.8 0 0 1 0 2.2l2.1 1.9-2.3 4-2.8-.9a7.4 7.4 0 0 1-1.9 1.1l-.8 2.8H9.7l-.8-2.8a7.4 7.4 0 0 1-1.9-1.1l-2.8.9-2.3-4L4 13.6a7.8 7.8 0 0 1 0-2.2L1.9 9.5l2.3-4 2.8.9a7.4 7.4 0 0 1 1.9-1.1z" fill="#FFFFFF" stroke="#162E4E" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="12" r="3.4" fill="#162E4E"/></svg>`,
   exit: `<svg viewBox="0 0 24 24" class="gtl-ico" aria-hidden="true"><path d="M13 3H5.5A1.5 1.5 0 0 0 4 4.5v15A1.5 1.5 0 0 0 5.5 21H13" fill="none" stroke="#162E4E" stroke-width="2.4" stroke-linecap="round"/><path d="M10 9.5h5.5V6l6 6-6 6v-3.5H10z" fill="#E6392E" stroke="#162E4E" stroke-width="2" stroke-linejoin="round"/></svg>`,
+  credits: `<svg viewBox="0 0 24 24" class="gtl-ico" aria-hidden="true"><path d="M12 2.8l2.8 5.8 6.3.9-4.6 4.4 1.1 6.3-5.6-3-5.6 3 1.1-6.3-4.6-4.4 6.3-.9z" fill="#FFD426" stroke="#162E4E" stroke-width="2" stroke-linejoin="round"/></svg>`,
   back: `<svg viewBox="0 0 24 24" class="gtl-ico" aria-hidden="true"><path d="M10.5 5L3.5 12l7 7v-4.2h9.5v-5.6h-9.5z" fill="#162E4E"/></svg>`,
 };
 
@@ -61,6 +62,7 @@ export function titleMenus(info: TitleInfo): Record<MenuName, MenuItem[]> {
     { key: 'collection', label: 'Collection', sub: 'Cards, awards, districts', icon: ICO.collection, attr: 'data-sub="collection"', tone: 'sky' },
     { key: 'gfx', label: 'Settings', sub: `Graphics: ${PRESET_LABELS[info.graphics.preset]}`, icon: ICO.gfx, attr: act('gfx'), tone: 'sky' },
   ];
+  main.push({ key: 'credits', label: 'Credits', sub: 'Who and what made this', icon: ICO.credits, attr: act('credits'), tone: 'sky' });
   if (info.canExit) main.push({ key: 'exit', label: 'Exit game', sub: 'Your game is saved', icon: ICO.exit, attr: act('exit'), tone: 'sky' });
   if (info.canContinue) {
     main.unshift({ key: 'continue', label: 'Continue', sub: continueSub(info.continueLabel), icon: ICO.continue, attr: act('continue'), tone: 'hero' });
@@ -134,7 +136,7 @@ export function footHtml(info: TitleInfo): string {
 }
 
 /** Pages that sit on top of the title and take the keys. */
-const OVERLAYS = '.gt-settings-layer.show, .gt-story-layer.show, .gt-level-layer.show, .gt-chest-layer.show';
+const OVERLAYS = '.gt-settings-layer.show, .gt-story-layer.show, .gt-level-layer.show, .gt-chest-layer.show, .gt-splash.show';
 
 const LOGO_EMBLEM = `<svg viewBox="0 0 52 54" class="gtl-emblem" aria-hidden="true">
   <polygon points="26,7.5 45.5,18.8 45.5,41.2 26,52.5 6.5,41.2 6.5,18.8" fill="#162E4E"/>

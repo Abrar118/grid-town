@@ -26,7 +26,7 @@ const keys = (i: TitleInfo, menu: 'main' | 'quick' | 'free' | 'collection'): str
 
 describe('title menu', () => {
   it('lists Continue first only with a saved run', () => {
-    expect(keys(info(), 'main')).toEqual(['campaign', 'arcade', 'quick', 'free', 'collection', 'gfx']);
+    expect(keys(info(), 'main')).toEqual(['campaign', 'arcade', 'quick', 'free', 'collection', 'gfx', 'credits']);
     const saved = info({ canContinue: true, continueLabel: 'Continue (Level 4)' });
     expect(keys(saved, 'main')[0]).toBe('continue');
     expect(title.titleMenus(saved).main[0].sub).toBe('Level 4');
@@ -34,7 +34,7 @@ describe('title menu', () => {
 
   it('keeps every clickable value in the page, open menu or not', () => {
     const html = title.menuHtml(info({ canContinue: true, hasEndlessRun: true, hasFreeTown: true }));
-    for (const a of ['campaign', 'arcade', 'continue', 'ach', 'districts', 'cards', 'gfx']) expect(html).toContain(`data-act="${a}"`);
+    for (const a of ['campaign', 'arcade', 'continue', 'ach', 'districts', 'cards', 'gfx', 'credits']) expect(html).toContain(`data-act="${a}"`);
     for (const m of ['random', 'daily', 'endless', 'endless-new', 'free', 'free-new']) expect(html).toContain(`data-mode="${m}"`);
   });
 
@@ -61,6 +61,22 @@ describe('title menu', () => {
     expect(title.titleMenus(info()).main[0].sub).toBe('Five islands, four rivals');
     expect(title.titleMenus(info({ hasCampaign: true, campaignLabel: 'Year 2' })).main[0].sub).toBe('Year 2');
     expect(title.titleMenus(info()).collection[1].badge).toBe('1/2');
+  });
+
+  it('credits NVIDIA on the Credits page, and only in a DLSS build', async () => {
+    const { creditsHtml } = await import('../src/ui/collection');
+    expect(creditsHtml()).not.toContain('NVIDIA');
+    vi.stubEnv('VITE_DLSS', '1');
+    expect(creditsHtml()).toContain('NVIDIA DLSS');
+    expect(title.footHtml(info())).not.toContain('NVIDIA');
+    vi.unstubAllEnvs();
+  });
+
+  it('shows no splash without DLSS', async () => {
+    const { showSplash } = await import('../src/ui/splash');
+    const appendChild = vi.fn();
+    showSplash({ appendChild } as unknown as HTMLElement);
+    expect(appendChild).not.toHaveBeenCalled();
   });
 
   it('shows best scores only when there are any', () => {

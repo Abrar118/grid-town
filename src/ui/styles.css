@@ -2376,7 +2376,8 @@ body * {
 }
 
 /* ---------- Achievements List ---------- */
-.gt-ach-page .gt-help-body {
+.gt-ach-page .gt-help-body,
+.gt-credits .gt-help-body {
   display: block;
   overflow-y: auto;
   padding: 16px 20px;
