@@ -21,7 +21,7 @@ const info = (over: Partial<TitleInfo> = {}): TitleInfo => ({
   graphics: DEFAULT_GRAPHICS,
   ...over,
 });
-const keys = (i: TitleInfo, menu: 'main' | 'quick' | 'collection'): string[] =>
+const keys = (i: TitleInfo, menu: 'main' | 'quick' | 'free' | 'collection'): string[] =>
   title.titleMenus(i)[menu].filter((it) => !it.hidden).map((it) => it.key);
 
 describe('title menu', () => {
@@ -38,15 +38,23 @@ describe('title menu', () => {
     for (const m of ['random', 'daily', 'endless', 'endless-new', 'free', 'free-new']) expect(html).toContain(`data-mode="${m}"`);
   });
 
-  it('always offers Free build, worded for players with or without a saved town', () => {
-    expect(keys(info(), 'quick')).toEqual(['random', 'daily', 'endless', 'free', 'back']);
-    const freshFree = title.titleMenus(info()).quick.find((it) => it.key === 'free')!;
-    expect(freshFree.label).toBe('Free build');
-    expect(freshFree.hidden).toBeFalsy();
+  it('starts Free build straight away without a saved town', () => {
+    const main = title.titleMenus(info()).main.find((it) => it.key === 'free')!;
+    expect(main.attr).toBe('data-mode="free"');
+    expect(keys(info(), 'free')).toEqual([]);
+    expect(keys(info(), 'quick')).toEqual(['random', 'daily', 'endless', 'back']);
     expect(title.menuHtml(info())).not.toContain('data-mode="free-new"');
-    const savedFree = title.titleMenus(info({ hasFreeTown: true })).quick.find((it) => it.key === 'free')!;
-    expect(savedFree.label).toBe('My free town');
-    expect(keys(info({ hasFreeTown: true }), 'quick')).toContain('free-new');
+  });
+
+  it('asks Continue or New once a free town is saved', () => {
+    const saved = info({ hasFreeTown: true });
+    expect(title.titleMenus(saved).main.find((it) => it.key === 'free')!.attr).toBe('data-sub="free"');
+    expect(keys(saved, 'free')).toEqual(['free', 'free-new', 'back']);
+  });
+
+  it('offers Exit game only in the desktop app', () => {
+    expect(keys(info(), 'main')).not.toContain('exit');
+    expect(keys(info({ canExit: true }), 'main').at(-1)).toBe('exit');
   });
 
   it('describes the campaign and counts the collection', () => {

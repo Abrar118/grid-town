@@ -309,6 +309,7 @@ export function createClouds(mat: THREE.Material, count = 11): Clouds {
     const g = new THREE.Group();
     const m = new THREE.Mesh(model(`cloud${i % 3}`).parts.cloud, mat);
     m.scale.setScalar(0.8 + hash(i, 2) * 0.35);
+    m.rotation.y = (hash(i, 3) - 0.5) * 0.65;
     g.add(m);
     const baseY = 3.2 + hash(i, 8) * 2.0;
     const c = {

@@ -101,6 +101,8 @@ export class Hud {
   // Right utility buttons
   private topRight = el('div', 'gt-top-right');
   private undo = el('button', 'fr-tool-btn gt-util-btn gt-undo');
+  private restartBtn = el('button', 'fr-tool-btn gt-util-btn gt-restart');
+  private restartTimer = 0;
   private districtsBtn = el('button', 'fr-tool-btn gt-util-btn gt-districts-btn');
   private hazardsBtn = el('button', 'fr-tool-btn gt-util-btn gt-hazards');
   private mute = el('button', 'fr-tool-btn gt-util-btn gt-mute');
@@ -240,9 +242,18 @@ export class Hud {
     this.undo.innerHTML = spriteImg(UTIL_ICONS.undo, 20);
     this.undo.addEventListener('click', () => handlers.onUndo());
 
+    // Free build start-over deletes the town, so it takes a second press.
+    this.restartBtn.type = 'button';
+    this.armRestart(false);
+    this.restartBtn.addEventListener('click', () => {
+      const sure = this.restartBtn.classList.contains('armed');
+      this.armRestart(!sure);
+      if (sure) handlers.onStart('free-new');
+    });
+
     this.districtsBtn.type = 'button';
     this.districtsBtn.innerHTML = spriteImg(UTIL_ICONS.districts, 20);
-    this.districtsBtn.title = 'District Book (D)';
+    this.districtsBtn.title = 'District Book (F)';
     this.districtsBtn.setAttribute('aria-label', 'District Book');
     this.districtsBtn.addEventListener('click', onOpenDistricts);
 
@@ -283,7 +294,7 @@ export class Hud {
       this.more.setAttribute('aria-expanded', String(open));
     };
 
-    this.topRight.append(this.undo, this.districtsBtn, this.hazardsBtn, this.mute, this.helpBtn, this.gfxBtn, this.menuBtn, this.more);
+    this.topRight.append(this.undo, this.restartBtn, this.districtsBtn, this.hazardsBtn, this.mute, this.helpBtn, this.gfxBtn, this.menuBtn, this.more);
     this.topBar.append(topLeft, topCenter, this.topRight);
 
     // Run-mode side control box (hidden in Free build)
@@ -351,7 +362,7 @@ export class Hud {
     this.runUndo.type = 'button';
     this.runUndo.addEventListener('click', () => handlers.onUndo());
     this.runDist.type = 'button';
-    this.runDist.title = 'District Book (D)';
+    this.runDist.title = 'District Book (F)';
     this.runDist.addEventListener('click', onOpenDistricts);
 
     this.row.append(this.reroll, this.hintBtn, this.runUndo, this.buy, this.runDist);
@@ -396,6 +407,16 @@ export class Hud {
     this.polBox.append(el('div', 'fr-panel-head gt-pol-title', 'Policies'), this.polList);
 
     hud.append(this.topBar, this.runDock, this.objBox, this.polBox, quick, this.nuclearLinksQuick);
+  }
+
+  private armRestart(on: boolean): void {
+    window.clearTimeout(this.restartTimer);
+    this.restartBtn.classList.toggle('armed', on);
+    this.restartBtn.innerHTML = on ? '<span>Sure?</span>' : RESTART;
+    const label = on ? 'Press again to start a new free town' : 'Start a new free town';
+    this.restartBtn.title = label;
+    this.restartBtn.setAttribute('aria-label', label);
+    if (on) this.restartTimer = window.setTimeout(() => this.armRestart(false), 3000);
   }
 
   setBridgeActive(active: boolean): void {
@@ -496,6 +517,7 @@ export class Hud {
     this.undo.setAttribute('aria-label', undoAria);
     this.undo.title = `${undoAria} (U)`;
 
+    this.restartBtn.hidden = !isFree;
     this.hazardsBtn.hidden = !isFree;
     if (isFree) {
       const on = s.freeHazards !== false;
@@ -507,11 +529,11 @@ export class Hud {
 
     this.districtsBtn.hidden = riddle && !getLevel(s.levelId!)!.objective.some((c) => c.type === 'districts');
     const formed = s.districts?.length ?? 0;
-    this.districtsBtn.title = `District Book: ${formed} formed (D)`;
+    this.districtsBtn.title = `District Book: ${formed} formed (F)`;
     this.districtsBtn.setAttribute('aria-label', `District Book, ${formed} formed`);
     this.phoneDistStat.hidden = isFree || this.districtsBtn.hidden;
     setText(this.phoneDistVal, String(formed));
-    this.phoneDistStat.title = `District Book: ${formed} formed (D)`;
+    this.phoneDistStat.title = `District Book: ${formed} formed (F)`;
     this.phoneDistStat.setAttribute('aria-label', `District Book, ${formed} formed`);
 
     if (this.lastMuted !== muted) {
@@ -567,7 +589,7 @@ export class Hud {
     this.runUndo.setAttribute('aria-label', undoAria);
 
     this.runDist.hidden = this.districtsBtn.hidden;
-    setHtml(this.runDist, `rd:${formed}`, `${spriteImg(UTIL_ICONS.districts, 18)}<span>Districts ${formed}</span><kbd class="fr-kbd">D</kbd>`);
+    setHtml(this.runDist, `rd:${formed}`, `${spriteImg(UTIL_ICONS.districts, 18)}<span>Districts ${formed}</span><kbd class="fr-kbd">F</kbd>`);
     this.runDist.setAttribute('aria-label', `District Book, ${formed} formed`);
 
     setText(this.open, s.requests.length === 1 ? '1 wish' : `${s.requests.length} wishes`);

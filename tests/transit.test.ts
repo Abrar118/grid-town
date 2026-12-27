@@ -209,3 +209,15 @@ describe('chapter 7 relics', () => {
     expect(maglevCost({ ...s, relics: ['copper-coil'] }, a, b)).toBe(full - 2);
   });
 });
+
+describe('ways at the end of a double bridge', () => {
+  it('says where the other one goes', () => {
+    let s = buildBridge(board([0, 0, 0], [1, 0, 0], [6, 0, 1]), at(1), at(6), 'double').state;
+    s = layWay(s, at(1), 'road').state;
+    expect(wayError(s, at(1), 'rail')).toBe('Lay the railway on a hex beside this one; it joins the upper deck');
+    expect(wayError(s, at(1), 'road')).toBe('There is already a road here');
+    s = layWay(s, at(6), 'rail').state;
+    expect(wayError(s, at(6), 'road')).toBe('Lay the road on a hex beside this one; it joins the lower deck');
+    expect(wayError(s, at(0), 'rail')).toBeNull();
+  });
+});

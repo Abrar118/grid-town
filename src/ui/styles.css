@@ -1256,6 +1256,43 @@ body * {
   height: 54px;
 }
 
+/* Island size: - size + before the island plans */
+.gt-size {
+  display: flex;
+  align-items: center;
+  align-self: center;
+  flex: none;
+  gap: 2px;
+}
+
+.gt-size-btn {
+  width: 30px;
+  height: 40px;
+  padding: 0;
+  border: 1.5px solid var(--qt-line);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--qt-ink);
+  font: 800 20px/1 var(--font-ui);
+  cursor: pointer;
+}
+
+.gt-size-btn:hover:enabled {
+  background: var(--qt-sand-deep);
+}
+
+.gt-size-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.gt-size-n {
+  min-width: 44px;
+  text-align: center;
+  font: 800 12px var(--font-ui);
+  color: var(--qt-ink);
+}
+
 /* ---------- Run-Mode Hand Inside Center Bay of Quiet Dock ---------- */
 .gt-hand {
   position: fixed;

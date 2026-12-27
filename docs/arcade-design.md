@@ -169,7 +169,7 @@ Chapters: Stone "Ashore", Bronze "Across the Water", Iron "Fire and Stone", Medi
 
 ## Screens
 
-- Title: its own screen over a living world (your saved Campaign, or a made-up one). Continue, Campaign, Arcade, then Quick play (New island, Daily island, Endless, and a saved free town), Collection (Cards, Achievements, District Book) and Settings.
+- Title: its own screen over a living world (your saved Campaign, or a made-up one). Continue, Campaign, Arcade, then Quick play (New island, Daily island, Endless), Free build (Continue my town or New free town once a town is saved), Collection (Cards, Achievements, District Book), Settings and, in the desktop app, Exit game.
 - A level starts with all its land in view, inside the space the panels leave free. A tall screen may turn the view to do that. If hexes would be too small to tap, it glides down to the home island.
 - HUD in Arcade: objectives, storm strength and next strike, relics, Hint and Districts buttons.
 

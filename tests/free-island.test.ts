@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
-  FREE_MAP_RADIUS, buildBridge, canBuildBridge, canPlace, canRaiseIsland, distance, islandError, islandFootprint, islandIds,
+  FREE_MAP_RADIUS, ISLAND_RADIUS, ISLAND_SIZES, buildBridge, canBuildBridge, canPlace, canRaiseIsland, distance, islandError, islandFootprint, islandIds,
   isIslandConnected, newGame, placeAny, raiseIsland,
 } from '../src/core';
-import type { GameState, Hex } from '../src/core';
+import type { Cell, GameState, Hex, IslandPlan } from '../src/core';
 
 const free = (seed = 7): GameState => newGame(seed, { mode: 'free' });
 const EAST: Hex = { q: 9, r: 0 };
@@ -81,5 +81,52 @@ describe('raiseIsland', () => {
       expect(b.state.coins).toBe(s.coins);
       expect(isIslandConnected(b.state, 1)).toBe(true);
     }
+  });
+});
+
+describe('island size', () => {
+  const FAR: Hex = { q: 14, r: 0 };
+  const risen = (plan: IslandPlan, radius?: number): { s: GameState; fresh: Cell[] } => {
+    const s = raiseIsland(free(), FAR, plan, radius).state;
+    return { s, fresh: Object.values(s.cells).filter((c) => c.islandId === 1) };
+  };
+  const hexes = (r: number): number => 3 * r * (r + 1) + 1;
+
+  it('covers the picked radius and defaults to the old size', () => {
+    for (const plan of ['natural', 'power', 'city', 'megacity'] as const) {
+      expect(raiseIsland(free(), FAR, plan).state).toEqual(raiseIsland(free(), FAR, plan, ISLAND_RADIUS[plan]).state);
+      for (let r = ISLAND_SIZES[plan].min; r <= ISLAND_SIZES[plan].max; r++) {
+        expect(risen(plan, r).fresh, `${plan} ${r}`).toHaveLength(hexes(r));
+        expect(islandFootprint(FAR, plan, r)).toHaveLength(hexes(r));
+      }
+    }
+  });
+
+  it('refuses sizes outside the limits', () => {
+    for (const [plan, radius] of [['natural', 0], ['natural', 6], ['natural', 2.5], ['power', 1]] as const) {
+      expect(islandError(free(), FAR, plan, radius), `${plan} ${radius}`).toMatch(/sizes/);
+      expect(() => raiseIsland(free(), FAR, plan, radius)).toThrow();
+    }
+  });
+
+  it('grows groves and a hill, and always leaves land to build on', () => {
+    const count = (cells: Cell[], t: string): number => cells.filter((c) => c.terrain === t).length;
+    expect(count(risen('natural', 1).fresh, 'forest')).toBe(0);
+    const big = risen('natural', 5).fresh;
+    expect(count(big, 'forest')).toBeGreaterThan(2);
+    expect(count(big, 'mountain')).toBeGreaterThan(0);
+    for (let r = 1; r <= 5; r++) expect(canPlace(risen('natural', r).s, FAR, 'cottage'), `size ${r}`).toBe(true);
+  });
+
+  it('keeps each special shape at the new size', () => {
+    const power = risen('power', 4).fresh;
+    expect(power.filter((c) => c.terrain === 'water')).toHaveLength(3);
+    const rock = power.filter((c) => c.terrain === 'mountain');
+    expect(rock).toHaveLength(3);
+    for (const c of rock) expect(distance(FAR, c)).toBe(4);
+    for (const c of risen('city', 1).fresh) expect(c.terrain).toBe(distance(FAR, c) === 1 ? 'sand' : 'grass');
+    const mega = risen('megacity', 3).fresh;
+    expect(mega.filter((c) => c.annex)).toHaveLength(6);
+    for (const c of mega) expect(c.terrain).toBe(distance(FAR, c) === 3 ? 'sand' : 'grass');
   });
 });

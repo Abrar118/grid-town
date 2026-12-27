@@ -134,7 +134,11 @@
   box-shadow: 0 5px 0 var(--tb-sky-edge), 0 8px 0 var(--tb-ink);
 }
 
-.gt-root .gtl-item[data-back] {
+/* Full width: Back, the Free build choices, and whatever would sit alone on a row. */
+.gt-root .gtl-item[data-back],
+.gt-root [data-menu='free'] .gtl-item,
+.gt-root .gtl-item[data-mode='endless-new'],
+.gt-root .gtl-item[data-act='exit']:nth-child(even) {
   grid-column: 1 / -1;
 }
 
@@ -184,6 +188,14 @@
   font-size: 12px;
   font-weight: 800;
   font-variant-numeric: tabular-nums;
+}
+
+/* HUD (hud.ts): Free build's Start over, waiting for the second press. */
+.gt-root .gt-util-btn.gt-restart.armed {
+  background: #C42B22;
+  color: var(--tb-white);
+  font-size: 11px;
+  font-weight: 800;
 }
 
 /* ---------- Version & Best Score Pill ---------- */

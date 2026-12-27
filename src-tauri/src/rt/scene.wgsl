@@ -1,8 +1,10 @@
-// Raster pass that ray-traces soft sun shadows and short-range AO per pixel.
+// Raster passes that ray-trace soft sun shadows and short-range AO per pixel. Opaque surfaces (fs_gbuf)
+// keep the noisy light apart from their colour so denoise.wgsl can filter it; water and the rest (fs)
+// are drawn over the result.
 enable wgpu_ray_query;
 
 // Lights follow three.js: colour x intensity, Lambert = albedo / PI. Output is linear HDR (no exposure or
-// tone map, fog applied here); post.wgsl accumulates, blooms and tone maps. Rust passes fog.rgb pre-inverted.
+// tone map, fog applied here); post.wgsl anti-aliases, blooms and tone maps. Rust passes fog.rgb pre-inverted.
 // Layout is the 39 vec4s native.ts writes; Rust fills prev_vp, sun.w (debug), prev_cam, tint_frame.w, screen.
 struct U {
   vp: mat4x4<f32>, inv_vp: mat4x4<f32>, prev_vp: mat4x4<f32>,
@@ -29,7 +31,7 @@ struct PtLight { pos_rad: vec4<f32>, col: vec4<f32> };
 @group(1) @binding(1) var samp: sampler;
 @group(1) @binding(2) var normal_tex: texture_2d<f32>;
 
-// One ray each per frame: post.wgsl's temporal accumulation averages them over time.
+// One ray each per frame: denoise.wgsl averages them over time and neighbouring pixels.
 const SHADOW_RAYS: u32 = 1u;
 const AO_RAYS: u32 = 1u;
 const AO_RANGE: f32 = 0.6;
@@ -95,9 +97,13 @@ fn pcg(v: u32) -> u32 {
   let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
   return (w >> 22u) ^ w;
 }
-fn rand2(seed: u32) -> vec2<f32> {
-  let a = pcg(seed);
-  return vec2<f32>(f32(a & 0xffffu), f32(a >> 16u)) / 65535.0;
+// Low-discrepancy samples per pixel and frame: interleaved gradient noise spreads them between neighbouring
+// pixels, the R2 sequence over frames. The integer maths stays exact for any frame number.
+fn ign(p: vec2<f32>) -> f32 { return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715)))); }
+fn sample2(px: vec2<f32>) -> vec2<f32> {
+  let f = u32(u.tint_frame.w);
+  let t = vec2<u32>(f * 3242174889u, f * 2447445413u) >> vec2<u32>(8u);
+  return fract(vec2<f32>(ign(px), ign(px.yx + vec2<f32>(47.0, 17.0))) + vec2<f32>(t) / 16777216.0);
 }
 fn basis(n: vec3<f32>) -> mat3x3<f32> {
   let up = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(n.y) > 0.9);
@@ -191,8 +197,9 @@ fn finish(c: vec3<f32>, a: f32, flags: u32, depth: f32) -> vec4<f32> {
 
 // three.js PointLight (decay 2, cutoff = radius), unshadowed, minus the shadowing of ONE light per pixel
 // picked in proportion to its contribution: total - c_k / p_k when its ray is blocked (unbiased; the
-// temporal pass averages the picks over frames). A single dominant light is exact.
-fn point_lights(world: vec3<f32>, o: vec3<f32>, n: vec3<f32>, seed: u32) -> vec3<f32> {
+// denoiser averages the picks over frames). A single dominant light is exact.
+fn point_lights(world: vec3<f32>, o: vec3<f32>, n: vec3<f32>, pick: f32) -> vec3<f32> {
+  var xi = pick;
   var total = vec3<f32>(0.0);
   var sumw = 0.0;
   var pick_c = vec3<f32>(0.0);
@@ -215,7 +222,14 @@ fn point_lights(world: vec3<f32>, o: vec3<f32>, n: vec3<f32>, seed: u32) -> vec3
     let wt = dot(c, vec3<f32>(0.3, 0.59, 0.11));
     total += c;
     sumw += wt;
-    if (wt > 0.0 && rand2(seed + k * 40503u).x * sumw < wt) { pick_c = c; pick_w = wt; pick_pos = L.pos_rad.xyz; pick_d = d; }
+    if (wt <= 0.0) { continue; }
+    let share = wt / sumw;
+    if (xi < share) {
+      pick_c = c; pick_w = wt; pick_pos = L.pos_rad.xyz; pick_d = d;
+      xi /= share;
+    } else {
+      xi = (xi - share) / (1.0 - share);
+    }
   }
   if (pick_w > 0.0 && occluded(o, normalize(pick_pos - o), max(pick_d - 0.05, 0.01))) {
     total = max(total - pick_c * (sumw / pick_w), vec3<f32>(0.0));
@@ -224,6 +238,7 @@ fn point_lights(world: vec3<f32>, o: vec3<f32>, n: vec3<f32>, seed: u32) -> vec3
 }
 
 // ---- sea (port of src/render/water.ts) ----
+// Value noise, only for cloud() below: its square blobs must never shape the water.
 fn hash21(p: vec2<f32>) -> f32 { return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453); }
 fn vnoise2(p: vec2<f32>) -> f32 {
   let i = floor(p);
@@ -238,20 +253,81 @@ fn cloud(xz: vec2<f32>) -> f32 {
   return smoothstep(0.46, 0.66, vnoise2(p) * 0.68 + vnoise2(p * 2.7 + 7.0) * 0.32) * u.plain_sky.w;
 }
 
+// Gradient noise with a quintic fade and integer hashing: round shapes, about -0.6..0.6. xyz = value, slope.
+fn gnoise(p: vec2<f32>) -> vec3<f32> {
+  let i = floor(p);
+  let f = p - i;
+  let c = vec2<i32>(i);
+  let ga = grad2(c);
+  let gb = grad2(c + vec2<i32>(1, 0));
+  let gc = grad2(c + vec2<i32>(0, 1));
+  let gd = grad2(c + vec2<i32>(1, 1));
+  let a = dot(ga, f);
+  let b = dot(gb, f - vec2<f32>(1.0, 0.0));
+  let cc = dot(gc, f - vec2<f32>(0.0, 1.0));
+  let d = dot(gd, f - vec2<f32>(1.0, 1.0));
+  let uu = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+  let du = 30.0 * f * f * (f * (f - 2.0) + 1.0);
+  let k = a - b - cc + d;
+  let v = a + uu.x * (b - a) + uu.y * (cc - a) + uu.x * uu.y * k;
+  let g = ga + uu.x * (gb - ga) + uu.y * (gc - ga) + uu.x * uu.y * (ga - gb - gc + gd) + du * (uu.yx * k + vec2<f32>(b - a, cc - a));
+  return vec3<f32>(v, g);
+}
+fn grad2(c: vec2<i32>) -> vec2<f32> {
+  let h = pcg((u32(c.x) * 1597334677u) ^ (u32(c.y) * 3812015801u));
+  return vec2<f32>(f32(h & 0xffffu), f32(h >> 16u)) / 32767.5 - 1.0;
+}
+// Stand-in for the WebGL shader's value noise (same 0..1 range), turned so no lattice lines up with the hexes.
+fn noise(p: vec2<f32>) -> f32 {
+  return clamp(0.5 + 0.8 * gnoise(mat2x2<f32>(0.8, 0.6, -0.6, 0.8) * p).x, 0.0, 1.0);
+}
+
 // Pale shallows into a deep middle, slow ripples that catch the sky and sun, a thin wet edge (materials.ts pond).
-fn pond(lit: vec3<f32>, emis: vec3<f32>, world: vec3<f32>, local: vec3<f32>) -> vec3<f32> {
+// The colour is light * mul + add.
+struct Pond { mul: vec3<f32>, add: vec3<f32> };
+fn pond(emis: vec3<f32>, world: vec3<f32>, local: vec3<f32>) -> Pond {
   let T = u.cam.w;
   let pr = length(local.xz) / 0.86;
   let pw = world.xz * 5.0;
-  let rip = vnoise2(pw + vec2<f32>(T * 0.45, T * 0.2)) * 0.6 + vnoise2(pw * 1.7 - vec2<f32>(T * 0.3, T * 0.5)) * 0.4;
-  var col = lit * mix(vec3<f32>(0.42, 0.62, 0.78), vec3<f32>(1.05, 1.05, 0.92), smoothstep(0.15, 1.0, pr + (rip - 0.5) * 0.35)) + emis * 0.6;
+  let rip = noise(pw + vec2<f32>(T * 0.45, T * 0.2)) * 0.6 + noise(pw.yx * 1.7 - vec2<f32>(T * 0.3, T * 0.5)) * 0.4;
+  let tone = mix(vec3<f32>(0.42, 0.62, 0.78), vec3<f32>(1.05, 1.05, 0.92), smoothstep(0.15, 1.0, pr + (rip - 0.5) * 0.35));
   let line = smoothstep(0.055, 0.0, abs(rip - 0.52)) * 0.16;
   let glint = smoothstep(0.72, 0.86, rip);
-  col += (vec3<f32>(0.8, 0.95, 1.0) * line + vec3<f32>(1.0, 0.97, 0.88) * glint * 0.55) * (1.0 - 0.6 * u.sea_deep.w);
-  return mix(col, vec3<f32>(0.9, 0.98, 0.96) * (1.0 - 0.65 * u.sea_deep.w), smoothstep(0.9, 0.97, pr + (rip - 0.5) * 0.08) * 0.55);
+  let add = emis * 0.6 + (vec3<f32>(0.8, 0.95, 1.0) * line + vec3<f32>(1.0, 0.97, 0.88) * glint * 0.55) * (1.0 - 0.6 * u.sea_deep.w);
+  let edge = vec3<f32>(0.9, 0.98, 0.96) * (1.0 - 0.65 * u.sea_deep.w);
+  let k = smoothstep(0.9, 0.97, pr + (rip - 0.5) * 0.08) * 0.55;
+  return Pond(tone * (1.0 - k), mix(add, edge, k));
 }
 
-fn water(i: VOut, depth: f32) -> vec4<f32> {
+// Surface slope of the sea: swells running in unrelated directions, bent a little by noise so they never
+// form a regular pattern, plus fine noise ripples. Waves smaller than a few pixels (fw) fade out.
+fn wave_slope(p: vec2<f32>, fw: f32) -> vec2<f32> {
+  let T = u.cam.w;
+  let q = p + vec2<f32>(sin(p.y * 0.43 + sin(p.x * 0.19) * 2.0), sin(p.x * 0.37 + 2.1 + sin(p.y * 0.23) * 2.0)) * 0.8;
+  // direction (radians), wavenumber, speed, slope
+  let waves = array<vec4<f32>, 5>(
+    vec4<f32>(0.45, 2.10, 1.00, 0.040),
+    vec4<f32>(1.75, 3.20, 1.25, 0.032),
+    vec4<f32>(5.45, 4.30, 1.55, 0.024),
+    vec4<f32>(1.10, 6.10, 1.90, 0.014),
+    vec4<f32>(3.55, 0.90, 0.60, 0.026));
+  var slope = vec2<f32>(0.0);
+  for (var k = 0u; k < 5u; k++) {
+    let w = waves[k];
+    let dir = vec2<f32>(cos(w.x), sin(w.x));
+    let fade = 1.0 - smoothstep(0.6, 2.0, fw * w.y);
+    slope += dir * (cos(dot(dir, q) * w.y - T * w.z + f32(k) * 1.7) * w.w * fade);
+  }
+  // two layers of small round ripples drifting across each other
+  let r1 = mat2x2<f32>(0.8, 0.6, -0.6, 0.8);
+  let r2 = mat2x2<f32>(0.28, 0.96, -0.96, 0.28);
+  let a = gnoise(r1 * p * 2.1 + vec2<f32>(T * 0.33, -T * 0.21)).yz * r1;
+  let b = gnoise(r2 * p * 4.3 - vec2<f32>(T * 0.29, T * 0.41)).yz * r2;
+  slope += a * (0.035 * (1.0 - smoothstep(0.15, 0.6, fw * 2.1))) + b * (0.018 * (1.0 - smoothstep(0.15, 0.6, fw * 4.3)));
+  return slope;
+}
+
+fn water(i: VOut, depth: f32, fw: f32) -> vec4<f32> {
   let wp = i.world;
   let T = u.cam.w;
   let deep = u.sea_deep.rgb;
@@ -264,114 +340,97 @@ fn water(i: VOut, depth: f32) -> vec4<f32> {
   let inside = all(luv >= vec2<f32>(0.0)) && all(luv <= vec2<f32>(1.0));
   let d = select(max_d, textureSampleLevel(tex, samp, luv, 0.0).r * max_d, inside);
 
-  let t1 = smoothstep(0.0, 1.1, d);
-  let t2 = smoothstep(0.8, 3.2, d);
-  let mid = mix(shallow, deep, 0.45);
+  // Depth colour: a lighter teal coastal band fading into mid slate blue-teal deep.
+  let t1 = smoothstep(0.0, 1.0, d);
+  let t2 = smoothstep(0.8, 2.8, d);
+  let mid = mix(shallow, deep, 0.42);
   var col = mix(mix(shallow, mid, t1), deep, t2);
-  let n = vnoise2(wp.xz * 0.35 + vec2<f32>(T * 0.05, -T * 0.04));
-  col *= 0.94 + 0.12 * n;
+  // slow, broad, low-contrast swells
+  let swell = noise(wp.xz * 0.24 + vec2<f32>(T * 0.06, -T * 0.04)) * 0.65 + noise(wp.xz.yx * 0.48 - vec2<f32>(T * 0.05, T * 0.07)) * 0.35;
+  col *= 0.89 + 0.22 * swell;
   if (rich) {
-    let sand = (1.0 - smoothstep(0.0, 0.65, d)) * (1.0 - 0.7 * night);
-    col = mix(col, col * vec3<f32>(1.1, 1.07, 0.92) + vec3<f32>(0.025, 0.025, 0.0), sand * 0.4);
-    // turquoise ridge in the mid shallows, then a cooler, darker deep
-    let ridge = smoothstep(0.35, 1.0, d) * (1.0 - smoothstep(1.6, 3.0, d));
-    col += shallow * ridge * 0.14 * (1.0 - 0.6 * night);
-    col = mix(col, deep * vec3<f32>(0.62, 0.8, 0.96), smoothstep(2.4, 5.6, d) * 0.55);
+    let sand = (1.0 - smoothstep(0.0, 0.45, d)) * (1.0 - 0.7 * night);
+    col = mix(col, col * vec3<f32>(1.04, 1.03, 0.96), sand * 0.2);
+    let ridge = smoothstep(0.18, 0.85, d) * (1.0 - smoothstep(1.3, 2.4, d));
+    col += shallow * ridge * 0.055 * (1.0 - 0.55 * night);
   }
-  let swell = vnoise2(wp.xz * 0.6 + vec2<f32>(T * 0.12, T * 0.08));
-  col += (swell - 0.5) * 0.05;
-  if (rich && d < 1.6) {
-    let c1 = vnoise2(wp.xz * 2.6 + vec2<f32>(T * 0.3, -T * 0.22));
-    let c2 = vnoise2(wp.xz * 2.0 - vec2<f32>(T * 0.24, T * 0.28));
-    let caust = smoothstep(0.5, 0.9, c1 * c2 * 2.0) * (1.0 - smoothstep(0.15, 1.5, d));
-    col += caust * 0.13 * (1.0 - 0.65 * night) * vec3<f32>(0.75, 0.95, 1.0);
-  }
-  if (rich) {
-    // open-sea texture: fine wind ripples and the odd whitecap riding the swell
-    let wq = wp.xz * mat2x2<f32>(0.8, -0.6, 0.6, 0.8);
-    let chop = vnoise2(wq * vec2<f32>(1.1, 3.4) + vec2<f32>(T * 0.35, T * 0.5)) * 0.6 + vnoise2(wq * vec2<f32>(2.3, 6.5) - vec2<f32>(T * 0.3, -T * 0.7)) * 0.4;
-    let far = 1.0 - smoothstep(18.0, 60.0, length(wp.xz));
-    col *= 1.0 + (chop - 0.5) * 0.24 * t2 * far;
-    let crest_line = smoothstep(0.7, 0.84, chop) * smoothstep(0.52, 0.78, vnoise2(wp.xz * 0.32 + vec2<f32>(T * 0.09, T * 0.05)));
-    col = mix(col, u.sea_foam.rgb, crest_line * 0.24 * t2 * far * (1.0 - 0.5 * night));
-    col *= 1.0 - 0.42 * cloud(wp.xz);
+  if (rich && d < 1.35) { // shallow caustics
+    let c1 = noise(wp.xz * 2.2 + vec2<f32>(T * 0.24, -T * 0.18));
+    let c2 = noise(wp.xz.yx * 1.7 - vec2<f32>(T * 0.19, T * 0.22));
+    let caust = smoothstep(0.56, 0.92, c1 * c2 * 2.0) * (1.0 - smoothstep(0.15, 1.3, d));
+    col += caust * 0.055 * (1.0 - 0.65 * night) * vec3<f32>(0.82, 0.93, 0.96);
   }
 
-  let lap = 0.5 + 0.5 * sin(T * 0.9 + d * 5.0 + swell * 2.0);
-  let edge = 0.13 + 0.07 * lap;
-  var foam = 1.0 - smoothstep(edge * 0.5, edge, d);
-  let wash = (1.0 - smoothstep(edge, edge + 0.3, d)) * 0.3;
-  var band = smoothstep(0.6, 0.96, sin(d * 6.5 - T * 1.1) * 0.5 + 0.5);
-  band *= (1.0 - smoothstep(0.25, 0.85, d)) * (0.7 + 0.3 * vnoise2(wp.xz * 1.1 + T * 0.05)) * 0.32;
+  var slope = vec2<f32>(0.0);
   if (rich) {
-    // lacy foam edge plus a thin second wave line trailing the shore
-    let lace = vnoise2(wp.xz * 3.2 + vec2<f32>(T * 0.12, -T * 0.1));
-    foam *= 0.7 + 0.5 * lace;
-    foam += smoothstep(0.05, 0.0, abs(d - (0.38 + 0.2 * lap))) * (0.35 + 0.65 * lace) * 0.5;
+    slope = wave_slope(wp.xz, fw);
+    // open sea: soft light and shade on the wave faces, a paler sheen where they lean into the sun
+    let far = 1.0 - smoothstep(20.0, 68.0, length(wp.xz));
+    let sun_xz = u.sun.xz / max(length(u.sun.xz), 0.001);
+    let face = dot(slope, sun_xz);
+    let open = (0.35 + 0.65 * t2) * far;
+    col *= 1.0 + clamp(face, -0.11, 0.11) * 1.6 * open;
+    col += u.plain_sky.rgb * (smoothstep(0.035, 0.11, face) * 0.07 * open * (1.0 - 0.6 * night));
+    col *= 1.0 - 0.28 * cloud(wp.xz);
   }
-  foam = clamp(foam + wash + band, 0.0, 1.0);
 
-  if (rich) {
-    let q = wp.xz;
-    let a1 = q.x * 1.7 + q.y * 0.9 + T * 0.8;
-    let a2 = -q.x * 1.1 + q.y * 1.9 - T * 0.65;
-    let a3 = q.x * 2.6 - q.y * 2.1 + T * 1.1;
-    let w1 = wp.x * 0.35 + T * 0.9;
-    let w2 = wp.z * 0.45 - T * 0.7;
-    let w3 = (wp.x + wp.z) * 0.8 + T * 1.3;
-    let dhdx = cos(w1) * 0.5 * 0.35 * 0.05 + cos(w3) * 0.8 * 0.015;
-    let dhdz = cos(w2) * 0.5 * 0.45 * 0.05 + cos(w3) * 0.8 * 0.015;
-    let nx = (1.7 * cos(a1) - 1.1 * cos(a2) + 1.3 * cos(a3)) * 0.016;
-    let nz = (0.9 * cos(a1) + 1.9 * cos(a2) - 1.05 * cos(a3)) * 0.016;
-    let N = normalize(vec3<f32>(-dhdx * 3.0 + nx, 1.0, -dhdz * 3.0 + nz));
+  // Shore foam: a thin, slightly broken white line moving gently at the coast + one faint second line.
+  var foam = 0.0;
+  if (d < 0.55) {
+    let lap = 0.5 + 0.5 * sin(T * 0.95 + swell * 2.4);
+    let break1 = noise(wp.xz * 2.9 + vec2<f32>(T * 0.08, -T * 0.07));
+    let line_pos = 0.095 + 0.055 * lap;
+    foam = smoothstep(0.068, 0.014, abs(d - line_pos)) * smoothstep(0.16, 0.48, break1);
+    foam = max(foam, (1.0 - smoothstep(0.0, 0.06, d)) * (0.55 + 0.45 * break1));
+    let lap2 = 0.5 + 0.5 * sin(T * 0.82 - 1.3 + swell * 1.9);
+    let break2 = noise(wp.xz.yx * 2.2 - vec2<f32>(T * 0.06, T * 0.09));
+    let line2 = smoothstep(0.052, 0.01, abs(d - (0.31 + 0.13 * lap2))) * smoothstep(0.32, 0.7, break2) * 0.34;
+    foam = clamp(foam + line2, 0.0, 1.0);
+  }
+
+  if (rich) { // gentle sky reflection and a broad soft sun glint
+    let N = normalize(vec3<f32>(-slope.x, 1.0, -slope.y));
     let V = normalize(u.cam.xyz - wp);
     let fres = pow(1.0 - max(0.0, dot(N, V)), 3.2);
-    let deepish = 0.55 + 0.45 * t2;
+    let deepish = 0.5 + 0.5 * t2;
     let k = fres * 0.4 * deepish * (1.0 - foam);
-    var refl = mix(u.plain_sky.rgb, deep, 0.3); // sky
+    var refl = mix(u.plain_sky.rgb, deep, 0.32); // sky
+    var amount = k * 0.55;
     if (k > 0.02) {
       let r = reflect(-V, N);
       if (trace(wp + vec3<f32>(0.0, 0.03, 0.0), normalize(vec3<f32>(r.x, max(r.y, 0.02), r.z)), 80.0, MASK_REFLECT)) {
         refl = mix(u.plain_sky.rgb * 0.3, deep, 0.4); // darker mid tone for land, trees, buildings
+        amount = k;
       }
     }
-    col = mix(col, refl, k);
+    col = mix(col, refl, amount);
     let H = normalize(u.sun.xyz + V);
     let nh = max(0.0, dot(N, H));
-    let spec = pow(nh, 36.0) * 0.22 + pow(nh, 190.0) * 0.5;
+    let spec = pow(nh, 16.0) * 0.095 + pow(nh, 64.0) * 0.16;
     let sc = u.sun_col.rgb / max(max(u.sun_col.r, max(u.sun_col.g, u.sun_col.b)), 0.001);
-    col += sc * spec * (0.5 + 0.25 * night) * (1.0 - foam);
-    // sparse sun glints that twinkle where the facets face the light
-    let gn = vnoise2(q * 7.0 + vec2<f32>(T * 0.55, -T * 0.4)) * vnoise2(q * 11.0 - vec2<f32>(T * 0.4, T * 0.3));
-    col += sc * smoothstep(0.56, 0.72, gn) * smoothstep(0.8, 0.97, nh) * 0.25 * (1.0 - foam);
+    col += sc * spec * (0.58 * (1.0 - 0.52 * night)) * (1.0 - foam);
   }
-  col = mix(col, u.sea_foam.rgb, foam * 0.93);
-  // Ambient occlusion by the tile walls softens the foam line, as screen-space AO does in WebGL.
-  if (d < 0.7) {
-    let r = rand2((u32(i.clip.x) * 1973u) ^ (u32(i.clip.y) * 9277u) ^ pcg(u32(u.tint_frame.w) + 1u));
-    let phi = 6.2831853 * r.x;
-    let dir = vec3<f32>(cos(phi) * sqrt(r.y), sqrt(1.0 - r.y), sin(phi) * sqrt(r.y)); // cosine-weighted, upwards
-    if (occluded(wp + vec3<f32>(0.0, 0.02, 0.0), dir, AO_RANGE)) { col *= 0.6; }
-  }
+  col = mix(col, u.sea_foam.rgb, foam * 0.9);
+  // the tile walls darken the foam line a little, as screen-space AO does in WebGL
+  col *= 1.0 - 0.18 * (1.0 - smoothstep(0.0, 0.5, d));
 
-  let sp = wp.xz * 2.2;
-  let spark = smoothstep(0.82, 0.98, vnoise2(sp + T * 0.4) * vnoise2(sp * 1.3 - T * 0.3) * 1.25);
-  col += spark * 0.05 * (1.0 - foam);
-  let glit = smoothstep(0.86, 0.99, vnoise2(sp * 1.8 + vec2<f32>(T * 0.5, -T * 0.35)) * vnoise2(sp * 1.1 - T * 0.25) * 1.3);
-  col += glit * night * 0.28 * vec3<f32>(0.72, 0.86, 1.0) * (1.0 - foam);
   for (var k = 0u; k < 12u; k++) {
     let rp = u.ripples[k];
     let age = T - rp.z;
     if (age > 0.0 && age < 1.8) {
       let dd = abs(length(wp.xz - rp.xy) - age * 0.9);
-      col += smoothstep(0.06, 0.0, dd) * (1.0 - age / 1.8) * 0.45;
+      col += smoothstep(0.11, 0.0, dd) * (1.0 - age / 1.8) * 0.15;
     }
   }
-  let alpha = max(mix(0.6, 1.0, smoothstep(0.0, 2.2, d)), foam);
+  let alpha = max(mix(0.96, 1.0, smoothstep(0.0, 0.5, d)), foam);
   return vec4<f32>(fogged(col, depth), alpha);
 }
 
-@fragment fn fs(i: VOut) -> @location(0) vec4<f32> {
+// A shaded pixel before fog: colour = base * light + add. light is the noisy ray-traced irradiance and
+// n the geometric normal. The sea (kind 5) comes back finished: add is its fogged colour.
+struct Surf { base: vec3<f32>, light: vec3<f32>, add: vec3<f32>, alpha: f32, n: vec3<f32>, depth: f32 };
+
+fn shade(i: VOut) -> Surf {
   // Derivatives and implicit-LOD sampling stay in uniform control flow, before any branch.
   let kind = u32(i.info.z + 0.5);
   let flags = u32(i.info.w + 0.5);
@@ -389,7 +448,12 @@ fn water(i: VOut, depth: f32) -> vec4<f32> {
   let duv2 = -dpdy(uv);
   let fw = max(length(dp1), length(dp2)); // pixel footprint in world units
   let depth = 1.0 / i.clip.w; // view-space depth, as THREE's vFogDepth
-  if (kind == 5u) { return water(i, depth); }
+  var ng = normalize(i.nrm);
+  if (dot(ng, u.cam.xyz - i.world) < 0.0) { ng = -ng; } // double-sided faces
+  if (kind == 5u) {
+    let w = water(i, depth, fw);
+    return Surf(vec3<f32>(0.0), vec3<f32>(0.0), w.rgb, w.a, ng, depth);
+  }
   var albedo = i.col * t.rgb;
   var alpha = i.alpha * t.a;
   if (is_ground) {
@@ -399,12 +463,11 @@ fn water(i: VOut, depth: f32) -> vec4<f32> {
   if ((flags & FLAG_VALPHA) != 0u) { alpha *= i.uv.x; }
   if (kind >= 6u) { // unlit: 6 tone mapped, 7 raw
     // Raw glows are stored pre-exposure so the composite's exposure cancels out.
-    return finish(select(albedo, albedo / max(u.fog.w, 0.001), kind == 7u), alpha, flags, depth);
+    let c = select(albedo, albedo / max(u.fog.w, 0.001), kind == 7u);
+    return Surf(vec3<f32>(0.0), vec3<f32>(0.0), c, alpha, ng, depth);
   }
-  let ng = normalize(i.nrm);
   var n = ng;
-  if (dot(n, u.cam.xyz - i.world) < 0.0) { n = -n; } // double-sided faces
-  let o = i.world + n * 0.01;
+  let o = i.world + ng * 0.01;
 
   if (is_ground && up_facing) { n = normalize(n + vec3<f32>(nm.x, 0.0, -nm.y) * 0.8); }
   if ((flags & FLAG_NORMAL_MAP) != 0u) {
@@ -427,33 +490,63 @@ fn water(i: VOut, depth: f32) -> vec4<f32> {
   }
   albedo = mix(albedo, vec3<f32>(0.94, 0.97, 1.0), smoothstep(0.35, 0.7, n.y) * u.sky.w * i.snow);
 
-  let seed = (u32(i.clip.x) * 1973u) ^ (u32(i.clip.y) * 9277u) ^ pcg(u32(u.tint_frame.w) + 1u); // new rays every frame
-  let tbn = basis(n);
+  let r = sample2(i.clip.xy);
+  let tbn = basis(ng);
 
   var ao = 0.0;
   for (var k = 0u; k < AO_RAYS; k++) {
-    let r = rand2(seed + k * 26699u);
     let phi = 6.2831853 * r.x;
     let d = tbn * vec3<f32>(cos(phi) * sqrt(r.y), sin(phi) * sqrt(r.y), sqrt(1.0 - r.y)); // cosine-weighted
     if (occluded(o, d, AO_RANGE)) { ao += 1.0; }
   }
   ao = 1.0 - 0.7 * ao / f32(AO_RAYS);
 
-  let ndl = max(dot(n, u.sun.xyz), 0.0);
+  let ndl = max(dot(ng, u.sun.xyz), 0.0);
   var lit = 0.0;
   if (ndl > 0.0) {
     let sb = basis(u.sun.xyz);
     for (var k = 0u; k < SHADOW_RAYS; k++) {
-      let r = rand2(seed + k * 7919u + 101u) * 2.0 - 1.0;
-      let d = normalize(u.sun.xyz + sb[0] * r.x * SUN_SPREAD + sb[1] * r.y * SUN_SPREAD);
+      let j = fract(r.yx + 0.5) * 2.0 - 1.0;
+      let d = normalize(u.sun.xyz + sb[0] * j.x * SUN_SPREAD + sb[1] * j.y * SUN_SPREAD);
       if (!occluded(o, d, 100.0)) { lit += 1.0; }
     }
     lit /= f32(SHADOW_RAYS);
   }
-  if (u.sun.w > 0.5) { return vec4<f32>(1.0 - ao, lit, ndl * 0.3, 1.0); }
-  let hemi = mix(u.ground.rgb, u.sky.rgb, 0.5 * n.y + 0.5);
-  var light = hemi * ao + u.sun_col.rgb * ndl * lit * (1.0 - cloud(i.world.xz));
-  if (u.post.w > 0.5) { light += point_lights(i.world, o, n, seed); }
-  if ((flags & FLAG_POND) != 0u) { return finish(pond(albedo * light / PI, i.emis, i.world, i.local), alpha, flags, depth); }
-  return finish(albedo * light / PI + i.emis, alpha, flags, depth);
+  if (u.sun.w > 0.5) { return Surf(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(1.0 - ao, lit, ndl * 0.3), 1.0, ng, depth); }
+  let sun = u.sun_col.rgb * (1.0 - cloud(i.world.xz));
+  let hemi = mix(u.ground.rgb, u.sky.rgb, 0.5 * ng.y + 0.5);
+  var light = hemi * ao + sun * ndl * lit;
+  if (u.post.w > 0.5) { light += point_lights(i.world, o, ng, fract(r.x + r.y + 0.5)); }
+  // Bumps and normal maps are exact, not noisy: they go into the colour, out of the denoiser's way.
+  let bumped = mix(u.ground.rgb, u.sky.rgb, 0.5 * n.y + 0.5) + sun * select(0.0, max(dot(n, u.sun.xyz), 0.0), ndl > 0.0);
+  let relief = clamp(bumped / max(hemi + sun * ndl, vec3<f32>(0.001)), vec3<f32>(0.5), vec3<f32>(1.6));
+  var base = albedo * relief / PI;
+  var add = i.emis;
+  if ((flags & FLAG_POND) != 0u) {
+    let p = pond(i.emis, i.world, i.local);
+    base *= p.mul;
+    add = p.add;
+  }
+  return Surf(base, light, add, alpha, ng, depth);
+}
+
+struct GOut {
+  @location(0) light: vec4<f32>, @location(1) base: vec4<f32>, @location(2) add: vec4<f32>,
+  @location(3) nd: vec4<f32>, // geometric normal, view depth (0 = sky)
+};
+// Opaque pass: fog is split over base and add, so denoise.wgsl only has to compute base * light + add.
+@fragment fn fs_gbuf(i: VOut) -> GOut {
+  let s = shade(i);
+  var f = smoothstep(u.sea_extra.y, u.sea_extra.z, s.depth); // THREE.Fog
+  if (u.sun.w > 0.5) { f = 0.0; }
+  return GOut(vec4<f32>(s.light, 0.0), vec4<f32>(s.base * (1.0 - f), 0.0), vec4<f32>(mix(s.add, u.fog.rgb, f), 1.0), vec4<f32>(s.n, s.depth));
+}
+
+// Water, translucent and additive surfaces, over the denoised picture (their own light is not filtered).
+@fragment fn fs(i: VOut) -> @location(0) vec4<f32> {
+  let s = shade(i);
+  let kind = u32(i.info.z + 0.5);
+  if (kind == 5u) { return vec4<f32>(s.add, s.alpha); }
+  if (u.sun.w > 0.5) { return vec4<f32>(s.add, 1.0); }
+  return finish(s.base * s.light + s.add, s.alpha, u32(i.info.w + 0.5), s.depth);
 }

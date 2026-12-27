@@ -269,14 +269,204 @@ def flower(out, name):
     return plain(f"{out}/{name}.glb", {"stem": stem, "head": head})
 
 
+def _cloud_sdf(x, y, z, body, bumps, blend_body, blend_bump, base_y, base_k, noise_amp, seed):
+    import numpy as np
+
+    def smin(a, b, k):
+        h = np.maximum(k - np.abs(a - b), 0.0) / k
+        return np.minimum(a, b) - h * h * k * 0.25
+
+    def vnoise(nx, ny, nz, s):
+        ix, iy, iz = np.floor(nx).astype(np.int64), np.floor(ny).astype(np.int64), np.floor(nz).astype(np.int64)
+        fx, fy, fz = nx - ix, ny - iy, nz - iz
+        ux, uy, uz = fx * fx * (3 - 2 * fx), fy * fy * (3 - 2 * fy), fz * fz * (3 - 2 * fz)
+        def h(a, b, c):
+            n = (a * 374761393 + b * 668265263 + c * 2147483647 + s * 1442695041) & 0xFFFFFFFF
+            n = ((n ^ (n >> 13)) * 1274126177) & 0xFFFFFFFF
+            return ((n ^ (n >> 16)) & 0xFFFFFF).astype(np.float64) / 0xFFFFFF * 2 - 1
+        c00 = h(ix, iy, iz) * (1 - ux) + h(ix + 1, iy, iz) * ux
+        c10 = h(ix, iy + 1, iz) * (1 - ux) + h(ix + 1, iy + 1, iz) * ux
+        c01 = h(ix, iy, iz + 1) * (1 - ux) + h(ix + 1, iy, iz + 1) * ux
+        c11 = h(ix, iy + 1, iz + 1) * (1 - ux) + h(ix + 1, iy + 1, iz + 1) * ux
+        return (c00 * (1 - uy) + c10 * uy) * (1 - uz) + (c01 * (1 - uy) + c11 * uy) * uz
+
+    d = np.full_like(x, 1e6, dtype=np.float64)
+    for px, py, pz, pr in body:
+        d = smin(d, np.sqrt((x - px) ** 2 + (y - py) ** 2 + (z - pz) ** 2) - pr, blend_body)
+    if bumps:
+        db = np.full_like(x, 1e6, dtype=np.float64)
+        for px, py, pz, pr in bumps:
+            db = smin(db, np.sqrt((x - px) ** 2 + (y - py) ** 2 + (z - pz) ** 2) - pr, 0.14)
+        d = smin(d, db, blend_bump)
+    n1 = vnoise(x * 1.15 + 3.1, y * 1.15 + 1.7, z * 1.15 - 2.3, seed)
+    if noise_amp:
+        d = d - n1 * noise_amp
+    base = -(y - (base_y + n1 * 0.012))
+    return -smin(-d, -base, base_k)
+
+
 def cloud(out, name, v):
-    K = Mesh(v * 13 + 5)
-    n = 6 + v
-    for i in range(n):
-        t = i / (n - 1) - 0.5
-        r = 0.55 + 0.85 * math.cos(t * 2.4) * (0.6 + 0.4 * K.rng.random())
-        K.ball(r, t * 4.4, r * 0.3 - 0.1, (K.rng.random() - 0.5) * 1.3, sub=2, sy=0.66, jitter=0.2, **vmat(0xFFFFFF))
-    return plain(f"{out}/{name}.glb", {"cloud": K})
+    """Smooth cumulus cloud from two-level metaball SDF + marching cubes: 0 long bank, 1 tall pile, 2 small plump."""
+    import random
+    import numpy as np
+    from skimage.measure import marching_cubes
+
+    # (level-1 big spheres, blend_body, blend_bump, base_y, base_k, target bumps, seed)
+    specs = [
+        # 0: long low bank with 4 readable domes and steep rounded ends
+        (
+            [(-2.48, 0.08, 0.06, 0.78), (-1.40, 0.22, -0.16, 0.98), (-0.18, 0.28, 0.14, 1.18), (1.06, 0.22, -0.14, 0.98),
+             (2.18, 0.12, 0.08, 0.84), (-0.78, 0.12, 0.44, 0.72), (0.38, 0.12, -0.44, 0.76)],
+            0.18, 0.14, -0.38, 0.18, 30, 11,
+        ),
+        # 1: tall pile with broad double-dome crown (not a cone)
+        (
+            [(-1.82, 0.30, 0.08, 0.90), (-0.88, 0.68, -0.12, 1.08), (0.28, 0.90, 0.06, 1.24), (1.22, 0.56, -0.14, 1.00),
+             (1.90, 0.30, 0.08, 0.90), (-0.14, 0.38, 0.46, 0.90), (-0.08, 0.44, -0.46, 0.92)],
+            0.18, 0.14, -0.46, 0.18, 30, 29,
+        ),
+        # 2: small plump cloud with three rounded domes
+        (
+            [(-1.08, 0.24, 0.08, 0.84), (0.14, 0.36, -0.06, 1.14), (1.18, 0.20, 0.10, 0.80),
+             (-0.22, 0.18, -0.40, 0.78), (0.04, 0.16, 0.40, 0.76)],
+            0.17, 0.14, -0.40, 0.18, 25, 47,
+        ),
+    ]
+    body, blend_body, blend_bump, base_y, base_k, target_bumps, seed = specs[v]
+    rng = random.Random(seed)
+    # Seeded Fibonacci points on the exposed upper/outer skin of each big sphere, sunk ~half way in.
+    cands = []
+    golden = math.pi * (3.0 - math.sqrt(5.0))
+    for i, (bx, by, bz, br) in enumerate(body):
+        n_pts = 26
+        rot = rng.random() * math.tau
+        for k in range(n_pts):
+            yy = 1.0 - (k + 0.5) / n_pts * 0.95  # upper hemisphere / high shoulder only (keeps base crisp)
+            if yy < 0.08:
+                continue
+            rr = math.sqrt(max(0.0, 1.0 - yy * yy))
+            ang = k * golden + rot
+            nx, ny, nz = math.cos(ang) * rr, yy, math.sin(ang) * rr
+            sx, sy, sz = bx + nx * br, by + ny * br, bz + nz * br
+            if sy < base_y + 0.42:
+                continue
+            # Keep only exposed outer skin (not buried inside another big sphere)
+            inside = min(math.sqrt((sx - ox) ** 2 + (sy - oy) ** 2 + (sz - oz) ** 2) - obr for j, (ox, oy, oz, obr) in enumerate(body) if j != i)
+            if inside < -0.04:
+                continue
+            r = br * rng.uniform(0.36, 0.45)
+            sink = br - r * 0.56  # sunk slightly deeper so puffs read as soft billowing arcs
+            cands.append((bx + nx * sink, by + ny * sink, bz + nz * sink, r))
+    rng.shuffle(cands)
+    bumps = []
+    for px, py, pz, pr in cands:
+        if len(bumps) >= target_bumps:
+            break
+        if all(math.sqrt((px - ex) ** 2 + (py - ey) ** 2 + (pz - ez) ** 2) >= 0.80 * (pr + er) for ex, ey, ez, er in bumps):
+            bumps.append((px, py, pz, pr))
+
+    noise_amp, step, pad = 0.004, 0.10, 0.45
+    all_p = body + bumps
+    x0 = min(p[0] - p[3] for p in all_p) - pad
+    x1 = max(p[0] + p[3] for p in all_p) + pad
+    y0 = base_y - pad
+    y1 = max(p[1] + p[3] for p in all_p) + pad
+    z0 = min(p[2] - p[3] for p in all_p) - pad
+    z1 = max(p[2] + p[3] for p in all_p) + pad
+    X, Y, Z = np.meshgrid(np.arange(x0, x1 + step, step), np.arange(y0, y1 + step, step), np.arange(z0, z1 + step, step), indexing="ij")
+    args = (body, bumps, blend_body, blend_bump, base_y, base_k, noise_amp, seed)
+    field = _cloud_sdf(X, Y, Z, *args)
+    verts, faces, _, _ = marching_cubes(field, level=0.0, spacing=(step, step, step))
+    verts = verts + np.array([x0, y0, z0])
+
+    # two Taubin passes remove grid ripple without shrinking the puffs
+    def smooth(vs, fs, passes=2):
+        adj = [set() for _ in range(len(vs))]
+        for a, b, c in fs:
+            adj[a].update((b, c)); adj[b].update((a, c)); adj[c].update((a, b))
+        nbrs = [np.fromiter(s, dtype=np.int32) for s in adj]
+        for _ in range(passes):
+            for w in (0.38, -0.40):
+                nv = vs.copy()
+                for i, nb in enumerate(nbrs):
+                    if len(nb):
+                        nv[i] = vs[i] + w * (vs[nb].mean(axis=0) - vs[i])
+                vs = nv
+        return vs
+
+    verts = smooth(verts, faces, 2)
+
+    # Decimate by vertex clustering only when above 9000 triangles
+    if len(faces) > 9000:
+        origin = verts.min(axis=0)
+        def cluster(cell):
+            keys = np.floor((verts - origin) / cell).astype(np.int64)
+            _, inv, counts = np.unique(keys, axis=0, return_inverse=True, return_counts=True)
+            nv = np.zeros((len(counts), 3), dtype=np.float64)
+            np.add.at(nv, inv, verts)
+            nv /= counts[:, None]
+            nf = inv[faces]
+            keep = (nf[:, 0] != nf[:, 1]) & (nf[:, 1] != nf[:, 2]) & (nf[:, 2] != nf[:, 0])
+            return nv, nf[keep]
+        lo, hi = step * 1.02, step * 3.0
+        best = None
+        for _ in range(14):
+            mid = 0.5 * (lo + hi)
+            nv, nf = cluster(mid)
+            if len(nf) <= 9000:
+                best = (nv, nf)
+                hi = mid
+            else:
+                lo = mid
+        verts, faces = best if best is not None else cluster(hi)
+        # Snap decimated vertices back onto the SDF surface
+        for _ in range(2):
+            px, py, pz = verts[:, 0], verts[:, 1], verts[:, 2]
+            d0 = _cloud_sdf(px, py, pz, *args)
+            eps = 0.025
+            g = np.stack([
+                _cloud_sdf(px + eps, py, pz, *args) - _cloud_sdf(px - eps, py, pz, *args),
+                _cloud_sdf(px, py + eps, pz, *args) - _cloud_sdf(px, py - eps, pz, *args),
+                _cloud_sdf(px, py, pz + eps, *args) - _cloud_sdf(px, py, pz - eps, *args),
+            ], axis=1)
+            g /= np.maximum(np.linalg.norm(g, axis=1, keepdims=True), 1e-9)
+            verts -= g * d0[:, None]
+
+    eps = 0.03
+    px, py, pz = verts[:, 0], verts[:, 1], verts[:, 2]
+    normals = np.stack([
+        _cloud_sdf(px + eps, py, pz, *args) - _cloud_sdf(px - eps, py, pz, *args),
+        _cloud_sdf(px, py + eps, pz, *args) - _cloud_sdf(px, py - eps, pz, *args),
+        _cloud_sdf(px, py, pz + eps, *args) - _cloud_sdf(px, py, pz - eps, *args),
+    ], axis=1)
+    normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-9)
+    # Keep triangle winding outward after any clustering
+    fn = np.cross(verts[faces[:, 1]] - verts[faces[:, 0]], verts[faces[:, 2]] - verts[faces[:, 0]])
+    flip = (fn * normals[faces].mean(axis=1)).sum(axis=1) < 0
+    if flip.any():
+        faces = faces.copy()
+        faces[flip] = faces[flip][:, [0, 2, 1]]
+
+    # Subtle SDF ambient occlusion along the normal to softly shade broad dome valleys
+    ao = np.ones(len(verts), dtype=np.float64)
+    for dist, weight in ((0.28, 0.34), (0.56, 0.28)):
+        da = _cloud_sdf(px + normals[:, 0] * dist, py + normals[:, 1] * dist, pz + normals[:, 2] * dist, *args)
+        ao -= weight * np.clip((dist - da) / dist, 0.0, 1.0)
+    ao = np.clip(ao, 0.55, 1.0)
+
+    verts[:, 0] -= 0.5 * (verts[:, 0].min() + verts[:, 0].max())
+    verts[:, 2] -= 0.5 * (verts[:, 2].min() + verts[:, 2].max())
+    ymin, ymax = verts[:, 1].min(), verts[:, 1].max()
+    ht = np.clip((verts[:, 1] - ymin) / max(ymax - ymin, 1e-5) / 0.55, 0.0, 1.0)
+    up = np.clip((normals[:, 1] + 0.65) / 1.35, 0.0, 1.0)
+    t = np.clip(ht * 0.55 + up * 0.45, 0.0, 1.0)
+    t = t * t * (3.0 - 2.0 * t)
+    low, high = np.array([0.82, 0.87, 0.95]), np.array([1.0, 1.0, 1.0])
+    ao_tint = np.array([0.78, 0.84, 0.94])
+    colors = (low + (high - low) * t[:, None]) * (ao_tint + (1.0 - ao_tint) * ao[:, None])
+    mesh = {"position": verts.astype(np.float32), "normal": normals.astype(np.float32), "color": colors.astype(np.float32), "index": faces.reshape(-1)}
+    B.write_glb(f"{out}/{name}.glb", {"cloud": mesh})
+    return len(mesh["index"]) // 3
 
 
 # ---------------------------------------------------------------- catalogue

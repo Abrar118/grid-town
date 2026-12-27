@@ -1,5 +1,5 @@
 import type { BridgeType, GameState, IslandPlan, Way } from '../core/types';
-import { gameMode, nuclearTools, powerNets, wayCost } from '../core';
+import { ISLAND_RADIUS, ISLAND_SIZES, gameMode, nuclearTools, powerNets, wayCost } from '../core';
 
 /** Tools in the Free build palette's Links group and the nuclear Arcade HUD. */
 export type LinkTool = 'bridge' | Way | 'maglev' | 'removeLink';
@@ -21,6 +21,18 @@ export const LINK_KEY_LIST = [
   TOOL_KEYS.removeLink,
   TOOL_KEYS.island,
 ] as const;
+
+/** Free build: the size picked for each island plan, kept for the session. */
+export const islandSizes: Record<IslandPlan, number> = { ...ISLAND_RADIUS };
+
+/** One size up (1) or down (-1), within the plan's limits. */
+export function stepIslandSize(plan: IslandPlan, by: number): void {
+  const { min, max } = ISLAND_SIZES[plan];
+  islandSizes[plan] = Math.min(max, Math.max(min, islandSizes[plan] + by));
+}
+
+/** Sent (bubbling) by the palette's - and + buttons; `detail` is -1 or 1. */
+export const ISLAND_STEP_EVENT = 'gt-island-step';
 
 export interface BridgeTypeInfo {
   id: BridgeType;
@@ -121,7 +133,7 @@ export const BRIDGE_TYPES: readonly BridgeTypeInfo[] = [
   {
     id: 'double',
     label: 'Double',
-    desc: 'Road and railway.',
+    desc: 'Road below, railway above. Both join at each end.',
     icon: ico(
       '<path d="M2 7h20" stroke="#3b424d" stroke-width="2.3"/>' +
         '<path d="M5 7v6M12 7v6M19 7v6" stroke="#6a7682"/>' +

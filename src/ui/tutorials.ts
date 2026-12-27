@@ -138,7 +138,7 @@ export const TUTORIALS: readonly Tutorial[] = [
     id: 'districts',
     alt: 'Three buildings touching each other, with the district name in the hover tooltip.',
     title: 'Districts',
-    text: 'Three matching buildings touching each other form a district for bonus points and 2 coins. Press D to view recipes.',
+    text: 'Three matching buildings touching each other form a district for bonus points and 2 coins. Press F to view recipes.',
   },
   {
     id: 'relics',
@@ -270,7 +270,7 @@ export function tutorialPhoto(t: Tutorial): HTMLElement {
 
 /** Shortcut summary shown in the Help modal footer. */
 export const HELP_KEYS =
-  '1\u20134 card \u00b7 1\u20137 age (Free build) \u00b7 R reroll \u00b7 U undo \u00b7 T hint \u00b7 D districts \u00b7 X bridge \u00b7 O road \u00b7 L railway \u00b7 V maglev \u00b7 C remove link \u00b7 I island \u00b7 H help \u00b7 G settings \u00b7 M mute';
+  '1\u20134 card \u00b7 1\u20137 age (Free build) \u00b7 Z C power cards \u00b7 R reroll \u00b7 U undo \u00b7 T hint \u00b7 F districts \u00b7 X bridge \u00b7 O road \u00b7 L railway \u00b7 V maglev \u00b7 C remove link \u00b7 I island \u00b7 H help \u00b7 G settings \u00b7 M mute \u00b7 WASD move \u00b7 F11 fullscreen';
 
 /** The Help page: a menu of every tutorial on the left, the selected one on the right. */
 export class HelpModal {

@@ -21,8 +21,10 @@ const FLAG_TLAS_REFLECT: u32 = 8;
 /// `rt_tex` flag: a normal map follows the colour image.
 const TEX_HAS_NORMAL: u32 = 8;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-/// The scene renders to linear HDR; post.wgsl accumulates, blooms and tone maps it into the surface.
+/// The scene renders to linear HDR; post.wgsl anti-aliases, blooms and tone maps it into the surface.
 const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// G-buffer colour (albedo / PI, below 1).
+const BASE: wgpu::TextureFormat = wgpu::TextureFormat::Rgb10a2Unorm;
 const BLOOM_LEVELS: usize = 4;
 
 struct Gpu {
@@ -50,7 +52,7 @@ struct Target {
     config: wgpu::SurfaceConfiguration,
     post: Post,
     pipes: PostPipes,
-    /// Which `post.hist` texture holds the last accumulated frame.
+    /// Which `post.hist` texture (and `post.nd`, `post.moments`) holds the last frame.
     hist: usize,
     bloom: bool,
     pipeline: wgpu::RenderPipeline,
@@ -93,8 +95,22 @@ struct Post {
     h: u32,
     depth: View,
     hdr: View,
-    /// Ping-pong accumulation.
+    /// Ping-pong anti-aliasing history.
     hist: [View; 2],
+    /// G-buffer of the opaque pass (scene.wgsl fs_gbuf). `light` is also a denoiser scratch target.
+    light: View,
+    base: View,
+    add: View,
+    /// Ping-pong: geometric normal + view depth, and the denoiser's luminance moments.
+    nd: [View; 2],
+    moments: [View; 2],
+    /// Denoiser: accumulated light + variance, and the first filter level (next frame's history).
+    accum: View,
+    filtered: View,
+    /// Groups for denoise.wgsl; the outer index is this frame's ping-pong slot.
+    reproject: [Group; 2],
+    atrous: [[Group; 4]; 2],
+    resolve: Group,
     /// Bloom levels at 1/2, 1/4, ...
     mips: Vec<View>,
     /// temporal[i] reads hdr + hist[i] (+ depth); composite[i] reads hist[i] + mips[0].
@@ -110,6 +126,10 @@ struct PostPipes {
     basic: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     temporal: wgpu::RenderPipeline,
+    /// denoise.wgsl: temporal accumulation of the ray-traced light, the edge-aware filter levels, resolve.
+    reproject: wgpu::RenderPipeline,
+    atrous: [wgpu::RenderPipeline; 4],
+    resolve: wgpu::RenderPipeline,
     prefilter: wgpu::RenderPipeline,
     down: wgpu::RenderPipeline,
     up: wgpu::RenderPipeline,
@@ -140,7 +160,7 @@ struct Timing {
     n: u32,
     /// parse, upload + TLAS, acquire, encode + submit, whole rt_frame, interval between calls
     cpu: [f64; 6],
-    /// scene pass, submit -> done wall time (sampled frames only)
+    /// scene pass, submit -> done wall time of the whole frame on an idle queue (sampled frames only)
     gpu: [f64; 2],
 }
 
@@ -432,6 +452,12 @@ fn post_targets(g: &Gpu, p: &PostPipes, uniforms: &wgpu::Buffer, c: &wgpu::Surfa
     let hdr = view(g, w, h, HDR, rt);
     let hist = [view(g, w, h, HDR, rt), view(g, w, h, HDR, rt)];
     let mips: Vec<View> = (1..=BLOOM_LEVELS).map(|k| view(g, (w >> k).max(1), (h >> k).max(1), HDR, rt)).collect();
+    // New textures start zeroed, so a resize also forgets the denoiser's history.
+    let full_size = || view(g, w, h, HDR, rt);
+    let (light, add, accum, filtered) = (full_size(), full_size(), full_size(), full_size());
+    let base = view(g, w, h, BASE, rt);
+    let nd = [full_size(), full_size()];
+    let moments = [full_size(), full_size()];
     let d = &g.device;
     fn tv(binding: u32, v: &View) -> wgpu::BindGroupEntry<'_> {
         wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(v) }
@@ -450,7 +476,26 @@ fn post_targets(g: &Gpu, p: &PostPipes, uniforms: &wgpu::Buffer, c: &wgpu::Surfa
     let temporal = [full(&hdr, &hist[0]), full(&hdr, &hist[1])];
     let composite = [full(&hist[0], &mips[0]), full(&hist[1], &mips[0])];
     let basic = hist.iter().chain(mips.iter()).map(basic).collect();
-    Post { w, h, depth, hdr, hist, mips, temporal, composite, basic }
+    // denoise.wgsl groups, by binding number (see its declarations).
+    let group = |pipe: &wgpu::RenderPipeline, extra: Option<wgpu::BindGroupEntry>, views: &[(u32, &View)]| {
+        let mut entries: Vec<_> = views.iter().map(|&(b, v)| tv(b, v)).collect();
+        entries.extend(extra);
+        d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("denoise"), layout: &pipe.get_bind_group_layout(0), entries: &entries })
+    };
+    let reproject = [0, 1].map(|c: usize| {
+        let uniform = wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() };
+        group(&p.reproject, Some(uniform), &[(1, &light), (2, &nd[c]), (3, &nd[1 - c]), (4, &depth), (5, &filtered), (6, &moments[1 - c])])
+    });
+    // Filter chain: accum -> filtered -> light -> accum -> light (steps 1, 2, 4, 8).
+    let from = [&accum, &filtered, &light, &accum];
+    let atrous = [0, 1].map(|c: usize| {
+        [0, 1, 2, 3].map(|k: usize| {
+            let bilinear = wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::Sampler(&p.sampler) };
+            group(&p.atrous[k], Some(bilinear), &[(2, &nd[c]), (4, &depth), (7, from[k])])
+        })
+    });
+    let resolve = group(&p.resolve, None, &[(7, &light), (8, &base), (9, &add)]);
+    Post { w, h, depth, hdr, hist, mips, temporal, composite, basic, light, base, add, nd, moments, accum, filtered, reproject, atrous, resolve }
 }
 
 fn post_pipes(g: &Gpu, format: wgpu::TextureFormat) -> PostPipes {
@@ -503,7 +548,37 @@ fn post_pipes(g: &Gpu, format: wgpu::TextureFormat) -> PostPipes {
     let prefilter = pipe(&basic, "fs_prefilter", HDR, None);
     let down = pipe(&basic, "fs_down", HDR, None);
     let up = pipe(&basic, "fs_up", HDR, Some(wgpu::BlendState { color: add, alpha: add }));
-    PostPipes { full, basic, sampler, temporal, prefilter, down, up, composite }
+    let denoise = d.create_shader_module(wgpu::include_wgsl!("denoise.wgsl"));
+    let filter = |fs: &str, targets: usize, depth_stencil: Option<wgpu::DepthStencilState>| {
+        d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(fs),
+            layout: None,
+            vertex: wgpu::VertexState { module: &denoise, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+            fragment: Some(wgpu::FragmentState {
+                module: &denoise,
+                entry_point: Some(fs),
+                compilation_options: Default::default(),
+                targets: &vec![Some(HDR.into()); targets],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        })
+    };
+    let reproject = filter("fs_reproject", 2, None);
+    let atrous = [filter("fs_atrous1", 1, None), filter("fs_atrous2", 1, None), filter("fs_atrous4", 1, None), filter("fs_atrous8", 1, None)];
+    // Resolve is the first draw of the forward pass, which has the depth buffer attached: leave it alone.
+    let untouched = wgpu::DepthStencilState {
+        format: DEPTH,
+        depth_write_enabled: Some(false),
+        depth_compare: Some(wgpu::CompareFunction::Always),
+        stencil: Default::default(),
+        bias: Default::default(),
+    };
+    let resolve = filter("fs_resolve", 1, Some(untouched));
+    PostPipes { full, basic, sampler, temporal, reproject, atrous, resolve, prefilter, down, up, composite }
 }
 
 /// Display-referred colour -> the linear HDR value that exposure + Neutral tone mapping maps back to it
@@ -558,7 +633,7 @@ fn target(g: &Gpu, surface: wgpu::Surface<'static>, config: wgpu::SurfaceConfigu
         bind_group_layouts: &[Some(&layout), Some(&g.tex_layout)],
         immediate_size: 0,
     });
-    let make = |blend: Option<wgpu::BlendState>, depth_write: bool| d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    let make = |entry: &str, targets: &[Option<wgpu::ColorTargetState>], depth_write: bool| d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("scene"),
         layout: Some(&pipeline_layout),
         vertex: wgpu::VertexState {
@@ -575,9 +650,9 @@ fn target(g: &Gpu, surface: wgpu::Surface<'static>, config: wgpu::SurfaceConfigu
         },
         fragment: Some(wgpu::FragmentState {
             module: &shader,
-            entry_point: Some("fs"),
+            entry_point: Some(entry),
             compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState { format: HDR, blend, write_mask: wgpu::ColorWrites::ALL })],
+            targets,
         }),
         primitive: wgpu::PrimitiveState::default(),
         multisample: wgpu::MultisampleState::default(),
@@ -598,7 +673,11 @@ fn target(g: &Gpu, surface: wgpu::Surface<'static>, config: wgpu::SurfaceConfigu
         alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
     };
     let alpha = Some(wgpu::BlendState::ALPHA_BLENDING);
-    let (pipeline, water, blended, additive) = (make(None, true), make(alpha, true), make(alpha, false), make(Some(add), false));
+    let target = |blend| Some(wgpu::ColorTargetState { format: HDR, blend, write_mask: wgpu::ColorWrites::ALL });
+    let base = Some(wgpu::ColorTargetState { format: BASE, blend: None, write_mask: wgpu::ColorWrites::ALL });
+    // Opaque surfaces fill the G-buffer (light, base, add, normal + depth); the rest draws into the HDR picture.
+    let pipeline = make("fs_gbuf", &[target(None), base, target(None), target(None)], true);
+    let (water, blended, additive) = (make("fs", &[target(alpha)], true), make("fs", &[target(alpha)], false), make("fs", &[target(Some(add))], false));
     let instances = d.create_buffer(&wgpu::BufferDescriptor {
         label: Some("instances"),
         size: 4,
@@ -882,7 +961,7 @@ pub fn rt_frame(request: tauri::ipc::Request<'_>) -> Result<(), String> {
             let c = tm.cpu.map(|x| x / n);
             let sn = (tm.n / TIMING_EVERY).max(1) as f64;
             eprintln!(
-                "rt timing ({} frames, {}x{}): cpu ms parse {:.2} upload+tlas {:.2} acquire {:.2} encode+submit {:.2} total {:.2} | interval {:.2} ({:.0} fps) | gpu ms scene {:.2} submit->done {:.2}",
+                "rt timing ({} frames, {}x{}): cpu ms parse {:.2} upload+tlas {:.2} acquire {:.2} encode+submit {:.2} total {:.2} | interval {:.2} ({:.0} fps) | gpu ms scene {:.2} frame (idle queue, submit->done) {:.2}",
                 tm.n, t.post.w, t.post.h, c[0], c[1], c[2], c[3], c[4], c[5], 1000.0 / c[5].max(0.001),
                 tm.gpu[0] / sn, tm.gpu[1] / sn
             );
@@ -981,83 +1060,74 @@ fn draw(t: &mut Target, g: &Gpu) {
     let qs = t.timing.as_ref().filter(|_| sample).and_then(|tm| tm.qs.as_ref());
     let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
     let mut enc = g.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    let (p, pp) = (&t.post, &t.pipes);
+    let cur = 1 - t.hist;
+    let attach = |view, load| Some(wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load, store: wgpu::StoreOp::Store } });
+    let depth = |load| Some(wgpu::RenderPassDepthStencilAttachment { view: &p.depth, depth_ops: Some(wgpu::Operations { load, store: wgpu::StoreOp::Store }), stencil_ops: None });
+    let zero = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
     {
+        // The background is all `add`: no light on it, so it comes out as the clear colour.
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("scene"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &t.post.hdr,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(t.clear), store: wgpu::StoreOp::Store },
-            })],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &t.post.depth,
-                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
-                stencil_ops: None,
-            }),
+            label: Some("gbuffer"),
+            color_attachments: &[attach(&p.light, zero), attach(&p.base, zero), attach(&p.add, wgpu::LoadOp::Clear(t.clear)), attach(&p.nd[cur], zero)],
+            depth_stencil_attachment: depth(wgpu::LoadOp::Clear(1.0)),
             timestamp_writes: qs.map(|q| wgpu::RenderPassTimestampWrites { query_set: q, beginning_of_pass_write_index: Some(0), end_of_pass_write_index: Some(1) }),
             ..Default::default()
         });
-        pass.set_bind_group(0, &t.bind, &[]);
-        pass.set_vertex_buffer(4, t.instances.slice(..));
-        let geos = GEOS.lock().unwrap();
-        let texs = TEXS.lock().unwrap();
-        // JS sends runs in pass order, so blended ones draw over a finished depth buffer.
-        let (mut cur_pass, mut cur_tex) = (u32::MAX, u32::MAX);
-        for r in &t.runs {
-            let Some(geo) = geos.as_ref().and_then(|m| m.get(&r.geo)) else { continue };
-            if r.pass != cur_pass {
-                pass.set_pipeline(match r.pass {
-                    0 => &t.pipeline,
-                    1 => &t.water,
-                    3 => &t.additive,
-                    _ => &t.blended,
-                });
-                cur_pass = r.pass;
-            }
-            if r.tex != cur_tex {
-                pass.set_bind_group(1, texs.as_ref().and_then(|m| m.get(&r.tex)).unwrap_or(&g.white), &[]);
-                cur_tex = r.tex;
-            }
-            let v = geo.verts * 12;
-            pass.set_vertex_buffer(0, geo.buf.slice(0..v));
-            pass.set_vertex_buffer(1, geo.buf.slice(v..2 * v));
-            pass.set_vertex_buffer(2, geo.buf.slice(2 * v..3 * v));
-            pass.set_vertex_buffer(3, geo.buf.slice(3 * v..3 * v + geo.verts * 8));
-            pass.set_index_buffer(geo.buf.slice(3 * v + geo.verts * 8..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..geo.indices, 0, r.first..r.first + r.n);
-        }
+        draw_runs(t, g, &mut pass, true);
     }
-    // Accumulate into the other history texture, bloom from it, then grade into the surface.
-    let (p, pp) = (&t.post, &t.pipes);
-    let cur = 1 - t.hist;
-    fullscreen(&mut enc, &p.hist[cur], &pp.temporal, &p.temporal[t.hist], false);
+    // Denoise the light, then put colour and light together.
+    fullscreen(&mut enc, &[&p.accum, &p.moments[cur]], &pp.reproject, &p.reproject[cur], false);
+    for (k, to) in [&p.filtered, &p.light, &p.accum, &p.light].into_iter().enumerate() {
+        fullscreen(&mut enc, &[to], &pp.atrous[k], &p.atrous[cur][k], false);
+    }
+    {
+        // Resolve the lit opaque picture, then water, translucent and additive surfaces on top of it.
+        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("forward"),
+            color_attachments: &[attach(&p.hdr, wgpu::LoadOp::Clear(wgpu::Color::BLACK))],
+            depth_stencil_attachment: depth(wgpu::LoadOp::Load),
+            ..Default::default()
+        });
+        pass.set_pipeline(&pp.resolve);
+        pass.set_bind_group(0, &p.resolve, &[]);
+        pass.draw(0..3, 0..1);
+        draw_runs(t, g, &mut pass, false);
+    }
+    // Anti-alias into the other history texture, bloom from it, then grade into the surface.
+    fullscreen(&mut enc, &[&p.hist[cur]], &pp.temporal, &p.temporal[t.hist], false);
     if t.bloom {
-        fullscreen(&mut enc, &p.mips[0], &pp.prefilter, &p.basic[cur], false);
+        fullscreen(&mut enc, &[&p.mips[0]], &pp.prefilter, &p.basic[cur], false);
         for k in 1..BLOOM_LEVELS {
-            fullscreen(&mut enc, &p.mips[k], &pp.down, &p.basic[2 + k - 1], false);
+            fullscreen(&mut enc, &[&p.mips[k]], &pp.down, &p.basic[2 + k - 1], false);
         }
         for k in (0..BLOOM_LEVELS - 1).rev() {
-            fullscreen(&mut enc, &p.mips[k], &pp.up, &p.basic[2 + k + 1], true);
+            fullscreen(&mut enc, &[&p.mips[k]], &pp.up, &p.basic[2 + k + 1], true);
         }
     }
-    fullscreen(&mut enc, &view, &pp.composite, &p.composite[cur], false);
+    fullscreen(&mut enc, &[&view], &pp.composite, &p.composite[cur], false);
     t.hist = cur;
     if let (Some(q), Some(tm)) = (qs, t.timing.as_ref()) {
         enc.resolve_query_set(q, 0..2, &tm.resolve, 0);
         enc.copy_buffer_to_buffer(&tm.resolve, 0, &tm.read, 0, 16);
     }
+    if sample {
+        let _ = g.device.poll(wgpu::PollType::wait_indefinitely()); // drain, so the wait below is this frame alone
+    }
+    let submitted = std::time::Instant::now();
     g.queue.submit([enc.finish()]);
     g.queue.present(frame);
+    if let Some(path) = shot_path(t.frame) {
+        shoot(t, g, &path);
+    }
     let has_qs = qs.is_some();
     let Some(tm) = t.timing.as_mut() else { return };
     tm.cpu[2] += (t_enc - t_acq).as_secs_f64() * 1e3;
     tm.cpu[3] += t_enc.elapsed().as_secs_f64() * 1e3;
     if sample {
-        let w = std::time::Instant::now();
         tm.read.slice(..).map_async(wgpu::MapMode::Read, |_| {});
         let _ = g.device.poll(wgpu::PollType::wait_indefinitely());
-        tm.gpu[1] += w.elapsed().as_secs_f64() * 1e3;
+        tm.gpu[1] += submitted.elapsed().as_secs_f64() * 1e3;
         if has_qs {
             if let Ok(v) = tm.read.slice(..).get_mapped_range() {
                 let ts: Vec<u64> = v.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect();
@@ -1069,16 +1139,111 @@ fn draw(t: &mut Target, g: &Gpu) {
     }
 }
 
-/// One fullscreen-triangle pass into `target`; `add` keeps the old contents (for additive blends).
-fn fullscreen(enc: &mut wgpu::CommandEncoder, target: &View, pipeline: &wgpu::RenderPipeline, bind: &Group, add: bool) {
+/// GRIDTOWN_RT_SHOT=<path>: saves the final image (PPM) of frame GRIDTOWN_RT_SHOT_FRAME (default 120),
+/// and of 16 frames later (same jitter) to <path>.2, so the two can be compared for noise.
+fn shot_path(frame: u32) -> Option<String> {
+    let path = std::env::var("GRIDTOWN_RT_SHOT").ok()?;
+    let at: u32 = std::env::var("GRIDTOWN_RT_SHOT_FRAME").ok().and_then(|s| s.parse().ok()).unwrap_or(120);
+    match frame.checked_sub(at)? {
+        0 => Some(path),
+        16 => Some(path + ".2"),
+        _ => None,
+    }
+}
+
+/// Composites the last frame once more into a readable texture and writes it out.
+fn shoot(t: &Target, g: &Gpu, path: &str) {
+    let (w, h, format) = (t.config.width, t.config.height, t.config.format);
+    let row = (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let tex = g.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("shot"),
+        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let buf = g.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("shot"),
+        size: (row * h) as u64,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut enc = g.device.create_command_encoder(&Default::default());
+    fullscreen(&mut enc, &[&tex.create_view(&Default::default())], &t.pipes.composite, &t.post.composite[t.hist], false);
+    enc.copy_texture_to_buffer(
+        tex.as_image_copy(),
+        wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(h) } },
+        tex.size(),
+    );
+    g.queue.submit([enc.finish()]);
+    buf.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+    let _ = g.device.poll(wgpu::PollType::wait_indefinitely());
+    let Ok(data) = buf.slice(..).get_mapped_range() else { return };
+    let bgr = matches!(format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb);
+    let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
+    for line in data.chunks_exact(row as usize) {
+        for p in line[..w as usize * 4].chunks_exact(4) {
+            out.extend_from_slice(&if bgr { [p[2], p[1], p[0]] } else { [p[0], p[1], p[2]] });
+        }
+    }
+    match std::fs::write(path, out) {
+        Ok(()) => eprintln!("rt shot: {path}"),
+        Err(e) => eprintln!("rt shot failed: {e}"),
+    }
+}
+
+/// The instanced draws of the opaque runs (pass 0), or of all the others.
+fn draw_runs(t: &Target, g: &Gpu, pass: &mut wgpu::RenderPass<'_>, opaque: bool) {
+    pass.set_bind_group(0, &t.bind, &[]);
+    pass.set_vertex_buffer(4, t.instances.slice(..));
+    let geos = GEOS.lock().unwrap();
+    let texs = TEXS.lock().unwrap();
+    // JS sends runs in pass order, so blended ones draw over a finished depth buffer.
+    let (mut cur_pass, mut cur_tex) = (u32::MAX, u32::MAX);
+    for r in t.runs.iter().filter(|r| (r.pass == 0) == opaque) {
+        let Some(geo) = geos.as_ref().and_then(|m| m.get(&r.geo)) else { continue };
+        if r.pass != cur_pass {
+            pass.set_pipeline(match r.pass {
+                0 => &t.pipeline,
+                1 => &t.water,
+                3 => &t.additive,
+                _ => &t.blended,
+            });
+            cur_pass = r.pass;
+        }
+        if r.tex != cur_tex {
+            pass.set_bind_group(1, texs.as_ref().and_then(|m| m.get(&r.tex)).unwrap_or(&g.white), &[]);
+            cur_tex = r.tex;
+        }
+        let v = geo.verts * 12;
+        pass.set_vertex_buffer(0, geo.buf.slice(0..v));
+        pass.set_vertex_buffer(1, geo.buf.slice(v..2 * v));
+        pass.set_vertex_buffer(2, geo.buf.slice(2 * v..3 * v));
+        pass.set_vertex_buffer(3, geo.buf.slice(3 * v..3 * v + geo.verts * 8));
+        pass.set_index_buffer(geo.buf.slice(3 * v + geo.verts * 8..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..geo.indices, 0, r.first..r.first + r.n);
+    }
+}
+
+/// One fullscreen-triangle pass into `targets`; `add` keeps the old contents (for additive blends).
+fn fullscreen(enc: &mut wgpu::CommandEncoder, targets: &[&View], pipeline: &wgpu::RenderPipeline, bind: &Group, add: bool) {
     let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("post"),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: target,
-            depth_slice: None,
-            resolve_target: None,
-            ops: wgpu::Operations { load: if add { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(wgpu::Color::BLACK) }, store: wgpu::StoreOp::Store },
-        })],
+        color_attachments: &targets
+            .iter()
+            .map(|&view| {
+                Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: if add { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(wgpu::Color::BLACK) }, store: wgpu::StoreOp::Store },
+                })
+            })
+            .collect::<Vec<_>>(),
         ..Default::default()
     });
     pass.set_pipeline(pipeline);
@@ -1138,7 +1303,6 @@ fn webview_transparent(window: &WebviewWindow, on: bool) {
 
 #[cfg(test)]
 mod tests {
-    /// scene.wgsl must parse, validate and translate to Metal without opening a GPU.
     #[test]
     fn mip_chain_halves_down_to_one_pixel() {
         // 4x1: two black, two white
@@ -1152,23 +1316,32 @@ mod tests {
         assert_eq!(super::mip_chain(4, 1, &px, true)[1].2, [180, 180, 180, 255]);
     }
 
-    #[test]
-    fn scene_wgsl_compiles() {
-        let module = naga::front::wgsl::parse_str(include_str!("scene.wgsl")).expect("parse");
+    /// Parses, validates (as for DX12 / Vulkan too) and translates to Metal, without opening a GPU.
+    fn compiles(wgsl: &str, entries: &[&str]) {
+        let module = naga::front::wgsl::parse_str(wgsl).expect("parse");
         let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
             .validate(&module)
             .expect("validate");
+        let have: Vec<&str> = module.entry_points.iter().map(|e| e.name.as_str()).collect();
+        for e in entries {
+            assert!(have.contains(e), "missing entry point {e}");
+        }
         let opts = naga::back::msl::Options { lang_version: (2, 4), ..Default::default() };
         naga::back::msl::write_string(&module, &info, &opts, &naga::back::msl::PipelineOptions::default()).expect("msl");
     }
 
     #[test]
+    fn scene_wgsl_compiles() {
+        compiles(include_str!("scene.wgsl"), &["vs", "fs", "fs_gbuf"]);
+    }
+
+    #[test]
+    fn denoise_wgsl_compiles() {
+        compiles(include_str!("denoise.wgsl"), &["vs", "fs_reproject", "fs_atrous1", "fs_atrous2", "fs_atrous4", "fs_atrous8", "fs_resolve"]);
+    }
+
+    #[test]
     fn post_wgsl_compiles() {
-        let module = naga::front::wgsl::parse_str(include_str!("post.wgsl")).expect("parse");
-        let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
-            .validate(&module)
-            .expect("validate");
-        let opts = naga::back::msl::Options { lang_version: (2, 4), ..Default::default() };
-        naga::back::msl::write_string(&module, &info, &opts, &naga::back::msl::PipelineOptions::default()).expect("msl");
+        compiles(include_str!("post.wgsl"), &["vs", "fs_temporal", "fs_prefilter", "fs_down", "fs_up", "fs_composite"]);
     }
 }

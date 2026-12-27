@@ -10,7 +10,7 @@ const SEG = 0.8;
 /** How far from the land hex centre the deck starts. */
 export const END_INSET = 0.55;
 const CAMBER = 0.12;
-const DECK_LIFT = 0.07;
+export const DECK_LIFT = 0.07;
 /** The rail deck of a double bridge sits this far above its road deck. */
 export const UPPER_DECK = 0.42;
 const SEA_Y = -0.25;

@@ -6,6 +6,7 @@ import {
   type GraphicsSettings,
   type PresetKey,
 } from '../render/graphics';
+import { canFullscreen, setFullscreen, watchFullscreen } from '../shell';
 import { el, fitToScreen } from './dom';
 
 const PRESETS: readonly PresetKey[] = ['low', 'medium', 'high', 'ultra'];
@@ -146,9 +147,10 @@ export class SettingsModal {
       wrap.append(info, seg);
       this.rowsBox.appendChild(wrap);
     }
+    if (canFullscreen()) this.addFullscreen();
 
     const foot = el('div', 'gt-settings-foot');
-    const hint = el('div', 'gt-gfx-hint gt-keys', 'WASD / Arrows pan \u00b7 Q / E rotate \u00b7 +/\u2212 zoom \u00b7 H help');
+    const hint = el('div', 'gt-gfx-hint gt-keys', 'WASD / Arrows pan \u00b7 Q / E rotate \u00b7 +/\u2212 zoom \u00b7 F11 fullscreen \u00b7 H help');
     const done = el('button', 'gt-btn', 'Done');
     done.type = 'button';
     done.dataset.close = '1';
@@ -181,6 +183,29 @@ export class SettingsModal {
     });
 
     this.sync();
+  }
+
+  /** "Fullscreen: Off / On" row; it follows changes made any other way (F11, Esc, the green button). */
+  private addFullscreen(): void {
+    const wrap = el('div', 'gt-gfx-row');
+    const info = el('div', 'gt-gfx-info');
+    info.append(el('div', 'gt-gfx-name', 'Fullscreen'), el('div', 'gt-gfx-sub', 'Fill the screen (F11)'));
+    const seg = el('div', 'gt-seg');
+    const btns = [false, true].map((on) => {
+      const b = el('button', 'gt-seg-btn', on ? 'On' : 'Off');
+      b.type = 'button';
+      b.addEventListener('click', () => void setFullscreen(on));
+      seg.appendChild(b);
+      return b;
+    });
+    watchFullscreen((on) =>
+      btns.forEach((b, i) => {
+        b.classList.toggle('on', (i === 1) === on);
+        b.setAttribute('aria-pressed', String((i === 1) === on));
+      }),
+    );
+    wrap.append(info, seg);
+    this.rowsBox.prepend(wrap);
   }
 
   /** Add Master / Effects / Ambience sliders under the graphics rows. */

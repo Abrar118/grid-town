@@ -86,9 +86,10 @@ import type { StoryScene } from './ui/arcade';
 import { CHESTS, MAX_EQUIPPED, chapterStars, islandSeed } from './ui/journey';
 import { buildWorld, nodeAt, type World } from './ui/world';
 import { bridgeAvailable, bridgeCostBetween, continueLabel } from './ui/modes-logic';
-import { bridgeTypeInfo, islandPlanInfo, type LinkTool } from './ui/nuclear-ui';
+import { ISLAND_STEP_EVENT, bridgeTypeInfo, islandPlanInfo, islandSizes, stepIslandSize, type LinkTool } from './ui/nuclear-ui';
 import { isInstant, kindOptions, needsKind, targetError, validTargets, type PowerMode } from './ui/powers-logic';
 import { Sfx } from './audio/sfx';
+import { desktopApp, initShell } from './shell';
 import {
   addAchievements,
   bestFor,
@@ -119,6 +120,7 @@ import {
   saveMuted,
 } from './storage';
 
+initShell();
 const sceneEl = document.getElementById('scene')!;
 // Models, textures and the sky are read once, before the first frame.
 const loading = document.getElementById('loading');
@@ -1165,6 +1167,7 @@ function titleInfo(): TitleInfo {
     canContinue: cont !== null,
     hasFreeTown: savedFreeTown() !== null,
     hasEndlessRun: (readSlot('endless')?.turn ?? 0) > 0,
+    canExit: desktopApp(),
     continueLabel: cont ? continueLabel(cont.mode, cont.state) : 'Continue',
     bestOverall: bestOverall(),
     bestToday: bestFor(dailySeed(new Date())),
@@ -1261,13 +1264,14 @@ function selectLinkTool(tool: LinkTool | null): void {
 }
 
 function islandClick(hex: Hex): void {
-  const err = islandError(state, hex, islandPlan);
+  const size = islandSizes[islandPlan];
+  const err = islandError(state, hex, islandPlan, size);
   if (err) {
     sfx.invalid();
     ui.toast(err.charAt(0).toUpperCase() + err.slice(1), 'bad');
     return;
   }
-  apply(raiseIsland(state, hex, islandPlan), true);
+  apply(raiseIsland(state, hex, islandPlan, size), true);
 }
 
 /** Starts or stops aiming a bridge. */
@@ -1472,10 +1476,13 @@ function refreshPointer(): void {
     renderer.setHighlights([]);
     ui.showTooltip(null);
     if (hover) {
-      const err = islandError(state, hover.hex, islandPlan);
-      renderer.setIslandPreview(islandFootprint(hover.hex, islandPlan), err === null);
+      const size = islandSizes[islandPlan];
+      const err = islandError(state, hover.hex, islandPlan, size);
+      renderer.setIslandPreview(islandFootprint(hover.hex, islandPlan, size), err === null);
       const label = islandPlanInfo(islandPlan).label;
-      ui.showPowerTip(err === null ? `Raise ${label}` : err.charAt(0).toUpperCase() + err.slice(1), hover.screen, err === null ? 'good' : 'bad');
+      const text = err === null ? `Raise ${label}` : err.charAt(0).toUpperCase() + err.slice(1);
+      const how = matchMedia('(pointer: coarse)').matches ? '' : ' (wheel or +/-)';
+      ui.showPowerTip(`${text} \u00b7 size ${size}${how}`, hover.screen, err === null ? 'good' : 'bad');
     } else {
       renderer.setIslandPreview(null, false);
       ui.showPowerTip(null);
@@ -1780,6 +1787,50 @@ sceneEl.addEventListener('pointerup', (e) => {
     redraw();
   }
 });
+
+// While aiming an island, the wheel and + / - pick its size instead of zooming (caught ahead of the camera).
+const sizing = (): boolean => islandAim && inRun && !campaign.active && state.phase === 'placing' && !document.querySelector('.gt-layer.show');
+function changeIslandSize(by: number): void {
+  const was = islandSizes[islandPlan];
+  stepIslandSize(islandPlan, by);
+  if (islandSizes[islandPlan] === was) return;
+  sfx.select();
+  redraw();
+}
+window.addEventListener(ISLAND_STEP_EVENT, (e) => changeIslandSize((e as CustomEvent<number>).detail));
+let wheelAt = 0;
+let wheelStepAt = 0;
+let wheelSum = 0;
+window.addEventListener(
+  'wheel',
+  (e) => {
+    // ctrl + wheel is a trackpad pinch: that still zooms.
+    if (!sizing() || e.ctrlKey || !sceneEl.contains(e.target as Node)) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (!e.deltaY) return;
+    // The first move of a scroll is one step; a long flick has to travel much further for the next.
+    const fresh = e.timeStamp - wheelAt > 200;
+    wheelAt = e.timeStamp;
+    wheelSum = fresh ? 0 : wheelSum + e.deltaY * (e.deltaMode === 1 ? 40 : 1);
+    if (!fresh && (Math.abs(wheelSum) < 250 || e.timeStamp - wheelStepAt < 200)) return;
+    wheelSum = 0;
+    wheelStepAt = e.timeStamp;
+    changeIslandSize(e.deltaY < 0 ? 1 : -1);
+  },
+  { capture: true, passive: false },
+);
+window.addEventListener(
+  'keydown',
+  (e) => {
+    const by = e.key === '+' || e.key === '=' ? 1 : e.key === '-' || e.key === '_' ? -1 : 0;
+    if (!by || e.ctrlKey || e.metaKey || e.altKey || e.target instanceof HTMLInputElement || !sizing()) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    changeIslandSize(by);
+  },
+  { capture: true },
+);
 
 // The campaign gets its keys first, unless a page of the game (settings, help) is open above it.
 window.addEventListener(

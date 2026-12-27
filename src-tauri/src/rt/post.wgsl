@@ -1,4 +1,4 @@
-// HDR post stage: temporal accumulation, bloom chain, and the composite to the sRGB swapchain.
+// HDR post stage: temporal anti-aliasing, bloom chain, and the composite to the sRGB swapchain.
 // U is a prefix of the scene.wgsl uniform block (same buffer). The basic bind group layout only has
 // bindings 1 (sampler) and 2 (ta); the full one has all five.
 struct U {
@@ -34,7 +34,7 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
   return o;
 }
 
-// ---- temporal accumulation: ta = this frame (HDR), tb = history ----
+// ---- temporal anti-aliasing (the lighting is already denoised): ta = this frame (HDR), tb = history ----
 @fragment fn fs_temporal(i: VOut) -> @location(0) vec4<f32> {
   let px = vec2<i32>(i.pos.xy);
   let cur = textureLoad(ta, px, 0).rgb;

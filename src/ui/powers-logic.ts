@@ -14,8 +14,8 @@ export interface PowerMode {
 /** Powers available freely in Free build mode. */
 export const FREE_POWER_IDS: readonly PowerId[] = ['axe', 'blasting', 'drain', 'move', 'remodel'];
 
-/** Keys for the power slots (1..5 and R/U/M/G/H are taken). */
-export const POWER_KEYS = ['q', 'w'].slice(0, POWER_SLOTS);
+/** Keys for the power slots (WASD, Q and E move the camera). C also removes links, but only in Free build, which has no power cards. */
+export const POWER_KEYS = ['z', 'c'].slice(0, POWER_SLOTS);
 
 /** Powers that need a kind picker once the cell is chosen. */
 export const needsKind = (id: PowerId): boolean => id === 'wild-plot' || id === 'remodel';

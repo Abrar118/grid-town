@@ -426,7 +426,7 @@ export class GameUI implements UIApi {
       if (id) this.handlers.onChoosePolicy(id);
       return;
     }
-    if (k === 'd') {
+    if (k === 'f') {
       this.openDistricts();
       return;
     }

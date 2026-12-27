@@ -2,11 +2,12 @@
 import { version } from '../../package.json';
 import { DISTRICTS } from '../core';
 import { PRESET_LABELS } from '../render/graphics';
+import { exitApp } from '../shell';
 import type { TitleInfo } from './api';
 import { esc } from './dom';
 import './title.css';
 
-export type MenuName = 'main' | 'quick' | 'collection';
+export type MenuName = 'main' | 'quick' | 'free' | 'collection';
 
 export interface MenuItem {
   key: string;
@@ -28,6 +29,7 @@ const ICO = {
   free: `<svg viewBox="0 0 24 24" class="gtl-ico" aria-hidden="true"><rect x="3" y="12.5" width="8.5" height="8.5" rx="2" fill="#57D145" stroke="#162E4E" stroke-width="2"/><rect x="12.5" y="12.5" width="8.5" height="8.5" rx="2" fill="#FFD426" stroke="#162E4E" stroke-width="2"/><rect x="7.8" y="3.2" width="8.5" height="8.5" rx="2" fill="#2BA8FF" stroke="#162E4E" stroke-width="2"/></svg>`,
   collection: `<svg viewBox="0 0 24 24" class="gtl-ico" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="2" fill="#FFFFFF" stroke="#162E4E" stroke-width="2"/><rect x="13" y="3" width="8" height="8" rx="2" fill="#FFD426" stroke="#162E4E" stroke-width="2"/><rect x="3" y="13" width="8" height="8" rx="2" fill="#57D145" stroke="#162E4E" stroke-width="2"/><rect x="13" y="13" width="8" height="8" rx="2" fill="#FFFFFF" stroke="#162E4E" stroke-width="2"/></svg>`,
   gfx: `<svg viewBox="0 0 24 24" class="gtl-ico" aria-hidden="true"><path d="M9.7 2.5h4.6l.8 2.8a7.4 7.4 0 0 1 1.9 1.1l2.8-.9 2.3 4-2.1 1.9a7.8 7.8 0 0 1 0 2.2l2.1 1.9-2.3 4-2.8-.9a7.4 7.4 0 0 1-1.9 1.1l-.8 2.8H9.7l-.8-2.8a7.4 7.4 0 0 1-1.9-1.1l-2.8.9-2.3-4L4 13.6a7.8 7.8 0 0 1 0-2.2L1.9 9.5l2.3-4 2.8.9a7.4 7.4 0 0 1 1.9-1.1z" fill="#FFFFFF" stroke="#162E4E" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="12" r="3.4" fill="#162E4E"/></svg>`,
+  exit: `<svg viewBox="0 0 24 24" class="gtl-ico" aria-hidden="true"><path d="M13 3H5.5A1.5 1.5 0 0 0 4 4.5v15A1.5 1.5 0 0 0 5.5 21H13" fill="none" stroke="#162E4E" stroke-width="2.4" stroke-linecap="round"/><path d="M10 9.5h5.5V6l6 6-6 6v-3.5H10z" fill="#E6392E" stroke="#162E4E" stroke-width="2" stroke-linejoin="round"/></svg>`,
   back: `<svg viewBox="0 0 24 24" class="gtl-ico" aria-hidden="true"><path d="M10.5 5L3.5 12l7 7v-4.2h9.5v-5.6h-9.5z" fill="#162E4E"/></svg>`,
 };
 
@@ -47,18 +49,19 @@ export function titleMenus(info: TitleInfo): Record<MenuName, MenuItem[]> {
   const main: MenuItem[] = [
     { key: 'campaign', label: 'Campaign', sub: info.hasCampaign ? info.campaignLabel ?? 'Back to your islands' : 'Five islands, four rivals', icon: ICO.campaign, attr: act('campaign') },
     { key: 'arcade', label: 'Arcade', sub: '35 levels, 12 riddles, 7 storms', icon: ICO.arcade, attr: act('arcade') },
-    { key: 'quick', label: 'Quick play', sub: 'One island, endless, or free', icon: ICO.quick, attr: 'data-sub="quick"' },
+    { key: 'quick', label: 'Quick play', sub: 'One island or endless', icon: ICO.quick, attr: 'data-sub="quick"' },
     {
       key: 'free',
       label: 'Free build',
-      sub: info.hasFreeTown ? 'Continue your free town' : 'Build with no limits',
+      sub: info.hasFreeTown ? 'Continue or start over' : 'Build with no limits',
       icon: ICO.free,
-      attr: mode('free'),
+      attr: info.hasFreeTown ? 'data-sub="free"' : mode('free'),
       tone: 'green',
     },
     { key: 'collection', label: 'Collection', sub: 'Cards, awards, districts', icon: ICO.collection, attr: 'data-sub="collection"', tone: 'sky' },
     { key: 'gfx', label: 'Settings', sub: `Graphics: ${PRESET_LABELS[info.graphics.preset]}`, icon: ICO.gfx, attr: act('gfx'), tone: 'sky' },
   ];
+  if (info.canExit) main.push({ key: 'exit', label: 'Exit game', sub: 'Your game is saved', icon: ICO.exit, attr: act('exit'), tone: 'sky' });
   if (info.canContinue) {
     main.unshift({ key: 'continue', label: 'Continue', sub: continueSub(info.continueLabel), icon: ICO.continue, attr: act('continue'), tone: 'hero' });
   }
@@ -75,16 +78,16 @@ export function titleMenus(info: TitleInfo): Record<MenuName, MenuItem[]> {
     },
   ];
   if (info.hasEndlessRun) quick.push({ key: 'endless-new', label: 'New endless', sub: 'Start over', icon: '', attr: mode('endless-new') });
-  quick.push({
-    key: 'free',
-    label: info.hasFreeTown ? 'My free town' : 'Free build',
-    sub: info.hasFreeTown ? 'Build at your own pace' : 'Build with no limits',
-    icon: ICO.free,
-    attr: mode('free'),
-    tone: 'green',
-  });
-  if (info.hasFreeTown) quick.push({ key: 'free-new', label: 'New free town', sub: 'Start over', icon: '', attr: mode('free-new') });
   quick.push(back);
+
+  // Only reached with a saved town; without one, Free build starts straight away.
+  const free: MenuItem[] = info.hasFreeTown
+    ? [
+        { key: 'free', label: 'Continue my town', sub: 'Build at your own pace', icon: ICO.free, attr: mode('free'), tone: 'green' },
+        { key: 'free-new', label: 'New free town', sub: 'Start over', icon: '', attr: mode('free-new') },
+        back,
+      ]
+    : [];
 
   const collection: MenuItem[] = [
     { key: 'cards', label: 'Cards', sub: 'Every building', icon: ICO.collection, attr: act('cards'), tone: 'hero' },
@@ -93,10 +96,10 @@ export function titleMenus(info: TitleInfo): Record<MenuName, MenuItem[]> {
     back,
   ];
 
-  return { main, quick, collection };
+  return { main, quick, free, collection };
 }
 
-const TITLES: Record<MenuName, string> = { main: 'Main menu', quick: 'Quick play', collection: 'Collection' };
+const TITLES: Record<MenuName, string> = { main: 'Main menu', quick: 'Quick play', free: 'Free build', collection: 'Collection' };
 
 function itemHtml(item: MenuItem, i: number, primary: boolean): string {
   const name = [item.label, item.badge?.replace('/', ' of '), item.sub].filter(Boolean).join(', ');
@@ -166,6 +169,7 @@ export class TitleScreen {
       const b = (e.target as HTMLElement).closest<HTMLElement>('.gtl-item');
       if (b?.dataset.sub) this.go(b.dataset.sub as MenuName);
       else if (b?.hasAttribute('data-back')) this.back();
+      else if (b?.dataset.act === 'exit') exitApp();
     });
     window.addEventListener('keydown', this.onKey, true);
   }

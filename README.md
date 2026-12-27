@@ -21,7 +21,7 @@ npm run dev            # browser, http://localhost:5173
 npm run desktop        # desktop window (Tauri), same game
 ```
 
-**Controls:** click a card (or press 1–4), then click a hex to build. With no card selected, click misty land to buy it with coins, or click a burning hex to put the fire out (3 coins). Left-drag or Q/E rotates, right-drag or WASD/Arrows pans, scroll or +/− zooms. R rerolls, U undoes (once a season), T shows a hint (Arcade), D opens the District Book, H opens How to play (every tutorial in one place), G opens graphics and sound settings, Esc deselects/closes, M mutes.
+**Controls:** click a card (or press 1–4), then click a hex to build. With no card selected, click misty land to buy it with coins, or click a burning hex to put the fire out (3 coins). Left-drag or Q/E rotates, right-drag or WASD/Arrows pans, scroll or +/− zooms. Z and C use your two power cards, R rerolls, U undoes (once a season), T shows a hint (Arcade), F opens the District Book, H opens How to play (every tutorial in one place), G opens graphics and sound settings, Esc deselects/closes, M mutes, F11 toggles fullscreen (not on phones). The ↻ button in Free build starts a new town (press it twice).
 
 **Modes:** Campaign, Arcade, a four-season run, the daily island and Endless.
 

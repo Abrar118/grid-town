@@ -288,3 +288,12 @@ export function renderLeader(id: LeaderId, mood: LeaderMood = 'calm'): string {
     `</svg>`
   );
 }
+
+/** Figure only, with no tinted backdrop, for placing over a scene. */
+export function renderLeaderFigure(id: LeaderId, mood: LeaderMood = 'calm'): string {
+  return (
+    `<svg viewBox="0 0 240 240" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false" overflow="visible">` +
+    ART[id](mood) +
+    `</svg>`
+  );
+}

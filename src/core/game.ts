@@ -1747,18 +1747,24 @@ export function setFreeHazards(state: GameState, enabled: boolean): GameState {
 /** Radius of a raised island, by plan (natural: 19 hexes). */
 export const ISLAND_RADIUS: Record<IslandPlan, number> = { natural: 2, power: 2, city: 3, megacity: 1 };
 export const FREE_ISLAND_RADIUS = ISLAND_RADIUS.natural;
+/** The sizes (radius) each plan can be raised at. */
+export const ISLAND_SIZES: Record<IslandPlan, { min: number; max: number }> = {
+  natural: { min: 1, max: 5 }, power: { min: 2, max: 5 }, city: { min: 1, max: 5 }, megacity: { min: 1, max: 5 },
+};
 /** No island cell may lie farther than this many hexes from the map origin. */
 export const FREE_MAP_RADIUS = 26;
 
 /** The hexes a new island would cover when raised around `center`. */
-export const islandFootprint = (center: Hex, plan: IslandPlan = 'natural'): Hex[] => hexesInRadius(center, ISLAND_RADIUS[plan]);
+export const islandFootprint = (center: Hex, plan: IslandPlan = 'natural', radius = ISLAND_RADIUS[plan]): Hex[] => hexesInRadius(center, radius);
 
 /** Why an island cannot be raised around `center`, or null when valid. */
-export function islandError(state: GameState, center: Hex, plan: IslandPlan = 'natural'): string | null {
+export function islandError(state: GameState, center: Hex, plan: IslandPlan = 'natural', radius = ISLAND_RADIUS[plan]): string | null {
   if (gameMode(state) !== 'free') return 'islands are only raised in free build';
   if (state.phase !== 'placing') return `phase is ${state.phase}`;
+  const { min, max } = ISLAND_SIZES[plan];
+  if (!Number.isInteger(radius) || radius < min || radius > max) return `this island comes in sizes ${min} to ${max}`;
   const origin = { q: 0, r: 0 };
-  for (const h of islandFootprint(center, plan)) {
+  for (const h of islandFootprint(center, plan, radius)) {
     if (state.cells[key(h)]) return 'needs open sea';
     if (neighbors(h).some((n) => state.cells[key(n)])) return 'leave a hex of sea between islands';
     if (distance(origin, h) > FREE_MAP_RADIUS) return 'too far out to sea';
@@ -1767,11 +1773,11 @@ export function islandError(state: GameState, center: Hex, plan: IslandPlan = 'n
   return null;
 }
 
-export const canRaiseIsland = (state: GameState, center: Hex, plan?: IslandPlan): boolean => islandError(state, center, plan) === null;
+export const canRaiseIsland = (state: GameState, center: Hex, plan?: IslandPlan, radius?: number): boolean => islandError(state, center, plan, radius) === null;
 
 /** Free-build: raises a new island from the sea (a Megacity comes with its island). Uses no turn. */
-export function raiseIsland(state: GameState, center: Hex, plan: IslandPlan = 'natural'): StepResult {
-  const err = islandError(state, center, plan);
+export function raiseIsland(state: GameState, center: Hex, plan: IslandPlan = 'natural', radius = ISLAND_RADIUS[plan]): StepResult {
+  const err = islandError(state, center, plan, radius);
   if (err) throw new Error(`Cannot raise island: ${err}`);
   let rng = state.rng;
   const rand = (): number => {
@@ -1780,9 +1786,8 @@ export function raiseIsland(state: GameState, center: Hex, plan: IslandPlan = 'n
     return v;
   };
   const islandId = Math.max(...islandIds(state)) + 1;
-  const radius = ISLAND_RADIUS[plan];
   const cells: Record<CellKey, Cell> = { ...state.cells };
-  const fresh: Cell[] = islandFootprint(center, plan).map((h) => {
+  const fresh: Cell[] = islandFootprint(center, plan, radius).map((h) => {
     const ring = distance(center, h) === radius;
     const beach = plan === 'natural' ? ring && rand() < 0.8 : plan === 'power' || ring;
     const c: Cell = {
@@ -1794,7 +1799,7 @@ export function raiseIsland(state: GameState, center: Hex, plan: IslandPlan = 'n
   });
   if (plan === 'natural') {
     // One small grove just inside the beach (never the centre, so the middle stays buildable).
-    if (rand() < 0.7) {
+    if (radius > 1 && rand() < 0.7) {
       const inner = fresh.filter((c) => distance(center, c) === 1);
       const first = inner[Math.floor(rand() * inner.length)];
       first.terrain = 'forest';
@@ -1802,6 +1807,21 @@ export function raiseIsland(state: GameState, center: Hex, plan: IslandPlan = 'n
         const next = neighbors(first).map((n) => cells[key(n)]).filter((c) => c && c.islandId === islandId && distance(center, c) === 1 && c.terrain === 'grass');
         if (next.length) next[Math.floor(rand() * next.length)].terrain = 'forest';
       }
+    }
+    // Bigger islands: one more grove for each extra ring, and a hill from size 4.
+    const inland = (): Cell[] => fresh.filter((c) => c.terrain === 'grass' && distance(center, c) > 0 && distance(center, c) < radius);
+    const pick = (list: Cell[]): Cell => list[Math.floor(rand() * list.length)];
+    for (let i = 2; i < radius; i++) {
+      const first = pick(inland());
+      first.terrain = 'forest';
+      const next = inland().filter((c) => distance(first, c) === 1);
+      if (next.length) pick(next).terrain = 'forest';
+    }
+    if (radius >= 4) {
+      const top = pick(inland().filter((c) => distance(center, c) > 1));
+      top.terrain = 'mountain';
+      const next = inland().filter((c) => distance(top, c) === 1);
+      if (next.length) pick(next).terrain = 'mountain';
     }
     if (!fresh.some((c) => c.terrain === 'sand')) fresh.find((c) => distance(center, c) === radius)!.terrain = 'sand';
   } else if (plan === 'power') {
@@ -1811,11 +1831,12 @@ export function raiseIsland(state: GameState, center: Hex, plan: IslandPlan = 'n
     for (const h of [center, around[turn], around[(turn + 1) % 6]]) cells[key(h)].terrain = 'water';
     const first = rand() < 0.5 ? 0 : 1;
     for (let i = first; i < 6; i += 2) {
-      cells[key({ q: center.q + 2 * (around[i].q - center.q), r: center.r + 2 * (around[i].r - center.r) })].terrain = 'mountain';
+      cells[key({ q: center.q + radius * (around[i].q - center.q), r: center.r + radius * (around[i].r - center.r) })].terrain = 'mountain';
     }
   } else if (plan === 'megacity') {
     const home = key(center);
-    for (const c of fresh) if (key(c) !== home) c.annex = home;
+    // The city takes the six hexes round the centre; any further rings are free land with a beach.
+    for (const c of fresh) if (distance(center, c) === 1) c.annex = home;
     cells[home].building = { kind: 'megacity', level: 1, placedTurn: state.turn };
   }
   const events: GameEvent[] = [{ type: 'islandRaised', islandId, at: { q: center.q, r: center.r }, cells: fresh.map((c) => ({ q: c.q, r: c.r })) }];

@@ -93,7 +93,12 @@ export function wayError(state: GameState, h: Hex, way: Way): string | null {
   if (c.locked) return 'Buy this land first';
   if (!isIslandConnected(state, c.islandId ?? 0)) return 'Connect this island first';
   if (c.building || c.annex) return 'There is a building here';
-  if (c.way) return `There is already a ${c.way === 'road' ? 'road' : 'railway'} here`;
+  if (c.way) {
+    const landing = (state.bridges ?? []).some((b) => bridgeLook(state, b) === 'double' && (same(b.from, h) || same(b.to, h)));
+    // Both can use a double bridge: the other one goes on a hex beside its end.
+    if (landing && c.way !== way) return way === 'rail' ? 'Lay the railway on a hex beside this one; it joins the upper deck' : 'Lay the road on a hex beside this one; it joins the lower deck';
+    return `There is already a ${c.way === 'road' ? 'road' : 'railway'} here`;
+  }
   if (!isBuildable(c.terrain)) return `A ${way === 'road' ? 'road' : 'railway'} needs open grass or sand`;
   if (isTainted(state, c)) return 'This ground is fenced off';
   return state.coins < wayCost(state) ? coins(wayCost(state)) : null;

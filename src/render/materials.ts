@@ -346,7 +346,7 @@ export function makeMats(): Mats {
         outgoingLight = mix(outgoingLight, vec3(0.9, 0.98, 0.96) * (1.0 - 0.65 * uGtNight), smoothstep(0.9, 0.97, pr + (rip - 0.5) * 0.08) * 0.55);`,
       );
   };
-  const cloud = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0x3c4450, roughness: 1 });
+  const cloud = new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, emissive: 0x3c4450, roughness: 1 });
   const ghostGlow = new THREE.MeshBasicMaterial({ color: 0xbfffd0, transparent: true, opacity: 0.6, depthWrite: false });
   const all = [top, skirt, lit, foliage, rock, glow, neon, win, walker, lantern, firefly, glass, dome, pond, cloud, ghostGlow];
   return { top, skirt, lit, foliage, rock, glow, neon, win, walker, lantern, firefly, glass, dome, pond, cloud, ghostGlow, dispose: () => all.forEach((m) => m.dispose()) };

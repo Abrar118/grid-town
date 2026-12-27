@@ -5,17 +5,42 @@ import { BOONS, DIFFICULTIES, FACTION_LEADERS, LAST_TURN, LEADERS, OFFER_TITLES,
 import type { BattleReport, Campaign, Difficulty, FactionId, Offer, Outcome, Stance } from '../../campaign/types';
 import { esc } from '../dom';
 import { stanceIcon, uiIcon } from './icons';
-import { renderLeader, type LeaderMood } from './leaders';
+import { renderLeader, renderLeaderFigure, type LeaderMood } from './leaders';
+import { RIVAL_PLATE, rivalPlateEdge, rivalScene, temperGlyph, type RivalId, type TemperKey } from './rival-scenes';
 import { leaderOf, plural, resChips } from './util';
 
 const portrait = (c: Campaign, f: FactionId, mood: LeaderMood, cls = ''): string =>
   `<span class="gt-cp-portrait ${cls}" style="--c: ${leaderOf(c, f).css}">${renderLeader(c.factions[f].leader, mood)}</span>`;
 
+const TEMPER_ROWS: [TemperKey, string][] = [
+  ['war', 'Raids'],
+  ['trade', 'Trades'],
+  ['learn', 'Studies'],
+];
+
 export function setupHtml(hasSaved: string | null): string {
-  const rivals = FACTION_LEADERS.slice(1)
+  const rivals = (FACTION_LEADERS.slice(1) as RivalId[])
     .map((id) => {
       const l = LEADERS[id];
-      return `<li style="--c: ${l.css}"><span class="gt-cp-rival-wrap"><span class="gt-cp-portrait">${renderLeader(id)}</span><span class="gt-cp-banner-seal" aria-hidden="true"></span></span><div><b>${esc(l.name)}</b><em>${esc(l.island)}</em><p>${esc(l.text)}</p></div></li>`;
+      const p = RIVAL_PLATE[id];
+      const meters = TEMPER_ROWS.map(([key, label]) => {
+        const val = Math.max(0, Math.min(5, Math.round(l[key] * 5)));
+        const notches = Array.from({ length: 5 }, (_, i) => `<i${i < val ? ' class="on"' : ''}></i>`).join('');
+        return `<div class="gt-cp-rival-meter" role="meter" aria-label="${label}: ${val} of 5" aria-valuemin="0" aria-valuemax="5" aria-valuenow="${val}"><span class="gt-cp-rival-glyph">${temperGlyph(key, p.pip)}</span><span class="gt-cp-rival-mlbl">${label}</span><span class="gt-cp-rival-pips" aria-hidden="true">${notches}</span></div>`;
+      }).join('');
+      return (
+        `<li class="gt-cp-rival gt-cp-rival-${id}" style="--c: ${l.css}; --plate: ${p.bg}; --plate-edge: ${p.edge}; --plate-sub: ${p.sub}; --plate-pip: ${p.pip}; --plate-track: ${p.track}">` +
+        `<div class="gt-cp-rival-stage">` +
+        `<div class="gt-cp-rival-scene" aria-hidden="true">${rivalScene(id)}</div>` +
+        `<div class="gt-cp-rival-figwrap"><span class="gt-cp-rival-fig">${renderLeaderFigure(id)}</span></div>` +
+        `<span class="gt-cp-rival-edge" aria-hidden="true">${rivalPlateEdge(id)}</span>` +
+        `</div>` +
+        `<div class="gt-cp-rival-plate">` +
+        `<div class="gt-cp-rival-head"><b>${esc(l.name)}</b><em>of ${esc(l.island)}</em></div>` +
+        `<p>${esc(l.text)}</p>` +
+        `<div class="gt-cp-rival-temper" aria-label="Temper">${meters}</div>` +
+        `</div></li>`
+      );
     })
     .join('');
   const levels = (Object.keys(DIFFICULTIES) as Difficulty[])

@@ -4,7 +4,7 @@
  */
 import * as THREE from 'three';
 import type { BridgeType, BuildingKind, Hex, Way } from '../core/types';
-import { END_INSET, UPPER_DECK, deckLine, deckPoint } from './bridges';
+import { DECK_LIFT, END_INSET, UPPER_DECK, deckLine, deckPoint } from './bridges';
 import { BUILD_SCALE } from './buildings';
 import type { MeshDetail, ShadowQuality } from './graphics';
 import { DIRS, clamp, hexToWorld, keyOf, mulberry32 } from './hex';
@@ -47,6 +47,8 @@ export interface Stub {
   reach: number;
   /** Height gained by the far end. */
   rise: number;
+  /** Height of the near end above the ground surface, for track raised over a double bridge's end. */
+  base?: number;
   /** Stacking slot, so strips that overlap at the centre never share a height. */
   slot: number;
 }
@@ -69,13 +71,36 @@ export interface NetBridge {
 const carries = (type: BridgeType, way: Way): boolean => type === 'double' || type === way;
 
 /**
- * The graph vehicles drive on: way hexes joined to every touching hex of the same way, and every bridge that carries
- * this kind of traffic (a double bridge carries trains on its upper deck). `topY` is the ground height of a hex.
+ * The ends of double bridges that both a road and a railway reach (on the end hex or beside it). There the road uses
+ * the hex on the ground and the railway flies over it, so both get onto the bridge.
  */
-export function buildNetwork(way: Way, hexes: readonly Hex[], bridges: readonly NetBridge[], topY: (key: string) => number | undefined, stations: ReadonlySet<string> = new Set()): Network {
+export function flyoverEnds(bridges: readonly NetBridge[], roads: readonly Hex[], rails: readonly Hex[], blocked: (key: string) => boolean = () => false): Hex[] {
+  const sets = [roads, rails].map((list) => new Set(list.map((h) => keyOf(h.q, h.r))));
+  const found = new Map<string, Hex>();
+  for (const b of bridges) {
+    if (b.type !== 'double') continue;
+    for (const h of [b.from, b.to]) {
+      const k = keyOf(h.q, h.r);
+      const near = [k, ...DIRS.map(([dq, dr]) => keyOf(h.q + dq, h.r + dr))];
+      if (!blocked(k) && sets.every((set) => near.some((n) => set.has(n)))) found.set(k, h);
+    }
+  }
+  return [...found.values()];
+}
+
+/**
+ * The graph vehicles drive on: way hexes joined to every touching hex of the same way, and every bridge that carries
+ * this kind of traffic (a double bridge carries trains on its upper deck). `topY` is the ground height of a hex and
+ * `over` the hexes from flyoverEnds, which both kinds use: the road on the ground, the railway at upper-deck height.
+ */
+export function buildNetwork(way: Way, hexes: readonly Hex[], bridges: readonly NetBridge[], topY: (key: string) => number | undefined, stations: ReadonlySet<string> = new Set(), over: readonly Hex[] = []): Network {
   const net: Network = { nodes: [], stubs: [], hubs: [], comps: [] };
   const index = new Map<string, number>();
-  const ways = new Set(hexes.map((h) => keyOf(h.q, h.r)));
+  const own = new Set(hexes.map((h) => keyOf(h.q, h.r)));
+  const extra = over.filter((h) => !own.has(keyOf(h.q, h.r)));
+  const ways = new Set([...own, ...extra.map((h) => keyOf(h.q, h.r))]);
+  /** Height of the flyover above the ground surface, per raised hex. */
+  const lifts = new Map(way === 'rail' ? over.map((h) => [keyOf(h.q, h.r), DECK_LIFT + UPPER_DECK - SURF.rail]) : []);
   const node = (id: string, x: number, y: number, z: number): number => {
     let i = index.get(id);
     if (i === undefined) {
@@ -89,8 +114,8 @@ export function buildNetwork(way: Way, hexes: readonly Hex[], bridges: readonly 
     const known = index.get(k);
     if (known !== undefined) return known;
     const p = hexToWorld(h.q, h.r);
-    const i = node(k, p.x, (topY(k) ?? 0) + SURF[way], p.z);
-    net.nodes[i].station = way === 'rail' && DIRS.some(([dq, dr]) => stations.has(keyOf(h.q + dq, h.r + dr)));
+    const i = node(k, p.x, (topY(k) ?? 0) + SURF[way] + (lifts.get(k) ?? 0), p.z);
+    net.nodes[i].station = way === 'rail' && !lifts.has(k) && DIRS.some(([dq, dr]) => stations.has(keyOf(h.q + dq, h.r + dr)));
     net.hubs.push(k);
     return i;
   };
@@ -100,19 +125,31 @@ export function buildNetwork(way: Way, hexes: readonly Hex[], bridges: readonly 
     net.nodes[b].links.push(a);
   };
 
-  for (const h of hexes) {
+  for (const h of [...hexes, ...extra]) {
     const k = keyOf(h.q, h.r);
     const y = topY(k);
     if (y === undefined) continue;
     const a = hexNode(h);
+    const lift = lifts.get(k) ?? 0;
+    const spur = !DIRS.some(([dq, dr]) => ways.has(keyOf(h.q + dq, h.r + dr)));
     DIRS.forEach(([dq, dr], d) => {
       const n = { q: h.q + dq, r: h.r + dr };
       const nk = keyOf(n.q, n.r);
       const joined = ways.has(nk) && topY(nk) !== undefined;
-      if (!joined && !(way === 'rail' && stations.has(nk))) return;
+      // a station's edge gets track only from a hex that is itself a railway
+      if (!joined && !(way === 'rail' && stations.has(nk) && own.has(k))) return;
       const p = hexToWorld(dq, dr);
-      net.stubs.push({ key: k, angle: Math.atan2(p.z, p.x), reach: EDGE, rise: joined ? Math.max(0, topY(nk)! - y) : 0, slot: d });
+      const stub: Stub = { key: k, angle: Math.atan2(p.z, p.x), reach: EDGE, rise: joined ? Math.max(0, topY(nk)! - y) : 0, slot: d };
+      net.stubs.push(stub);
+      const other = lifts.get(nk) ?? 0;
+      if (lift || (joined && other)) {
+        // a ramp: straight from one hex's height to the other's, met half way at the edge; down to the station's edge
+        stub.base = lift;
+        stub.rise = joined ? (topY(nk)! + other - y - lift) / 2 : -lift;
+      }
       if (joined) link(a, hexNode(n));
+      // with no railway beside it, the ramp to the station is where trains end up
+      else if (lift && spur) link(a, node(`${k}|${d}`, net.nodes[a].x + p.x / 2, y + SURF.rail, net.nodes[a].z + p.z / 2));
     });
   }
 
@@ -130,9 +167,12 @@ export function buildNetwork(way: Way, hexes: readonly Hex[], bridges: readonly 
     // a land end joins the ground network when something else is there; a lone end just stops at the deck's start
     const joinA = ways.has(fk) || ends.get(fk)! > 1;
     const joinB = ways.has(tk) || ends.get(tk)! > 1;
+    const liftA = lifts.get(fk) ?? 0;
+    const liftB = lifts.get(tk) ?? 0;
     const climb = upper ? Math.min(RAMP, line.dist / 2 - 0.2) : END_INSET;
-    const first = joinA ? climb : END_INSET;
-    const last = line.dist - (joinB ? climb : END_INSET);
+    // a flyover is already at the upper deck's height, so there is no climb along the bridge
+    const first = joinA && !liftA ? climb : END_INSET;
+    const last = line.dist - (joinB && !liftB ? climb : END_INSET);
     const n = Math.max(1, Math.ceil((last - first) / 1.6));
     const chain: number[] = [];
     if (joinA) chain.push(hexNode(b.from));
@@ -143,8 +183,10 @@ export function buildNetwork(way: Way, hexes: readonly Hex[], bridges: readonly 
     if (joinB) chain.push(hexNode(b.to));
     for (let i = 1; i < chain.length; i++) link(chain[i - 1], chain[i]);
     const angle = Math.atan2(line.uz, line.ux);
-    if (joinA) net.stubs.push({ key: fk, angle, reach: first + 0.02, rise: deckPoint(line, first).y + upper - ya - SURF[way], slot: 6 });
-    if (joinB) net.stubs.push({ key: tk, angle: angle + Math.PI, reach: line.dist - last + 0.02, rise: deckPoint(line, last).y + upper - yb - SURF[way], slot: 6 });
+    const end = (key: string, angle: number, reach: number, y: number, lift: number): Stub =>
+      ({ key, angle, reach, rise: y + upper - SURF[way] - lift, slot: 6, ...(lift ? { base: lift } : {}) });
+    if (joinA) net.stubs.push(end(fk, angle, first + 0.02, deckPoint(line, first).y - ya, liftA));
+    if (joinB) net.stubs.push(end(tk, angle + Math.PI, line.dist - last + 0.02, deckPoint(line, last).y - yb, liftB));
   });
 
   // a single hex on its own still looks like a piece of road or track
@@ -712,12 +754,19 @@ export class Transit {
     const hk = (h: Hex): string => keyOf(h.q, h.r);
     const stations = new Set<string>();
     for (const h of scene.rails) for (const [dq, dr] of DIRS) if (scene.building(keyOf(h.q + dq, h.r + dr)) === 'railstation') stations.add(keyOf(h.q + dq, h.r + dr));
+    // a Megacity's own six hexes hold no building of their own
+    const built = (k: string): boolean => {
+      const [q, r] = k.split(',').map(Number);
+      return !!scene.building(k) || DIRS.some(([dq, dr]) => scene.building(keyOf(q + dq, r + dr)) === 'megacity');
+    };
+    const over = flyoverEnds(scene.bridges, scene.roads, scene.rails, built);
     const sig = [
       scene.roads.map(hk).join(' '),
       scene.rails.map(hk).join(' '),
       [...stations].join(' '),
       scene.tainted.map(hk).join(' '),
       scene.bridges.map((b) => `${hk(b.from)}>${hk(b.to)}${b.type}`).join(' '),
+      over.map(hk).join(' '),
       scene.maglevs.map((m) => `${m.id}:${m.path.map((h) => hk(h) + (scene.building(hk(h)) ?? '')).join('/')}`).join(' '),
     ].join('|');
     if (sig === this.sig) return;
@@ -726,7 +775,7 @@ export class Transit {
     const topY = (k: string): number | undefined => scene.cell(k)?.topY;
     for (const way of ['road', 'rail'] as const) {
       const old = this.nets[way];
-      const net = buildNetwork(way, way === 'road' ? scene.roads : scene.rails, scene.bridges, topY, stations);
+      const net = buildNetwork(way, way === 'road' ? scene.roads : scene.rails, scene.bridges, topY, stations, over);
       this.nets[way] = net;
       this.layWays(way, net, scene);
       // vehicles whose stretch of road survived keep going
@@ -775,20 +824,33 @@ export class Transit {
     const { min, max } = lit.boundingBox!;
     const length = max.x - min.x;
     const stubs: { matrix: THREE.Matrix4; cell: GroundCell }[] = [];
+    const pillars: { matrix: THREE.Matrix4; cell: GroundCell }[] = [];
     for (const s of net.stubs) {
       const cell = scene.cell(s.key);
       if (!cell) continue;
       const stretch = Math.hypot(s.reach, s.rise) / length;
       // each direction sits a hair higher than the last, so overlapping strips never flicker
-      const m = pose(cell.x, cell.topY + SURF[way] - 0.009 + s.slot * 0.0015, cell.z, Math.cos(s.angle) * s.reach, s.rise, Math.sin(s.angle) * s.reach, stretch, 1, 1).clone();
+      const base = s.base ?? 0;
+      const m = pose(cell.x, cell.topY + SURF[way] + base - 0.009 + s.slot * 0.0015, cell.z, Math.cos(s.angle) * s.reach, s.rise, Math.sin(s.angle) * s.reach, stretch, 1, 1).clone();
       // the model's near end sits on the hex centre, wherever its origin is
       stubs.push({ matrix: m.multiply(_o.makeTranslation(-min.x, 0, 0)), cell });
+      // a pillar under each ramp down from a flyover, far enough out to stand clear of the road
+      if (base && s.rise < -0.05) {
+        const at = Math.min(0.55, s.reach * 0.6);
+        const height = SURF[way] + base + (s.rise * at) / s.reach - 0.06;
+        const x = cell.x + Math.cos(s.angle) * at;
+        const z = cell.z + Math.sin(s.angle) * at;
+        // the pier model hangs 1.6 below its top
+        pillars.push({ matrix: pose(x, cell.topY + height, z, Math.cos(s.angle), 0, Math.sin(s.angle), 0.45, height / 1.6, 0.3).clone(), cell });
+      }
     }
     this.layOnGround(stubName, stubs);
+    this.layOnGround('pier0', pillars);
     const hubs: { matrix: THREE.Matrix4; cell: GroundCell }[] = [];
+    const heights = new Map(net.nodes.map((n) => [n.id, n.y]));
     for (const k of net.hubs) {
       const cell = scene.cell(k);
-      if (cell) hubs.push({ matrix: new THREE.Matrix4().makeTranslation(cell.x, cell.topY + SURF[way] + 0.002, cell.z), cell });
+      if (cell) hubs.push({ matrix: new THREE.Matrix4().makeTranslation(cell.x, heights.get(k)! + 0.002, cell.z), cell });
     }
     this.layOnGround(`${way}hub0`, hubs);
   }

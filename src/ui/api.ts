@@ -70,6 +70,8 @@ export interface TitleInfo {
   hasFreeTown: boolean;
   /** An unfinished Endless run is saved. */
   hasEndlessRun: boolean;
+  /** The desktop app, which has an Exit game button. */
+  canExit?: boolean;
   continueLabel?: string;
   /** A campaign is saved; `campaignLabel` says how far it is. */
   hasCampaign?: boolean;

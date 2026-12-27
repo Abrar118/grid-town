@@ -227,7 +227,7 @@ All numbers are starting values; core's balance test tunes targets afterwards.
 
 ## Districts
 
-Three buildings that all touch each other (a triangle, not a row) can form a district (`src/core/districts.ts`). Each district counts once per run and pays its points plus 2 coins. One building can be part of several. Any level counts, and Tenements and Apartments count as cottages. The check runs when a building lands on a hex (placed, Wild Plot, Remodel or Move). With a card picked, gold hexes show where it would finish one. The District Book (D) lists all 20 and remembers the ones ever found.
+Three buildings that all touch each other (a triangle, not a row) can form a district (`src/core/districts.ts`). Each district counts once per run and pays its points plus 2 coins. One building can be part of several. Any level counts, and Tenements and Apartments count as cottages. The check runs when a building lands on a hex (placed, Wild Plot, Remodel or Move). With a card picked, gold hexes show where it would finish one. The District Book (F) lists all 20 and remembers the ones ever found.
 
 | District | Buildings | Points |
 |---|---|---|

@@ -519,6 +519,20 @@
     height: 82px;
   }
 
+  /* the size stays on screen while the plans scroll under it */
+  .gt-root .gt-size {
+    position: sticky;
+    left: 0;
+    z-index: 1;
+    height: 82px;
+    background: var(--qt-sand);
+  }
+
+  .gt-root .gt-size-btn {
+    width: 36px;
+    height: 44px;
+  }
+
   /* ---------- Hand (Run Cards) on Phone — Plain Pale Quiet Strip ---------- */
   .gt-root .gt-hand {
     --cw: var(--hw);

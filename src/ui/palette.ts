@@ -1,11 +1,11 @@
 import type { AgeId, BridgeType, BuildingKind, GameState, IslandPlan, PowerId } from '../core/types';
-import { AGES, BUILDINGS, POWERS, gameMode } from '../core';
+import { AGES, BUILDINGS, ISLAND_SIZES, POWERS, gameMode } from '../core';
 import type { ThumbnailFn } from './api';
 import type { InfoTarget } from './card-info';
 import { el, esc } from './dom';
 import { AGE_ICONS, BRIDGE_SPRITES, LINK_ICONS, MINIMAP_BEZEL, POWER_SPRITES, spriteImg } from './frame/icons';
 import { stateMinimapSvg } from './minimap';
-import { BRIDGE_TYPES, ISLAND_PLANS, LINK_TOOLS, TOOL_KEYS, type LinkTool } from './nuclear-ui';
+import { BRIDGE_TYPES, ISLAND_PLANS, ISLAND_STEP_EVENT, LINK_TOOLS, TOOL_KEYS, islandSizes, type LinkTool } from './nuclear-ui';
 import { FREE_POWER_IDS, type PowerMode } from './powers-logic';
 
 type Tab = 'links' | AgeId;
@@ -169,6 +169,8 @@ export class FreePalette {
       if (bt) return this.onPickBridgeType(bt.dataset.bridgeType as BridgeType);
       const ip = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-island-plan]');
       if (ip) return this.onPickIslandPlan(ip.dataset.islandPlan as IslandPlan);
+      const step = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-island-step]');
+      step?.dispatchEvent(new CustomEvent(ISLAND_STEP_EVENT, { bubbles: true, detail: Number(step.dataset.islandStep) }));
     });
     this.scroll.addEventListener('click', (e) => {
       const lnk = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-pal-link]');
@@ -319,7 +321,8 @@ export class FreePalette {
       return;
     }
     const key = mode === 'bridge' ? `bridge:${bridgeType}` : `island:${islandPlan}`;
-    if (key === this.subKey) return;
+    // the size changes without a rebuild, so a focused - or + button stays focused
+    if (key === this.subKey) return this.updateSize(islandPlan);
     this.subKey = key;
     if (mode === 'bridge') {
       this.subRow.setAttribute('aria-label', 'Bridge type');
@@ -334,7 +337,13 @@ export class FreePalette {
       }).join('');
     } else {
       this.subRow.setAttribute('aria-label', 'Island plan');
-      this.subRow.innerHTML = ISLAND_PLANS.map((p) => {
+      const stepper =
+        '<div class="gt-size" role="group" aria-label="Island size">' +
+        '<button type="button" class="gt-size-btn" data-island-step="-1" aria-label="Smaller island">\u2212</button>' +
+        '<span class="gt-size-n" aria-live="polite"></span>' +
+        '<button type="button" class="gt-size-btn" data-island-step="1" aria-label="Bigger island">+</button>' +
+        '</div>';
+      this.subRow.innerHTML = stepper + ISLAND_PLANS.map((p) => {
         const on = p.id === islandPlan;
         const shortName = p.label.replace(/ island$/i, '');
         return (
@@ -345,8 +354,20 @@ export class FreePalette {
         );
       }).join('');
     }
+    this.updateSize(islandPlan);
     const active = this.subRow.querySelector<HTMLElement>('.selected');
     active?.scrollIntoView?.({ block: 'nearest', inline: 'center' });
+  }
+
+  /** The number and limits of the island size stepper, when it is shown. */
+  private updateSize(plan: IslandPlan): void {
+    const label = this.subRow.querySelector('.gt-size-n');
+    if (!label) return;
+    const size = islandSizes[plan];
+    label.textContent = `Size ${size}`;
+    const [down, up] = this.subRow.querySelectorAll<HTMLButtonElement>('[data-island-step]');
+    down.disabled = size <= ISLAND_SIZES[plan].min;
+    up.disabled = size >= ISLAND_SIZES[plan].max;
   }
 
   private build(): void {

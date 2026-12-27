@@ -108,7 +108,7 @@ Acceleration structures:
 
 ## Anti-aliasing
 
-No MSAA (see Performance). The vertex shader jitters the projection by a 16-point Halton offset per frame and the temporal pass accumulates it, so edges converge to supersampled quality when the camera rests. Reprojection uses the unjittered matrices.
+No MSAA (see Performance). The vertex shader jitters the projection by a 16-point Halton offset per frame and `post.wgsl` accumulates it (0.9 history, 3x3 clamp), so edges converge to supersampled quality when the camera rests. Reprojection uses the unjittered matrices.
 
 ## Windows / RTX setup (working, 2026-12-20)
 
@@ -131,17 +131,31 @@ On the PC:
 - A transparent webview over a native surface: on macOS this uses WKWebView, and on Windows WebView2, whose transparent background Tauri supports. Linux (WebKitGTK) is out of scope for ray tracing and keeps the WebGL renderer.
 - Tauri's binary IPC has a cost on every frame. Keep per-frame traffic to deltas, and measure it in step 2.
 
+## Denoiser and water (2026-12-27)
+
+One AO ray and one sun ray per pixel are filtered SVGF-style, on the lighting only, so textures and edges stay sharp.
+
+1. Opaque pass (`scene.wgsl fs_gbuf`): noisy irradiance, `base` (albedo / PI, with bumps and normal maps folded in), `add` (emission and fog), geometric normal + view depth. Final colour = `base * light + add`.
+2. `denoise.wgsl`: reproject the light (rejected by normal and depth, clamped to the new frame's neighbourhood so moving things leave no shadow trails, variance from luminance moments), 4 a-trous passes (steps 1, 2, 4, 8; 3x3 taps; pixels with no variance are skipped), then resolve.
+3. Water, translucent and additive surfaces are drawn over the result against the same depth; their light is not filtered.
+
+Samples are interleaved gradient noise in screen space plus the R2 sequence over frames.
+
+The sea is the current `water.ts` look with gradient noise and five directional waves; value noise is left only in `cloud()`, which must match `CLOUD_GLSL`.
+
+Testing: `GRIDTOWN_RT_SHOT=<path>` writes the final image (PPM) at frame `GRIDTOWN_RT_SHOT_FRAME` (default 120) and again 16 frames later (`<path>.2`, same jitter, so differences are noise or movement).
+
 ## Parity pass (protocol v2, shading, HDR post)
 
-- Wire protocol v2, described below (UVs, `rt_tex`, 28-float instances, full/delta frames, point lights). TS tests: `tests/native-rt.test.ts`; shader validation: `cargo test` (naga → MSL for `scene.wgsl` and `post.wgsl`).
+- Wire protocol v2, described below (UVs, `rt_tex`, 28-float instances, full/delta frames, point lights). TS tests: `tests/native-rt.test.ts`; shader validation: `cargo test` (naga → MSL for `scene.wgsl`, `denoise.wgsl` and `post.wgsl`).
 - `scene.wgsl`: hash-noise port of `surface.ts` detail + snow, linear fog, point lights (≤4 shadow rays), `water.ts` sea port with one reflection ray. Outputs linear HDR.
-- `post.wgsl`: temporal accumulation (0.9 history, 3x3 clamp, reprojection from the scene depth), 4-mip bloom, `postfx.ts` composite, exposure + Khronos Neutral.
+- `post.wgsl`: temporal anti-aliasing (0.9 history, 3x3 clamp, reprojection from the scene depth), 4-mip bloom, `postfx.ts` composite, exposure + Khronos Neutral.
 - 1 sun-shadow + 1 AO ray per pixel per frame (accumulated). ~42 FPS at 2x HiDPI on M5 Pro (was ~23).
 - Stars, sea depth, bloom gain and point-light shadows were closed in the Performance pass below.
 
 ## Performance
 
-Measure with `GRIDTOWN_RT_TIMING=1` (Rust logs every 60 frames: CPU parse, upload + TLAS, surface acquire, encode + submit, whole `rt_frame`, call interval; GPU scene pass from timestamp queries and submit-to-done wall time on one sampled frame; JS pack cost and `rt_frame` round trip via `rt_log`). Run the bundled app directly, in the background, and kill it after ~15 s. `localStorage['grid-town:rt-timing']` turns on the JS line alone (browser console).
+Measure with `GRIDTOWN_RT_TIMING=1` (Rust logs every 60 frames: CPU parse, upload + TLAS, surface acquire, encode + submit, whole `rt_frame`, call interval; GPU scene (opaque) pass from timestamp queries, often 0 on Metal, and submit-to-done wall time of one sampled frame on an idle queue; JS pack cost and `rt_frame` round trip via `rt_log`). Run the bundled app directly, in the background, and kill it after ~15 s. `localStorage['grid-town:rt-timing']` turns on the JS line alone (browser console).
 
 Measured on M5 Pro, 2880x1800, island behind the title screen (the display is 60 Hz, so intervals cap at 16.7 ms):
 
@@ -156,7 +170,7 @@ Measured on M5 Pro, 2880x1800, island behind the title screen (the display is 60
 What the numbers showed: CPU and IPC were never the limit (parse 0.03 ms, upload + TLAS 0.3 ms, JS pack under 1 ms); the GPU scene pass was. Skipping work in the shader (temporary mask, removed) gave: AO ray 3.5 ms, sun ray 2.3 ms, surface noise 3.2 ms, sea 2.8 ms, point lights 0 ms (daytime), everything skipped 7.5 ms. Turning 4x MSAA off took the full shader from 21.2 ms to 6.6 ms: the fragment work, rays included, ran far more often than once per pixel with MSAA on this GPU (many small triangles; per-triangle shading at edges), so it was the dominant cost, not the rays themselves.
 
 Changes kept:
-- **No MSAA, temporal jitter instead.** Colour and depth are single-sample; `scene.wgsl` jitters clip xy by a Halton offset, `post.wgsl` already accumulates with 0.9 history.
+- **No MSAA, temporal jitter instead.** Colour and depth are single-sample; `scene.wgsl` jitters clip xy by a Halton offset, `post.wgsl` accumulates it with 0.9 history.
 - **Resolution setting.** JS sends `min(dpr, renderScale) / dpr` in uniform 103; the scene, history and bloom targets are that fraction of the surface and the composite samples the history with a linear filter. The remaining GPU time is mostly geometry (about 5 ms with all fragment work removed), so lowering the scale buys little on this scene, but it follows the WebGL setting.
 - **Point lights.** One shadow ray per pixel, for a light picked in proportion to its contribution; the estimate is `total - c_k / p_k` when that ray is blocked (unbiased, exact for one dominant light). Was up to 4 rays plus a loop over every light. Not measurable by day (no lights on); it matters at night.
 - **Sea writes depth** (three.js's transparent sea does too), so the temporal pass reprojects it with real depth instead of rotation only.

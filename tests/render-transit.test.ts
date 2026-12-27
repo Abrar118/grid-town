@@ -3,7 +3,7 @@ import type { BridgeType, Hex } from '../src/core/types';
 import { SeaLinks, deckDistance, deckLine, deckPoint, hexLineBetween, stepDelay } from '../src/render/bridges';
 import { hexToWorld, keyOf, mulberry32 } from '../src/render/hex';
 import { makeMats } from '../src/render/materials';
-import { Transit, advance, buildNetwork, maglevHeight, maglevTrack, spawnRider, trackPoint, type NetBridge, type TransitScene } from '../src/render/transit';
+import { Transit, advance, buildNetwork, flyoverEnds, maglevHeight, maglevTrack, spawnRider, trackPoint, type NetBridge, type TransitScene } from '../src/render/transit';
 
 const flat = (): number => 0.4;
 const hex = (q: number, r: number): Hex => ({ q, r });
@@ -210,5 +210,115 @@ describe('Transit', () => {
     t.sync(scene);
     expect(t.group.children[0].children.length).toBe(0);
     mats.dispose();
+  });
+});
+
+describe('both ways onto a double bridge', () => {
+  const bridges: NetBridge[] = [{ from: FROM, to: TO, type: 'double' }];
+  const keys = (list: Hex[]): string[] => list.map((h) => keyOf(h.q, h.r)).sort();
+  const nets = (roads: Hex[], rails: Hex[], links = bridges) => {
+    const over = flyoverEnds(links, roads, rails);
+    return { over, road: buildNetwork('road', roads, links, flat, new Set(), over), rail: buildNetwork('rail', rails, links, flat, new Set(), over) };
+  };
+  const at = (net: ReturnType<typeof buildNetwork>, h: Hex) => net.nodes.find((n) => n.id === keyOf(h.q, h.r))!;
+  const joined = (net: ReturnType<typeof buildNetwork>, a: Hex, b: Hex): void => {
+    expect(at(net, a).comp).toBeGreaterThanOrEqual(0);
+    expect(at(net, a).comp).toBe(at(net, b).comp);
+  };
+  const westRoad = [hex(-2, 0), hex(-1, 0)];
+  const westRail = [hex(-2, 2), hex(-1, 1)];
+  const eastRoad = [hex(10, 4), hex(9, 4)];
+  const eastRail = [hex(8, 6), hex(8, 5)];
+  /** Ground plus the upper deck: where the flyover runs. */
+  const HIGH = 0.4 + 0.07 + 0.42;
+
+  it('connects road to road and rail to rail, whatever is on the end hex', () => {
+    for (const [name, onFrom, onTo] of [['road on the end', 'road', 'road'], ['rail on the end', 'rail', 'rail'], ['empty end', '', '']] as const) {
+      const roads = [...westRoad, ...eastRoad, ...(onFrom === 'road' ? [FROM] : []), ...(onTo === 'road' ? [TO] : [])];
+      const rails = [...westRail, ...eastRail, ...(onFrom === 'rail' ? [FROM] : []), ...(onTo === 'rail' ? [TO] : [])];
+      // with rail on the end the road stops beside it, and the other way round
+      const { over, road, rail } = nets(roads, rails);
+      expect(keys(over), name).toEqual(keys([FROM, TO]));
+      joined(road, hex(-2, 0), hex(10, 4));
+      joined(rail, hex(-2, 2), hex(8, 6));
+      for (const h of [FROM, TO]) {
+        expect(at(road, h).y, name).toBeCloseTo(0.43);
+        expect(at(rail, h).y, name).toBeCloseTo(HIGH);
+      }
+    }
+  });
+
+  it('leaves the single cases as they were', () => {
+    for (const [roads, rails] of [
+      [[...westRoad, FROM, TO, ...eastRoad], []],
+      [[], [...westRail, FROM, TO, ...eastRail]],
+      [[hex(-3, 0)], [hex(12, 4)]],
+    ]) {
+      const { over, road, rail } = nets(roads, rails);
+      expect(over).toEqual([]);
+      expect(road).toEqual(buildNetwork('road', roads, bridges, flat));
+      expect(rail).toEqual(buildNetwork('rail', rails, bridges, flat));
+    }
+    // a building on the end, or another kind of bridge, changes nothing
+    expect(flyoverEnds(bridges, [FROM], [hex(-1, 1)], (k) => k === keyOf(0, 0))).toEqual([]);
+    expect(flyoverEnds([{ from: FROM, to: TO, type: 'road' }], [FROM], [hex(-1, 1)])).toEqual([]);
+  });
+
+  it('works where two double bridges meet on one hex', () => {
+    const next = hex(16, 4);
+    const chain: NetBridge[] = [...bridges, { from: TO, to: next, type: 'double' }];
+    const { over, road, rail } = nets([...westRoad, FROM, TO, hex(17, 4)], [...westRail, hex(8, 5), hex(16, 5)], chain);
+    expect(keys(over)).toEqual(keys([FROM, TO, next]));
+    joined(road, hex(-2, 0), hex(17, 4));
+    joined(rail, hex(-2, 2), hex(16, 5));
+    joined(rail, hex(-2, 2), hex(8, 5));
+  });
+
+  it('sends trains and cars smoothly over, the train well above the road', () => {
+    const rng = mulberry32(5);
+    const { road, rail } = nets([...westRoad, FROM, ...eastRoad], [...westRail, ...eastRail, TO]);
+    for (const [net, lane, length] of [[road, 0.1, 0], [rail, 0, 2]] as const) {
+      const start = net.nodes.findIndex((n) => n.id === (lane ? '-2,0' : '-2,2'));
+      const r = spawnRider(net, start, net.nodes[start].links[0], { lane, length, speed: 1 }, rng);
+      let last = r.trail.at(r.s, { x: 0, y: 0, z: 0 });
+      let crossed = 0;
+      for (let i = 0; i < 4000; i++) {
+        advance(net, r, 1 / 30, rng);
+        const p = r.trail.at(r.flip ? r.s - r.length : r.s, { x: 0, y: 0, z: 0 });
+        expect(Math.hypot(p.x - last.x, p.z - last.z)).toBeLessThan(0.09);
+        expect(Math.abs(p.y - last.y)).toBeLessThan(0.03);
+        expect(p.y).toBeGreaterThan(0.42);
+        if (!lane) for (const h of [FROM, TO]) {
+          const c = hexToWorld(h.q, h.r);
+          if (Math.hypot(p.x - c.x, p.z - c.z) < 0.25) expect(p.y).toBeGreaterThan(HIGH - 0.08);
+        }
+        if (p.x > hexToWorld(TO.q, TO.r).x) crossed++;
+        last = p;
+      }
+      expect(crossed).toBeGreaterThan(0);
+    }
+  });
+
+  it('draws ramps with pillars and ends a lone track at the station', () => {
+    const mats = makeMats();
+    const t = new Transit(mats);
+    const scene: TransitScene = {
+      roads: [...westRoad, ...eastRoad], rails: [FROM, ...eastRail, TO], tainted: [], bridges, maglevs: [],
+      building: (k) => (k === keyOf(-1, 1) ? 'railstation' : undefined),
+      cell: (k) => {
+        const [q, r] = k.split(',').map(Number);
+        return { ...hexToWorld(q, r), topY: 0.4, lift: 0, sink: 0 };
+      },
+    };
+    t.sync(scene);
+    expect(t.traffic.trains).toBeGreaterThan(0);
+    for (let i = 0; i < 200; i++) t.update(0.05, i * 0.05, 0);
+    t.dispose();
+    mats.dispose();
+    const over = flyoverEnds(bridges, scene.roads, scene.rails);
+    const rail = buildNetwork('rail', scene.rails, bridges, flat, new Set([keyOf(-1, 1)]), over);
+    const end = rail.nodes.find((n) => n.id.startsWith(`${keyOf(0, 0)}|`))!;
+    expect(end.y).toBeCloseTo(0.4 + 0.058);
+    expect(rail.stubs.filter((s) => s.base && s.rise < -0.05).length).toBeGreaterThanOrEqual(2);
   });
 });
