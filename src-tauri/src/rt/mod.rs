@@ -66,6 +66,8 @@ struct Target {
     hist: usize,
     bloom: bool,
     pipeline: wgpu::RenderPipeline,
+    /// Fullscreen deferred lighting pass (scene.wgsl fs_light).
+    light_pipe: wgpu::RenderPipeline,
     /// Alpha-blended, depth written (as three.js does for the transparent sea): water.
     water: wgpu::RenderPipeline,
     /// Alpha-blended, no depth write: translucent materials.
@@ -138,7 +140,8 @@ struct Post {
     upscaler: Option<upscale::Upscaler>,
     /// Ping-pong anti-aliasing history.
     hist: [View; 2],
-    /// G-buffer of the opaque pass (scene.wgsl fs_gbuf). `light` is also a denoiser scratch target.
+    /// G-buffer of the opaque pass (scene.wgsl fs_gbuf) and the deferred light target (fs_light).
+    /// `light` is also a denoiser scratch target.
     light: View,
     base: View,
     add: View,
@@ -148,6 +151,8 @@ struct Post {
     /// Denoiser: accumulated light + variance, and the first filter level (next frame's history).
     accum: View,
     filtered: View,
+    /// Group 1 for fs_light (nd, depth, base); indexed by this frame's ping-pong slot.
+    light_bind: [Group; 2],
     /// Groups for denoise.wgsl; the outer index is this frame's ping-pong slot.
     reproject: [Group; 2],
     atrous: [[Group; 4]; 2],
@@ -165,6 +170,8 @@ struct Post {
 struct PostPipes {
     full: wgpu::BindGroupLayout,
     basic: wgpu::BindGroupLayout,
+    /// Group 1 layout for scene.wgsl fs_light (bindings 3=nd, 4=depth, 5=base).
+    light_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     temporal: wgpu::RenderPipeline,
     /// denoise.wgsl: temporal accumulation of the ray-traced light, the edge-aware filter levels, resolve.
@@ -196,7 +203,7 @@ fn timing_on() -> bool {
 const TIMING_EVERY: u32 = 60;
 /// The stretches of a frame the GPU is timed over, in order. A timestamp ends each one and one more starts
 /// the first; passes overlap on a tiled GPU, so each is the time it added. MetalFX is timed on its own.
-const SPANS: [&str; 6] = ["gbuffer", "denoise", "forward", "temporal", "bloom", "composite"];
+const SPANS: [&str; 7] = ["gbuffer", "light", "denoise", "forward", "temporal", "bloom", "composite"];
 const STAMPS: u32 = SPANS.len() as u32 + 1;
 
 /// Is this the frame whose GPU times are read back (which stalls), one per log?
@@ -589,7 +596,14 @@ fn post_targets(g: &Gpu, p: &PostPipes, uniforms: [&wgpu::Buffer; 2], c: &wgpu::
         })
     });
     let resolve = group(&p.resolve, None, &[(7, &light), (8, &base), (9, &add)]);
-    Post { w, h, depth, hdr, motion, upscaler, hist, mips, temporal, composite, basic, light, base, add, nd, moments, accum, filtered, reproject, atrous, resolve }
+    let light_bind = [0, 1].map(|c: usize| {
+        d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("light"),
+            layout: &p.light_layout,
+            entries: &[tv(3, &nd[c]), tv(4, &depth[c]), tv(5, &base)],
+        })
+    });
+    Post { w, h, depth, hdr, motion, upscaler, hist, mips, temporal, composite, basic, light, base, add, nd, moments, accum, filtered, light_bind, reproject, atrous, resolve }
 }
 
 fn post_pipes(g: &Gpu, format: wgpu::TextureFormat) -> PostPipes {
@@ -612,6 +626,10 @@ fn post_pipes(g: &Gpu, format: wgpu::TextureFormat) -> PostPipes {
     });
     // Same binding numbers as `full`, so one shader serves both.
     let basic = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("post"), entries: &[entry(1, samp()), entry(2, float())] });
+    let light_layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("light"),
+        entries: &[entry(3, float()), entry(4, tex(false, wgpu::TextureSampleType::Depth)), entry(5, float())],
+    });
     let sampler = d.create_sampler(&wgpu::SamplerDescriptor {
         mag_filter: wgpu::FilterMode::Linear,
         min_filter: wgpu::FilterMode::Linear,
@@ -674,7 +692,7 @@ fn post_pipes(g: &Gpu, format: wgpu::TextureFormat) -> PostPipes {
     };
     let keep_motion = Some(wgpu::ColorTargetState { format: MOTION, blend: None, write_mask: wgpu::ColorWrites::empty() });
     let resolve = filter("fs_resolve", &[Some(HDR.into()), keep_motion], Some(untouched));
-    PostPipes { full, basic, sampler, temporal, reproject, atrous, resolve, prefilter, down, up, composite }
+    PostPipes { full, basic, light_layout, sampler, temporal, reproject, atrous, resolve, prefilter, down, up, composite }
 }
 
 /// Display-referred colour -> the linear HDR value that exposure + Neutral tone mapping maps back to it
@@ -774,17 +792,33 @@ fn target(g: &Gpu, surface: wgpu::Surface<'static>, config: wgpu::SurfaceConfigu
     let alpha = Some(wgpu::BlendState::ALPHA_BLENDING);
     let target = |blend| Some(wgpu::ColorTargetState { format: HDR, blend, write_mask: wgpu::ColorWrites::ALL });
     let base = Some(wgpu::ColorTargetState { format: BASE, blend: None, write_mask: wgpu::ColorWrites::ALL });
-    // Opaque surfaces fill the G-buffer (light, base, add, normal + depth); the rest draws into the HDR picture.
+    // Opaque surfaces fill the G-buffer (base, add, normal + depth, motion); fs_light traces light into `light`.
     let motion = |write_mask| Some(wgpu::ColorTargetState { format: MOTION, blend: None, write_mask });
     let (moves, stays) = (motion(wgpu::ColorWrites::ALL), motion(wgpu::ColorWrites::empty()));
-    let pipeline = make("fs_gbuf", &[target(None), base, target(None), target(None), moves.clone()], true);
+    let pipeline = make("fs_gbuf", &[base, target(None), target(None), moves.clone()], true);
+    let light_pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("light"),
+        bind_group_layouts: &[Some(&layout), Some(&pipes.light_layout)],
+        immediate_size: 0,
+    });
+    let light_pipe = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("light"),
+        layout: Some(&light_pl),
+        vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_full"), compilation_options: Default::default(), buffers: &[] },
+        fragment: Some(wgpu::FragmentState { module: &shader, entry_point: Some("fs_light"), compilation_options: Default::default(), targets: &[target(None)] }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    });
     // The sea writes depth, so it writes motion too; see-through things keep the motion of what is behind.
-    let water = make("fs", &[target(alpha), moves], true);
+    let water = make("fs_water", &[target(alpha), moves], true);
     let (blended, additive) = (make("fs", &[target(alpha), stays.clone()], false), make("fs", &[target(Some(add)), stays], false));
     let [r, gr, b] = untone([0.10, 0.32, 0.42], 1.0);
     let clear = wgpu::Color { r: r as f64, g: gr as f64, b: b as f64, a: 1.0 };
     Target {
-        surface, config, post, pipes, hist: 0, bloom: false, pipeline, water, blended, additive, slots, un, prev: Vec::new(), moved: false, gens: (0, 0), layout,
+        surface, config, post, pipes, hist: 0, bloom: false, pipeline, light_pipe, water, blended, additive, slots, un, prev: Vec::new(), moved: false, gens: (0, 0), layout,
         clear, cpu: Vec::new(), runs: Vec::new(),
         prev_vp: [0.0; 16], prev_cam: [0.0; 3], history: false, frame: 0, scale: 1.0, factor: 1.0, reset: true, jitter: [0.0; 2], timing: timing_on().then(|| Timing::new(g)),
     }
@@ -1025,7 +1059,7 @@ fn put(un: &mut [u8], at: usize, v: &[f32]) {
 }
 
 /// One frame. Body: u32 magic, total instances, patch or instance count, light count; clear rgba;
-/// the 39-vec4 uniform block; lights (pos+radius, colour); then all instances (MAGIC_FULL) or
+/// the 40-vec4 uniform block; lights (pos+radius, colour); then all instances (MAGIC_FULL) or
 /// patches of (u32 slot, instance record) (MAGIC_DELTA).
 #[tauri::command]
 pub fn rt_frame(request: tauri::ipc::Request<'_>) -> Result<(), String> {
@@ -1309,17 +1343,30 @@ fn draw(t: &mut Target, g: &Gpu) {
         // The background is all `add`: no light on it, so it comes out as the clear colour.
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("gbuffer"),
-            color_attachments: &[attach(&p.light, zero), attach(&p.base, zero), attach(&p.add, wgpu::LoadOp::Clear(t.clear)), attach(&p.nd[cur], zero), attach(&p.motion[cur], zero)],
+            color_attachments: &[attach(&p.base, zero), attach(&p.add, wgpu::LoadOp::Clear(t.clear)), attach(&p.nd[cur], zero), attach(&p.motion[cur], zero)],
             depth_stencil_attachment: depth(wgpu::LoadOp::Clear(1.0)),
             timestamp_writes: stamp(Some(0), Some(1)),
             ..Default::default()
         });
         draw_runs(t, g, &mut pass, &t.slots[cur], true, &seen);
     }
+    {
+        // Light each visible opaque pixel once using the G-buffer.
+        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("light"),
+            color_attachments: &[attach(&p.light, zero)],
+            timestamp_writes: stamp(None, Some(2)),
+            ..Default::default()
+        });
+        pass.set_pipeline(&t.light_pipe);
+        pass.set_bind_group(0, &t.slots[cur].bind, &[]);
+        pass.set_bind_group(1, &p.light_bind[cur], &[]);
+        pass.draw(0..3, 0..1);
+    }
     // Denoise the light, then put colour and light together.
     fullscreen(&mut enc, &[&p.accum, &p.moments[cur]], &pp.reproject, &p.reproject[cur], false, None);
     for (k, to) in [&p.filtered, &p.light, &p.accum, &p.light].into_iter().enumerate() {
-        fullscreen(&mut enc, &[to], &pp.atrous[k], &p.atrous[cur][k], false, stamp(None, (k == 3).then_some(2)));
+        fullscreen(&mut enc, &[to], &pp.atrous[k], &p.atrous[cur][k], false, stamp(None, (k == 3).then_some(3)));
     }
     {
         // Resolve the lit opaque picture, then water, translucent and additive surfaces on top of it.
@@ -1327,7 +1374,7 @@ fn draw(t: &mut Target, g: &Gpu) {
             label: Some("forward"),
             color_attachments: &[attach(&p.hdr[cur], wgpu::LoadOp::Clear(wgpu::Color::BLACK)), attach(&p.motion[cur], wgpu::LoadOp::Load)],
             depth_stencil_attachment: depth(wgpu::LoadOp::Load),
-            timestamp_writes: stamp(None, Some(3)),
+            timestamp_writes: stamp(None, Some(4)),
             ..Default::default()
         });
         pass.set_pipeline(&pp.resolve);
@@ -1346,7 +1393,7 @@ fn draw(t: &mut Target, g: &Gpu) {
         done.extend(own); // DLSS's own buffer: it has to run right after `raw`
         enc = g.device.create_command_encoder(&Default::default());
     } else {
-        fullscreen(&mut enc, &[&p.hist[cur]], &pp.temporal, &p.temporal[t.hist], false, stamp(None, Some(4)));
+        fullscreen(&mut enc, &[&p.hist[cur]], &pp.temporal, &p.temporal[t.hist], false, stamp(None, Some(5)));
     }
     t.reset = false;
     if t.bloom {
@@ -1355,10 +1402,10 @@ fn draw(t: &mut Target, g: &Gpu) {
             fullscreen(&mut enc, &[&p.mips[k]], &pp.down, &p.basic[2 + k - 1], false, None);
         }
         for k in (0..BLOOM_LEVELS - 1).rev() {
-            fullscreen(&mut enc, &[&p.mips[k]], &pp.up, &p.basic[2 + k + 1], true, stamp(None, (k == 0).then_some(5)));
+            fullscreen(&mut enc, &[&p.mips[k]], &pp.up, &p.basic[2 + k + 1], true, stamp(None, (k == 0).then_some(6)));
         }
     }
-    fullscreen(&mut enc, &[&view], &pp.composite, &p.composite[cur], false, stamp(None, Some(6)));
+    fullscreen(&mut enc, &[&view], &pp.composite, &p.composite[cur], false, stamp(None, Some(7)));
     t.hist = cur;
     if sample {
         let _ = g.device.poll(wgpu::PollType::wait_indefinitely()); // drain, so the wait below is this frame alone
@@ -1679,7 +1726,7 @@ mod tests {
 
     #[test]
     fn scene_wgsl_compiles() {
-        compiles(include_str!("scene.wgsl"), &["vs", "fs", "fs_gbuf"]);
+        compiles(include_str!("scene.wgsl"), &["vs", "fs", "fs_water", "fs_gbuf", "vs_full", "fs_light"]);
     }
 
     #[test]

@@ -1,6 +1,7 @@
-// Raster passes that ray-trace soft sun shadows and short-range AO per pixel. Opaque surfaces (fs_gbuf)
-// keep the noisy light apart from their colour so denoise.wgsl can filter it; water and the rest (fs)
-// are drawn over the result.
+// Raster passes plus a fullscreen lighting pass (fs_light) that ray-traces soft sun shadows and short-range AO
+// once per visible opaque pixel. Opaque surfaces (fs_gbuf) write base, add, normal/depth and motion without
+// tracing; fs_light writes the noisy light for denoise.wgsl; water (fs_water) and translucent/additive
+// surfaces (fs) are drawn over the result.
 enable wgpu_ray_query;
 
 // Lights follow three.js: colour x intensity, Lambert = albedo / PI. Output is linear HDR (no exposure or
@@ -36,6 +37,10 @@ struct Grid { at: vec4<f32>, cells: array<vec4<u32>> }; // at: origin x, z, cell
 @group(1) @binding(0) var tex: texture_2d<f32>;
 @group(1) @binding(1) var samp: sampler;
 @group(1) @binding(2) var normal_tex: texture_2d<f32>;
+// G-buffer inputs for fs_light (separate pipeline layout, same group 1 slot).
+@group(1) @binding(3) var g_nd: texture_2d<f32>;
+@group(1) @binding(4) var g_depth: texture_depth_2d;
+@group(1) @binding(5) var g_base: texture_2d<f32>;
 
 // One ray each per frame: denoise.wgsl averages them over time and neighbouring pixels.
 const SHADOW_RAYS: u32 = 1u;
@@ -435,10 +440,11 @@ fn water(i: VOut, depth: f32, fw: f32) -> vec4<f32> {
   return vec4<f32>(fogged(col, depth), alpha);
 }
 
-// A shaded pixel before fog: colour = base * light + add. light is the noisy ray-traced irradiance and
-// n the geometric normal. The sea (kind 5) comes back finished: add is its fogged colour.
-struct Surf { base: vec3<f32>, light: vec3<f32>, add: vec3<f32>, alpha: f32, n: vec3<f32>, depth: f32 };
+// A shaded surface before fog and lighting: colour = base * light + add. n is the geometric normal.
+// Unlit kinds (>= 6) come back finished: base is 0 and add holds the colour. The sea uses fs_water instead.
+struct Surf { base: vec3<f32>, add: vec3<f32>, alpha: f32, n: vec3<f32>, depth: f32 };
 
+// Surface part: textures, normal maps, detail noise, snow, relief, pond and emissive (needs derivatives/varyings).
 fn shade(i: VOut) -> Surf {
   // Derivatives and implicit-LOD sampling stay in uniform control flow, before any branch.
   let kind = u32(i.info.z + 0.5);
@@ -461,10 +467,6 @@ fn shade(i: VOut) -> Surf {
   let depth = 1.0 / i.clip.w; // view-space depth, as THREE's vFogDepth
   var ng = normalize(i.nrm);
   if (dot(ng, u.cam.xyz - i.world) < 0.0) { ng = -ng; } // double-sided faces
-  if (kind == 5u) {
-    let w = water(i, depth, fw);
-    return Surf(vec3<f32>(0.0), vec3<f32>(0.0), w.rgb, w.a, ng, depth);
-  }
   var albedo = i.col * t.rgb;
   var alpha = i.alpha * t.a;
   if (is_ground) {
@@ -475,10 +477,10 @@ fn shade(i: VOut) -> Surf {
   if (kind >= 6u) { // unlit: 6 tone mapped, 7 raw
     // Raw glows are stored pre-exposure so the composite's exposure cancels out.
     let c = select(albedo, albedo / max(u.fog.w, 0.001), kind == 7u);
-    return Surf(vec3<f32>(0.0), vec3<f32>(0.0), c, alpha, ng, depth);
+    return Surf(vec3<f32>(0.0), c, alpha, ng, depth);
   }
+  if (u.sun.w > 0.5) { return Surf(vec3<f32>(1.0), vec3<f32>(0.0), 1.0, ng, depth); }
   var n = ng;
-  let o = i.world + ng * 0.01;
 
   if (is_ground && up_facing) { n = normalize(n + vec3<f32>(nm.x, 0.0, -nm.y) * 0.8); }
   if ((flags & FLAG_NORMAL_MAP) != 0u) {
@@ -501,7 +503,26 @@ fn shade(i: VOut) -> Surf {
   }
   albedo = mix(albedo, vec3<f32>(0.94, 0.97, 1.0), smoothstep(0.35, 0.7, n.y) * u.sky.w * i.snow);
 
-  let r = sample2(i.clip.xy);
+  let ndl = max(dot(ng, u.sun.xyz), 0.0);
+  let sun = u.sun_col.rgb * (1.0 - cloud(i.world.xz));
+  let hemi = mix(u.ground.rgb, u.sky.rgb, 0.5 * ng.y + 0.5);
+  // Bumps and normal maps are exact, not noisy: they go into the colour, out of the denoiser's way.
+  let bumped = mix(u.ground.rgb, u.sky.rgb, 0.5 * n.y + 0.5) + sun * select(0.0, max(dot(n, u.sun.xyz), 0.0), ndl > 0.0);
+  let relief = clamp(bumped / max(hemi + sun * ndl, vec3<f32>(0.001)), vec3<f32>(0.5), vec3<f32>(1.6));
+  var base = albedo * relief / PI;
+  var add = i.emis;
+  if ((flags & FLAG_POND) != 0u) {
+    let p = pond(i.emis, i.world, i.local);
+    base *= p.mul;
+    add = p.add;
+  }
+  return Surf(base, add, alpha, ng, depth);
+}
+
+// Noisy ray-traced irradiance at a world point: hemi * ao + sun * ndl * lit + point lights.
+fn light_at(world: vec3<f32>, ng: vec3<f32>, px: vec2<f32>) -> vec3<f32> {
+  let o = world + ng * 0.01;
+  let r = sample2(px);
   let tbn = basis(ng);
 
   var ao = 0.0;
@@ -523,52 +544,68 @@ fn shade(i: VOut) -> Surf {
     }
     lit /= f32(SHADOW_RAYS);
   }
-  if (u.sun.w > 0.5) { return Surf(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(1.0 - ao, lit, ndl * 0.3), 1.0, ng, depth); }
-  let sun = u.sun_col.rgb * (1.0 - cloud(i.world.xz));
+  if (u.sun.w > 0.5) { return vec3<f32>(1.0 - ao, lit, ndl * 0.3); }
+  let sun = u.sun_col.rgb * (1.0 - cloud(world.xz));
   let hemi = mix(u.ground.rgb, u.sky.rgb, 0.5 * ng.y + 0.5);
   var light = hemi * ao + sun * ndl * lit;
-  if (u.post.w > 0.5) { light += point_lights(i.world, o, ng, fract(r.x + r.y + 0.5)); }
-  // Bumps and normal maps are exact, not noisy: they go into the colour, out of the denoiser's way.
-  let bumped = mix(u.ground.rgb, u.sky.rgb, 0.5 * n.y + 0.5) + sun * select(0.0, max(dot(n, u.sun.xyz), 0.0), ndl > 0.0);
-  let relief = clamp(bumped / max(hemi + sun * ndl, vec3<f32>(0.001)), vec3<f32>(0.5), vec3<f32>(1.6));
-  var base = albedo * relief / PI;
-  var add = i.emis;
-  if ((flags & FLAG_POND) != 0u) {
-    let p = pond(i.emis, i.world, i.local);
-    base *= p.mul;
-    add = p.add;
-  }
-  return Surf(base, light, add, alpha, ng, depth);
+  if (u.post.w > 0.5) { light += point_lights(world, o, ng, fract(r.x + r.y + 0.5)); }
+  return light;
 }
 
 struct GOut {
-  @location(0) light: vec4<f32>, @location(1) base: vec4<f32>, @location(2) add: vec4<f32>,
-  @location(3) nd: vec4<f32>, // geometric normal, view depth (0 = sky)
-  @location(4) motion: vec2<f32>,
+  @location(0) base: vec4<f32>, @location(1) add: vec4<f32>,
+  @location(2) nd: vec4<f32>, // geometric normal, view depth (0 = sky)
+  @location(3) motion: vec2<f32>,
 };
 // Where this surface was last frame minus where it is now, in texture coordinates.
 fn motion(i: VOut) -> vec2<f32> { return (i.before.xy / i.before.w - i.now.xy / i.now.w) * vec2<f32>(0.5, -0.5); }
 // Opaque pass: fog is split over base and add, so denoise.wgsl only has to compute base * light + add.
+// No rays are traced here; fs_light lights each visible pixel once.
 @fragment fn fs_gbuf(i: VOut) -> GOut {
   let s = shade(i);
   var f = smoothstep(u.sea_extra.y, u.sea_extra.z, s.depth); // THREE.Fog
   if (u.sun.w > 0.5) { f = 0.0; }
-  return GOut(vec4<f32>(s.light, 0.0), vec4<f32>(s.base * (1.0 - f), 0.0), vec4<f32>(mix(s.add, u.fog.rgb, f), 1.0), vec4<f32>(s.n, s.depth), motion(i));
+  return GOut(vec4<f32>(s.base * (1.0 - f), 0.0), vec4<f32>(mix(s.add, u.fog.rgb, f), 1.0), vec4<f32>(s.n, s.depth), motion(i));
 }
 
-// Water, translucent and additive surfaces, over the denoised picture (their own light is not filtered).
+@vertex fn vs_full(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+  let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u)); // one oversized triangle
+  return vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
+}
+
+// Deferred lighting pass: rebuilds world position from the depth buffer and traces once per visible opaque pixel.
+@fragment fn fs_light(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+  let p = vec2<i32>(pos.xy);
+  let nd = textureLoad(g_nd, p, 0);
+  if (nd.w <= 0.0) { return vec4<f32>(0.0); }
+  if (all(textureLoad(g_base, p, 0).rgb == vec3<f32>(0.0))) { return vec4<f32>(0.0); }
+  let size = vec2<f32>(textureDimensions(g_nd));
+  let j = u.upscale.xy;
+  let uv = pos.xy / size;
+  let hit = uv - vec2<f32>(j.x, -j.y) / size;
+  let d = textureLoad(g_depth, p, 0);
+  let w4 = u.inv_vp * vec4<f32>(hit.x * 2.0 - 1.0, 1.0 - hit.y * 2.0, d * 2.0 - 1.0, 1.0); // GL clip z
+  return vec4<f32>(light_at(w4.xyz / w4.w, normalize(nd.xyz), pos.xy), 0.0);
+}
+
+// Translucent and additive surfaces, over the denoised picture (their own light is not filtered).
 // Only the water pipeline writes the motion.
 struct Over { @location(0) color: vec4<f32>, @location(1) motion: vec2<f32> };
 @fragment fn fs(i: VOut) -> Over {
   let s = shade(i);
   let kind = u32(i.info.z + 0.5);
   var c: vec4<f32>;
-  if (kind == 5u) {
-    c = vec4<f32>(s.add, s.alpha);
-  } else if (u.sun.w > 0.5) {
-    c = vec4<f32>(s.add, 1.0);
+  if (kind >= 6u) {
+    c = select(finish(s.add, s.alpha, u32(i.info.w + 0.5), s.depth), vec4<f32>(s.add, 1.0), u.sun.w > 0.5);
   } else {
-    c = finish(s.base * s.light + s.add, s.alpha, u32(i.info.w + 0.5), s.depth);
+    let light = light_at(i.world, s.n, i.clip.xy);
+    c = select(finish(s.base * light + s.add, s.alpha, u32(i.info.w + 0.5), s.depth), vec4<f32>(light, 1.0), u.sun.w > 0.5);
   }
   return Over(c, motion(i));
+}
+
+// The sea, with its own entry point so the other surfaces do not carry its code.
+@fragment fn fs_water(i: VOut) -> Over {
+  let fw = max(length(dpdx(i.world)), length(dpdy(i.world))) * u.upscale.z;
+  return Over(water(i, 1.0 / i.clip.w, fw), motion(i));
 }

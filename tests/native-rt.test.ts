@@ -42,6 +42,28 @@ describe('packGeometry', () => {
     expect(Array.from(new Uint32Array(buf, 0, 3))).toEqual([1, 6, 6]);
     expect(Array.from(new Uint32Array(buf, 12 + 6 * 44, 6))).toEqual([0, 1, 2, 3, 4, 5]);
   });
+
+  it('replaces a subdivided flat sea plane with a 2-triangle quad keeping bounds, normal and winding', () => {
+    const sea = new THREE.PlaneGeometry(500, 500, 16, 16);
+    sea.rotateX(-Math.PI / 2);
+    sea.computeBoundingBox();
+    const q = N.waterQuad(sea);
+    const pos = q.getAttribute('position');
+    const nrm = q.getAttribute('normal');
+    const idx = q.index!;
+    expect(pos.count).toBe(4);
+    expect(idx.count).toBe(6);
+    q.computeBoundingBox();
+    q.boundingBox!.min.toArray().forEach((v, i) => expect(v).toBeCloseTo(sea.boundingBox!.min.getComponent(i), 5));
+    q.boundingBox!.max.toArray().forEach((v, i) => expect(v).toBeCloseTo(sea.boundingBox!.max.getComponent(i), 5));
+    for (let i = 0; i < 4; i++) expect([nrm.getX(i), nrm.getY(i), nrm.getZ(i)]).toEqual([0, 1, 0]);
+    for (let t = 0; t < 2; t++) {
+      const p0 = new THREE.Vector3().fromBufferAttribute(pos, idx.getX(t * 3));
+      const e1 = new THREE.Vector3().fromBufferAttribute(pos, idx.getX(t * 3 + 1)).sub(p0);
+      const e2 = new THREE.Vector3().fromBufferAttribute(pos, idx.getX(t * 3 + 2)).sub(p0);
+      expect(e1.cross(e2).normalize().y).toBeCloseTo(1, 5);
+    }
+  });
 });
 
 describe('packTexture', () => {

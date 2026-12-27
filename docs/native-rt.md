@@ -135,9 +135,10 @@ On the PC:
 
 One AO ray and one sun ray per pixel are filtered SVGF-style, on the lighting only, so textures and edges stay sharp.
 
-1. Opaque pass (`scene.wgsl fs_gbuf`): noisy irradiance, `base` (albedo / PI, with bumps and normal maps folded in), `add` (emission and fog), geometric normal + view depth. Final colour = `base * light + add`.
-2. `denoise.wgsl`: reproject the light (rejected by normal and depth, clamped to the new frame's neighbourhood so moving things leave no shadow trails, variance from luminance moments), 4 a-trous passes (steps 1, 2, 4, 8; 3x3 taps; pixels with no variance are skipped), then resolve.
-3. Water, translucent and additive surfaces are drawn over the result against the same depth; their light is not filtered.
+1. Opaque pass (`scene.wgsl fs_gbuf`): writes `base` (albedo / PI, with bumps and normal maps folded in), `add` (emission and fog), geometric normal + view depth, and motion, with no ray tracing.
+2. Lighting pass (`scene.wgsl fs_light`): one fullscreen pass that reads the G-buffer and traces one AO ray and one sun ray per visible opaque pixel. Final colour = `base * light + add`.
+3. `denoise.wgsl`: reproject the light (rejected by normal and depth, clamped to the new frame's neighbourhood so moving things leave no shadow trails, variance from luminance moments), 4 a-trous passes (steps 1, 2, 4, 8; 3x3 taps; pixels with no variance are skipped), then resolve.
+4. Water (`fs_water`), translucent and additive surfaces (`fs`) are drawn over the result against the same depth; their light is not filtered.
 
 Samples are interleaved gradient noise in screen space plus the R2 sequence over frames.
 
@@ -274,5 +275,8 @@ Added to the protocol; where this differs from the sections above, this is curre
 
 - Two frames are in flight, so what one frame writes must not be read by the frame before it. Uniforms, instance and light buffers, the TLAS, depth, HDR colour and motion all exist twice and take turns. Sharing them made the GPU run one frame at a time.
 - The raster passes skip instances whose box is outside the view. The TLAS keeps them, so off-screen things still cast shadows.
-- GPU ms per frame on an M5 Pro, offscreen, Performance: 5.7-6.8 at 2880x1800, 8.2-9.3 at 3600x2260 (fullscreen misses 120 fps). MetalFX itself is about 1 ms of that in the window and 2 ms fullscreen.
+- Opaque surfaces are lit in one fullscreen pass (`fs_light`) from the G-buffer, because tracing in the triangle pass lit each pixel several times.
+- Each kind of surface has only its own code in its shader (the sea uses `fs_water`).
+- The sea is 2 triangles.
+- GPU ms per frame on an M5 Pro, offscreen, Performance, for a town of 81 buildings: 4.7-4.8 at 2880x1800; at 3600x2260, 9.9 -> 6.9 by day and 10.4 -> 7.1 by night. MetalFX itself is about 1 ms of that in the window and 2 ms fullscreen.
 - Not done: turning off wgpu's loop and ray-query shader checks would save 4-8%, at the price of `unsafe` and undefined behaviour on a NaN ray.

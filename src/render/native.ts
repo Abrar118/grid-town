@@ -87,6 +87,21 @@ const WHITE = new THREE.Color(1, 1, 1);
 
 const hasVertexAlpha = (geo: THREE.BufferGeometry): boolean => geo.getAttribute('color')?.itemSize === 4 && !geo.getAttribute('uv');
 
+/** Replaces a level, up-facing sea plane with a 2-triangle quad from its bounding box. */
+export function waterQuad(geo: THREE.BufferGeometry): THREE.BufferGeometry {
+  if (!geo.boundingBox) geo.computeBoundingBox();
+  const { min, max } = geo.boundingBox!;
+  const y = (min.y + max.y) * 0.5;
+  const q = new THREE.BufferGeometry();
+  q.setAttribute('position', new THREE.Float32BufferAttribute([
+    min.x, y, min.z, min.x, y, max.z, max.x, y, max.z, max.x, y, min.z,
+  ], 3));
+  q.setAttribute('normal', new THREE.Float32BufferAttribute([0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0], 3));
+  q.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 0, 1, 1, 1, 1, 0], 2));
+  q.setIndex([0, 1, 2, 0, 2, 3]);
+  return q;
+}
+
 /** Packs a BufferGeometry into the `rt_geom` binary format: [id, verts, indices], pos, nrm, col, uv, indices. */
 export function packGeometry(id: number, geo: THREE.BufferGeometry): ArrayBuffer {
   const pos = geo.getAttribute('position');
@@ -512,7 +527,7 @@ export class NativeScene {
       const inst = mesh as THREE.InstancedMesh;
       if (inst.isInstancedMesh && inst.count <= 0) return;
 
-      const geoId = this.geometry(mesh.geometry);
+      const geoId = this.geometry(mesh.geometry, isWater);
       let texId = 0;
       let normalFlag = 0;
       const ground = GROUND.color.value ? (mat.userData?.gtGround as { layer?: number } | undefined) : undefined;
@@ -951,7 +966,7 @@ export class NativeScene {
   }
 
   /** Id for a geometry, uploading it (including UVs) the first time it is seen. */
-  private geometry(geo: THREE.BufferGeometry): number {
+  private geometry(geo: THREE.BufferGeometry, flat = false): number {
     const known = this.ids.get(geo);
     if (known) return known;
     const id = this.nextGeo++;
@@ -960,7 +975,7 @@ export class NativeScene {
       this.ids.delete(geo);
       void invoke?.('rt_drop', new Uint32Array([id]).buffer as unknown as Record<string, unknown>);
     });
-    const buf = packGeometry(id, geo);
+    const buf = packGeometry(id, flat ? waterQuad(geo) : geo);
     this.uploads.push(
       invoke!('rt_geom', buf as unknown as Record<string, unknown>).catch((e) => console.warn('rt_geom', e)),
     );
