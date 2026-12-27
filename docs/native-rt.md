@@ -46,7 +46,7 @@ Rewriting the 6.3k lines of `src/render` in Rust would be a huge job and would l
 
 Acceleration structures:
 - One BLAS per unique geometry, compacted once built.
-- One TLAS for all instances, rebuilt each frame with `PREFER_FAST_BUILD`. A few thousand instances costs well under 1 ms.
+- One TLAS for all instances, rebuilt with `PREFER_FAST_BUILD` when they change (one per frame slot). A few thousand instances costs about 1 ms of GPU time.
 
 ## Steps
 
@@ -155,7 +155,7 @@ Testing: `GRIDTOWN_RT_SHOT=<path>` writes the final image (PPM) at frame `GRIDTO
 
 ## Performance
 
-Measure with `GRIDTOWN_RT_TIMING=1` (Rust logs every 60 frames: CPU parse, upload + TLAS, surface acquire, encode + submit, whole `rt_frame`, call interval; GPU scene (opaque) pass from timestamp queries, often 0 on Metal, and submit-to-done wall time of one sampled frame on an idle queue; JS pack cost and `rt_frame` round trip via `rt_log`). Run the bundled app directly, in the background, and kill it after ~15 s. `localStorage['grid-town:rt-timing']` turns on the JS line alone (browser console).
+Measure with `GRIDTOWN_RT_TIMING=1` (Rust logs every 60 frames: CPU parse, upload + TLAS, surface acquire, encode + submit, whole `rt_frame`, call interval; GPU time of the TLAS build, each pass (timestamp queries, resolved after the frame has finished) and MetalFX, and submit-to-done wall time of one sampled frame on an idle queue; JS pack cost and `rt_frame` round trip via `rt_log`). Run the bundled app directly, in the background, and kill it after ~15 s. `localStorage['grid-town:rt-timing']` turns on the JS line alone (browser console).
 
 Measured on M5 Pro, 2880x1800, island behind the title screen (the display is 60 Hz, so intervals cap at 16.7 ms):
 
@@ -268,3 +268,10 @@ Added to the protocol; where this differs from the sections above, this is curre
 - Scene textures use a mip bias of log2(factor). The jitter cycle is 8 / factor² frames.
 - The framework is weak-linked, so the app still starts where it is missing. The command buffer for MetalFX is its own, submitted between wgpu's two.
 - Point lights are binned on the CPU into a 32 x 32 ground grid (`light_grid`), so a night pixel only loops over the lights that reach it. Same picture; at night it took Off from 20 to 15 ms.
+
+### Frame cost (2026-12-27)
+
+- Two frames are in flight, so what one frame writes must not be read by the frame before it. Uniforms, instance and light buffers, the TLAS, depth, HDR colour and motion all exist twice and take turns. Sharing them made the GPU run one frame at a time.
+- The raster passes skip instances whose box is outside the view. The TLAS keeps them, so off-screen things still cast shadows.
+- GPU ms per frame on an M5 Pro, offscreen, Performance: 5.7-6.8 at 2880x1800, 8.2-9.3 at 3600x2260 (fullscreen misses 120 fps). MetalFX itself is about 1 ms of that in the window and 2 ms fullscreen.
+- Not done: turning off wgpu's loop and ray-query shader checks would save 4-8%, at the price of `unsafe` and undefined behaviour on a NaN ray.

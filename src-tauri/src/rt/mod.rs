@@ -72,20 +72,16 @@ struct Target {
     blended: wgpu::RenderPipeline,
     /// One + One, no depth write: glows.
     additive: wgpu::RenderPipeline,
-    uniforms: wgpu::Buffer,
-    /// Point lights, `MAX_LIGHTS` slots, and which of them reach each ground cell (`light_grid`).
-    lights: wgpu::Buffer,
-    grid: wgpu::Buffer,
-    bind: wgpu::BindGroup,
-    instances: wgpu::Buffer,
+    /// What each ping-pong slot's frame draws from.
+    slots: [Slot; 2],
+    /// The last frame's uniforms, for redraws.
+    un: Vec<u8>,
     /// Each instance's matrix in the frame before, for motion vectors; `moved` while any of them differs.
-    prev: wgpu::Buffer,
+    prev: Vec<u8>,
     moved: bool,
+    /// Bumped when `cpu`, and when `prev`, change: a slot behind them is brought up to date before it draws.
+    gens: (u64, u64),
     layout: wgpu::BindGroupLayout,
-    /// Instances in the TLAS (see FLAG_TLAS_*); slots past `tlas_used` are cleared.
-    tlas: wgpu::Tlas,
-    tlas_used: usize,
-    tlas_cap: u32,
     clear: wgpu::Color,
     /// CPU copy of the instance records, patched by delta frames.
     cpu: Vec<u8>,
@@ -108,15 +104,36 @@ struct Target {
 type View = wgpu::TextureView;
 type Group = wgpu::BindGroup;
 
+/// The buffers one frame reads. There are two, taking turns, so preparing a frame never writes what the one
+/// before it is still being drawn from (that would make the GPU run one frame at a time).
+struct Slot {
+    uniforms: wgpu::Buffer,
+    /// Point lights, `MAX_LIGHTS` slots, and which of them reach each ground cell (`light_grid`).
+    lights: wgpu::Buffer,
+    grid: wgpu::Buffer,
+    instances: wgpu::Buffer,
+    prev: wgpu::Buffer,
+    /// Instances in the TLAS (see FLAG_TLAS_*); entries past `tlas_used` are cleared.
+    tlas: wgpu::Tlas,
+    tlas_used: usize,
+    tlas_cap: u32,
+    /// The scene's bind group.
+    bind: wgpu::BindGroup,
+    /// `Target::gens` as of what is in `instances` + `tlas`, and in `prev`.
+    gens: (u64, u64),
+}
+
 /// Size-dependent post targets, rebuilt on resize.
 struct Post {
     /// Render size.
     w: u32,
     h: u32,
-    /// Depth (sampled by the temporal pass for reprojection) and the linear HDR scene colour.
-    depth: View,
-    hdr: View,
-    motion: View,
+    /// Depth (sampled by the temporal pass for reprojection), the linear HDR scene colour and motion. Like
+    /// the uniforms, one per ping-pong slot: the upscaler (or temporal pass) of one frame still reads them
+    /// while the next frame draws, so sharing them would make the GPU run one frame at a time.
+    depth: [View; 2],
+    hdr: [View; 2],
+    motion: [View; 2],
     /// Present when upscaling: it replaces the temporal pass and writes `hist`, then at output size.
     upscaler: Option<upscale::Upscaler>,
     /// Ping-pong anti-aliasing history.
@@ -166,6 +183,9 @@ struct Geo {
     verts: u64,
     indices: u32,
     blas: Option<wgpu::Blas>,
+    /// Bounding box: centre and half size, for culling.
+    center: [f32; 3],
+    half: [f32; 3],
 }
 
 /// GRIDTOWN_RT_TIMING: log CPU / GPU frame costs every `TIMING_EVERY` frames.
@@ -174,6 +194,15 @@ fn timing_on() -> bool {
     *ON.get_or_init(|| std::env::var_os("GRIDTOWN_RT_TIMING").is_some())
 }
 const TIMING_EVERY: u32 = 60;
+/// The stretches of a frame the GPU is timed over, in order. A timestamp ends each one and one more starts
+/// the first; passes overlap on a tiled GPU, so each is the time it added. MetalFX is timed on its own.
+const SPANS: [&str; 6] = ["gbuffer", "denoise", "forward", "temporal", "bloom", "composite"];
+const STAMPS: u32 = SPANS.len() as u32 + 1;
+
+/// Is this the frame whose GPU times are read back (which stalls), one per log?
+fn sampled(t: &Target) -> bool {
+    t.timing.is_some() && t.frame % TIMING_EVERY == 1
+}
 
 /// Running sums (ms) between logs, plus GPU timestamp queries read back on the sampled frame.
 struct Timing {
@@ -184,16 +213,18 @@ struct Timing {
     n: u32,
     /// parse, upload + TLAS, acquire, encode + submit, whole rt_frame, interval between calls
     cpu: [f64; 6],
-    /// scene pass, submit -> done wall time of the whole frame on an idle queue, the upscaler's own command
+    /// TLAS build (submit -> done), whole frame (submit -> done on an idle queue), the upscaler's own command
     /// buffer (sampled frames only)
     gpu: [f64; 3],
+    /// GPU time per `SPANS` (sampled frames only)
+    spans: [f64; SPANS.len()],
 }
 
 impl Timing {
     fn new(g: &Gpu) -> Self {
-        let buf = |usage| g.device.create_buffer(&wgpu::BufferDescriptor { label: Some("timing"), size: 16, usage, mapped_at_creation: false });
+        let buf = |usage| g.device.create_buffer(&wgpu::BufferDescriptor { label: Some("timing"), size: STAMPS as u64 * 8, usage, mapped_at_creation: false });
         let qs = g.device.features().contains(wgpu::Features::TIMESTAMP_QUERY).then(|| {
-            g.device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("timing"), ty: wgpu::QueryType::Timestamp, count: 2 })
+            g.device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("timing"), ty: wgpu::QueryType::Timestamp, count: STAMPS })
         });
         Timing {
             qs,
@@ -203,6 +234,7 @@ impl Timing {
             n: 0,
             cpu: [0.0; 6],
             gpu: [0.0; 3],
+            spans: [0.0; SPANS.len()],
         }
     }
 }
@@ -471,15 +503,14 @@ fn view(g: &Gpu, w: u32, h: u32, format: wgpu::TextureFormat, usage: wgpu::Textu
         .create_view(&Default::default())
 }
 
-fn post_targets(g: &Gpu, p: &PostPipes, uniforms: &wgpu::Buffer, c: &wgpu::SurfaceConfiguration, scale: f32, factor: f32) -> Post {
+fn post_targets(g: &Gpu, p: &PostPipes, uniforms: [&wgpu::Buffer; 2], c: &wgpu::SurfaceConfiguration, scale: f32, factor: f32) -> Post {
     use wgpu::TextureUsages as T;
     let out = (((c.width as f32 * scale) as u32).max(1), ((c.height as f32 * scale) as u32).max(1));
     let upscaler = (factor < 1.0).then(|| upscale::Upscaler::new(&g.device, upscale::render_size(out, factor), out)).flatten();
     let (w, h) = if upscaler.is_some() { upscale::render_size(out, factor) } else { out };
     let rt = T::RENDER_ATTACHMENT | T::TEXTURE_BINDING;
-    let depth = view(g, w, h, DEPTH, rt);
-    let hdr = view(g, w, h, HDR, rt);
-    let motion = view(g, w, h, MOTION, rt);
+    let both = |format| [view(g, w, h, format, rt), view(g, w, h, format, rt)];
+    let (depth, hdr, motion) = (both(DEPTH), both(HDR), both(MOTION));
     // MetalFX writes its output from a compute shader.
     let hist_use = if upscaler.is_some() { rt | T::STORAGE_BINDING } else { rt };
     let hist = [view(g, out.0, out.1, HDR, hist_use), view(g, out.0, out.1, HDR, hist_use)];
@@ -512,18 +543,19 @@ fn post_targets(g: &Gpu, p: &PostPipes, uniforms: &wgpu::Buffer, c: &wgpu::Surfa
         wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(v) }
     }
     let sampler = wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&p.sampler) };
-    let full = |a: &View, b: &View| {
+    // `c`: the ping-pong slot of the frame that uses the group
+    let full = |c: usize, a: &View, b: &View| {
         d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &p.full,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() }, sampler.clone(), tv(2, a), tv(3, b), tv(4, &depth)],
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniforms[c].as_entire_binding() }, sampler.clone(), tv(2, a), tv(3, b), tv(4, &depth[c])],
         })
     };
     let basic = |a: &View| {
         d.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &p.basic, entries: &[sampler.clone(), tv(2, a)] })
     };
-    let temporal = [full(&hdr, &hist[0]), full(&hdr, &hist[1])];
-    let composite = [full(&hist[0], &mips[0]), full(&hist[1], &mips[0])];
+    let temporal = [full(1, &hdr[1], &hist[0]), full(0, &hdr[0], &hist[1])];
+    let composite = [full(0, &hist[0], &mips[0]), full(1, &hist[1], &mips[0])];
     let basic = hist.iter().chain(mips.iter()).map(basic).collect();
     // denoise.wgsl groups, by binding number (see its declarations).
     let group = |pipe: &wgpu::RenderPipeline, extra: Option<wgpu::BindGroupEntry>, views: &[(u32, &View)]| {
@@ -532,15 +564,15 @@ fn post_targets(g: &Gpu, p: &PostPipes, uniforms: &wgpu::Buffer, c: &wgpu::Surfa
         d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("denoise"), layout: &pipe.get_bind_group_layout(0), entries: &entries })
     };
     let reproject = [0, 1].map(|c: usize| {
-        let uniform = wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() };
-        group(&p.reproject, Some(uniform), &[(1, &light), (2, &nd[c]), (3, &nd[1 - c]), (4, &depth), (5, &filtered), (6, &moments[1 - c])])
+        let uniform = wgpu::BindGroupEntry { binding: 0, resource: uniforms[c].as_entire_binding() };
+        group(&p.reproject, Some(uniform), &[(1, &light), (2, &nd[c]), (3, &nd[1 - c]), (4, &depth[c]), (5, &filtered), (6, &moments[1 - c])])
     });
     // Filter chain: accum -> filtered -> light -> accum -> light (steps 1, 2, 4, 8).
     let from = [&accum, &filtered, &light, &accum];
     let atrous = [0, 1].map(|c: usize| {
         [0, 1, 2, 3].map(|k: usize| {
             let bilinear = wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::Sampler(&p.sampler) };
-            group(&p.atrous[k], Some(bilinear), &[(2, &nd[c]), (4, &depth), (7, from[k])])
+            group(&p.atrous[k], Some(bilinear), &[(2, &nd[c]), (4, &depth[c]), (7, from[k])])
         })
     });
     let resolve = group(&p.resolve, None, &[(7, &light), (8, &base), (9, &add)]);
@@ -643,24 +675,9 @@ fn untone(c: [f32; 3], exposure: f32) -> [f32; 3] {
 fn target(g: &Gpu, surface: wgpu::Surface<'static>, config: wgpu::SurfaceConfiguration) -> Target {
     let d = &g.device;
     let shader = d.create_shader_module(wgpu::include_wgsl!("scene.wgsl"));
-    let uniforms = d.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("uniforms"),
-        size: UNIFORM as u64,
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    let lights = d.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("lights"),
-        size: (MAX_LIGHTS * LIGHT) as u64,
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    let grid = d.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("light grid"),
-        size: GRID_BYTES as u64,
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
+    let buffer = |label, size: usize, usage| {
+        d.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: size as u64, usage: usage | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false })
+    };
     let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry { binding, visibility, ty, count: None };
     let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: None,
@@ -677,11 +694,19 @@ fn target(g: &Gpu, surface: wgpu::Surface<'static>, config: wgpu::SurfaceConfigu
     init[78] = 1.0;
     init[80..83].fill(1.0);
     init[158] = 1.0;
-    g.queue.write_buffer(&uniforms, 0, init.iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<_>>().as_slice());
+    let un: Vec<u8> = init.iter().flat_map(|f| f.to_le_bytes()).collect();
+    let slots = [0; 2].map(|_| {
+        let uniforms = buffer("uniforms", UNIFORM, wgpu::BufferUsages::UNIFORM);
+        g.queue.write_buffer(&uniforms, 0, &un);
+        let lights = buffer("lights", MAX_LIGHTS * LIGHT, wgpu::BufferUsages::STORAGE);
+        let grid = buffer("light grid", GRID_BYTES, wgpu::BufferUsages::STORAGE);
+        let tlas = new_tlas(g, 1);
+        let bind = bind_group(g, &layout, &uniforms, &tlas, &lights, &grid);
+        let (instances, prev) = (instance_buffer(g, 4), instance_buffer(g, 4));
+        Slot { uniforms, lights, grid, instances, prev, tlas, tlas_used: 0, tlas_cap: 1, bind, gens: (0, 0) }
+    });
     let pipes = post_pipes(g, config.format);
-    let post = post_targets(g, &pipes, &uniforms, &config, 1.0, 1.0);
-    let tlas = new_tlas(g, 1);
-    let bind = bind_group(g, &layout, &uniforms, &tlas, &lights, &grid);
+    let post = post_targets(g, &pipes, [&slots[0].uniforms, &slots[1].uniforms], &config, 1.0, 1.0);
     let attr = |format, loc| [wgpu::VertexAttribute { format, offset: 0, shader_location: loc }];
     let v3 = |loc| attr(wgpu::VertexFormat::Float32x3, loc);
     let (a0, a1, a2, a3) = (v3(0), v3(1), v3(2), attr(wgpu::VertexFormat::Float32x2, 3));
@@ -743,13 +768,11 @@ fn target(g: &Gpu, surface: wgpu::Surface<'static>, config: wgpu::SurfaceConfigu
     // The sea writes depth, so it writes motion too; see-through things keep the motion of what is behind.
     let water = make("fs", &[target(alpha), moves], true);
     let (blended, additive) = (make("fs", &[target(alpha), stays.clone()], false), make("fs", &[target(Some(add)), stays], false));
-    let instances = instance_buffer(g, 4);
-    let prev = instance_buffer(g, 4);
     let [r, gr, b] = untone([0.10, 0.32, 0.42], 1.0);
     let clear = wgpu::Color { r: r as f64, g: gr as f64, b: b as f64, a: 1.0 };
     Target {
-        surface, config, post, pipes, hist: 0, bloom: false, pipeline, water, blended, additive, uniforms, lights, grid, bind, instances, prev, moved: false, layout,
-        tlas, tlas_used: 0, tlas_cap: 1, clear, cpu: Vec::new(), runs: Vec::new(),
+        surface, config, post, pipes, hist: 0, bloom: false, pipeline, water, blended, additive, slots, un, prev: Vec::new(), moved: false, gens: (0, 0), layout,
+        clear, cpu: Vec::new(), runs: Vec::new(),
         prev_vp: [0.0; 16], prev_cam: [0.0; 3], history: false, frame: 0, scale: 1.0, factor: 1.0, reset: true, jitter: [0.0; 2], timing: timing_on().then(|| Timing::new(g)),
     }
 }
@@ -851,6 +874,33 @@ fn raw<'a>(request: &'a tauri::ipc::Request<'a>) -> Result<&'a [u8], String> {
     }
 }
 
+/// The box around `positions` (f32x3 each), as centre and half size.
+fn bounds(positions: &[u8]) -> ([f32; 3], [f32; 3]) {
+    let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+    for (i, v) in f32s(positions).enumerate() {
+        lo[i % 3] = lo[i % 3].min(v);
+        hi[i % 3] = hi[i % 3].max(v);
+    }
+    (std::array::from_fn(|k| (lo[k] + hi[k]) / 2.0), std::array::from_fn(|k| (hi[k] - lo[k]) / 2.0))
+}
+
+/// Whether a geometry's box, moved by the instance matrix `m` (column-major), may show on screen: false only
+/// when it is wholly outside one of the camera's clip planes. `vp` is the GL view-projection. Only the raster
+/// passes skip what is not in view; rays still hit it (build_tlas).
+fn in_view(vp: &[f32; 16], m: &[f32], center: [f32; 3], half: [f32; 3]) -> bool {
+    let c: [f32; 3] = std::array::from_fn(|i| m[i] * center[0] + m[4 + i] * center[1] + m[8 + i] * center[2] + m[12 + i]);
+    let e: [f32; 3] = std::array::from_fn(|i| m[i].abs() * half[0] + m[4 + i].abs() * half[1] + m[8 + i].abs() * half[2]);
+    let row = |i: usize| [vp[i], vp[4 + i], vp[8 + i], vp[12 + i]];
+    let w = row(3);
+    (0..6).all(|k| {
+        let r = row(k / 2);
+        let sign = if k % 2 == 0 { 1.0 } else { -1.0 };
+        // a hair wider than the screen, so the sub-pixel jitter cannot bring in something left out
+        let p: [f32; 4] = std::array::from_fn(|i| w[i] * 1.01 + sign * r[i]);
+        p[0] * c[0] + p[1] * c[1] + p[2] * c[2] + p[3] >= -(p[0].abs() * e[0] + p[1].abs() * e[1] + p[2].abs() * e[2])
+    })
+}
+
 /// Stores one geometry. Body: u32 id, u32 vertex count, u32 index count, then pos, nrm, col (f32x3),
 /// uv (f32x2) as separate arrays, then u32 indices.
 #[tauri::command]
@@ -907,7 +957,8 @@ pub fn rt_geom(request: tauri::ipc::Request<'_>) -> Result<(), String> {
         g.queue.submit([enc.finish()]);
         blas
     });
-    GEOS.lock().unwrap().get_or_insert_with(HashMap::new).insert(id, Geo { buf, verts, indices, blas });
+    let (center, half) = bounds(&b[12..12 + verts as usize * 12]);
+    GEOS.lock().unwrap().get_or_insert_with(HashMap::new).insert(id, Geo { buf, verts, indices, blas, center, half });
     Ok(())
 }
 
@@ -1020,7 +1071,7 @@ pub fn rt_frame(request: tauri::ipc::Request<'_>) -> Result<(), String> {
     if (scale - t.scale).abs() > 0.005 || (factor - t.factor).abs() > 0.005 {
         t.scale = scale;
         t.factor = factor;
-        t.post = post_targets(g, &t.pipes, &t.uniforms, &t.config, scale, factor);
+        t.post = post_targets(g, &t.pipes, [&t.slots[0].uniforms, &t.slots[1].uniforms], &t.config, scale, factor);
         t.history = false;
     }
     // JS leaves prev_vp, the debug flag, prev_cam, frame index, screen and jitter for us.
@@ -1047,7 +1098,9 @@ pub fn rt_frame(request: tauri::ipc::Request<'_>) -> Result<(), String> {
     t.jitter = if debug { [0.0; 2] } else { upscale::jitter(t.frame, used) };
     put(&mut un, 156, &[t.jitter[0], t.jitter[1], used, 0.0]);
     t.reset |= !t.history;
-    g.queue.write_buffer(&t.uniforms, 0, &un);
+    let cur = 1 - t.hist; // the slot this frame draws with
+    g.queue.write_buffer(&t.slots[cur].uniforms, 0, &un);
+    t.un = un;
     t.prev_vp.copy_from_slice(vp);
     t.prev_cam.copy_from_slice(cam);
     t.history = true;
@@ -1055,29 +1108,21 @@ pub fn rt_frame(request: tauri::ipc::Request<'_>) -> Result<(), String> {
 
     let t_parse = t0.elapsed();
     if nl > 0 {
-        g.queue.write_buffer(&t.lights, 0, &b[HEAD..body_at]);
-        g.queue.write_buffer(&t.grid, 0, &light_grid(&b[HEAD..body_at]));
+        g.queue.write_buffer(&t.slots[cur].lights, 0, &b[HEAD..body_at]);
+        g.queue.write_buffer(&t.slots[cur].grid, 0, &light_grid(&b[HEAD..body_at]));
     }
     if changed {
-        if t.cpu.len() as u64 > t.instances.size() {
-            t.instances = instance_buffer(g, (t.cpu.len() as u64).next_power_of_two());
-            t.prev = instance_buffer(g, (t.cpu.len() as u64).next_power_of_two());
-        }
         let runs = build_runs(&t.cpu);
-        let (prev, moved) = prev_mats(before.as_deref().unwrap_or(&[]), &t.runs, &t.cpu, &runs);
+        (t.prev, t.moved) = prev_mats(before.as_deref().unwrap_or(&[]), &t.runs, &t.cpu, &runs);
         t.runs = runs;
-        t.moved = moved;
-        if !t.cpu.is_empty() {
-            g.queue.write_buffer(&t.instances, 0, &t.cpu);
-            g.queue.write_buffer(&t.prev, 0, &prev);
-        }
-        build_tlas(t, g);
+        t.gens = (t.gens.0 + 1, t.gens.1 + 1);
     } else if t.moved {
         // everything has come to rest
-        let (prev, _) = prev_mats(&[], &[], &t.cpu, &t.runs);
-        g.queue.write_buffer(&t.prev, 0, &prev);
+        t.prev = prev_mats(&[], &[], &t.cpu, &t.runs).0;
         t.moved = false;
+        t.gens.1 += 1;
     }
+    sync(t, g);
     let t_up = t0.elapsed();
     draw(t, g);
     if let Some(tm) = t.timing.as_mut() {
@@ -1094,14 +1139,17 @@ pub fn rt_frame(request: tauri::ipc::Request<'_>) -> Result<(), String> {
             let n = tm.n as f64;
             let c = tm.cpu.map(|x| x / n);
             let sn = (tm.n / TIMING_EVERY).max(1) as f64;
+            let spans = SPANS.iter().zip(tm.spans).map(|(n, ms)| format!("{n} {:.2}", ms / sn)).collect::<Vec<_>>().join(" ");
+            eprintln!("rt gpu ms: tlas (submit->done) {:.2} | {spans} | upscale {:.2}", tm.gpu[0] / sn, tm.gpu[2] / sn);
             eprintln!(
-                "rt timing ({} frames, {}x{} x{:.2}): cpu ms parse {:.2} upload+tlas {:.2} acquire {:.2} encode+submit {:.2} total {:.2} | interval {:.2} ({:.0} fps) | gpu ms scene {:.2} frame (idle queue, submit->done) {:.2} upscale {:.2}",
+                "rt timing ({} frames, {}x{} x{:.2}): cpu ms parse {:.2} upload+tlas {:.2} acquire {:.2} encode+submit {:.2} total {:.2} | interval {:.2} ({:.0} fps) | gpu ms frame (idle queue, submit->done) {:.2} upscale {:.2}",
                 tm.n, t.post.w, t.post.h, t.post.upscaler.as_ref().map_or(1.0, |_| t.factor), c[0], c[1], c[2], c[3], c[4], c[5], 1000.0 / c[5].max(0.001),
-                tm.gpu[0] / sn, tm.gpu[1] / sn, tm.gpu[2] / sn
+                tm.gpu[1] / sn, tm.gpu[2] / sn
             );
             tm.n = 0;
             tm.cpu = [0.0; 6];
             tm.gpu = [0.0; 3];
+            tm.spans = [0.0; SPANS.len()];
         }
     }
     Ok(())
@@ -1114,10 +1162,12 @@ pub fn resize(width: u32, height: u32) {
         t.config.width = width.max(1);
         t.config.height = height.max(1);
         t.surface.configure(&g.device, &t.config);
-        t.post = post_targets(g, &t.pipes, &t.uniforms, &t.config, t.scale, t.factor);
+        t.post = post_targets(g, &t.pipes, [&t.slots[0].uniforms, &t.slots[1].uniforms], &t.config, t.scale, t.factor);
         t.history = false;
         t.reset = true;
-        g.queue.write_buffer(&t.uniforms, 59 * 4, &0f32.to_le_bytes()); // prev_cam.w: redraw without history
+        put(&mut t.un, 59, &[0.0]); // prev_cam.w: redraw without history
+        g.queue.write_buffer(&t.slots[1 - t.hist].uniforms, 0, &t.un);
+        sync(t, g);
         draw(t, g);
     }
 }
@@ -1145,33 +1195,69 @@ fn build_runs(cpu: &[u8]) -> Vec<Run> {
     runs
 }
 
-/// Rebuilds the TLAS from the instances flagged as shadow casters or reflectors (PREFER_FAST_BUILD).
-/// The ray mask is 1 for shadows, 2 for reflections; instances with neither are left out.
-fn build_tlas(t: &mut Target, g: &Gpu) {
-    let n = t.cpu.len() / INST;
-    if n as u32 > t.tlas_cap {
-        t.tlas_cap = (n as u32).next_power_of_two();
-        t.tlas = new_tlas(g, t.tlas_cap);
-        t.bind = bind_group(g, &t.layout, &t.uniforms, &t.tlas, &t.lights, &t.grid);
-        t.tlas_used = 0;
+/// Brings the slot about to draw up to date with the instances.
+fn sync(t: &mut Target, g: &Gpu) {
+    let cur = 1 - t.hist;
+    let timed = sampled(t);
+    let slot = &mut t.slots[cur];
+    let size = t.cpu.len() as u64;
+    if size > slot.instances.size() {
+        slot.instances = instance_buffer(g, size.next_power_of_two());
+        slot.prev = instance_buffer(g, size.next_power_of_two());
+        slot.gens = (0, 0);
+    }
+    if slot.gens.1 != t.gens.1 && !t.prev.is_empty() {
+        g.queue.write_buffer(&slot.prev, 0, &t.prev);
+    }
+    let rebuild = slot.gens.0 != t.gens.0;
+    slot.gens = t.gens;
+    if !rebuild {
+        return;
+    }
+    if !t.cpu.is_empty() {
+        g.queue.write_buffer(&slot.instances, 0, &t.cpu);
+    }
+    let enc = build_tlas(slot, &t.layout, &t.cpu, g);
+    if timed {
+        let _ = g.device.poll(wgpu::PollType::wait_indefinitely()); // drain, so the wait below is the build alone
+    }
+    let submitted = std::time::Instant::now();
+    g.queue.submit([enc]);
+    if timed {
+        let _ = g.device.poll(wgpu::PollType::wait_indefinitely());
+        if let Some(tm) = t.timing.as_mut() {
+            tm.gpu[0] += submitted.elapsed().as_secs_f64() * 1e3;
+        }
+    }
+}
+
+/// Rebuilds the TLAS from the instances flagged as shadow casters or reflectors (PREFER_FAST_BUILD), returning
+/// the commands to submit. The ray mask is 1 for shadows, 2 for reflections; instances with neither are left out.
+fn build_tlas(slot: &mut Slot, layout: &wgpu::BindGroupLayout, cpu: &[u8], g: &Gpu) -> wgpu::CommandBuffer {
+    let n = cpu.len() / INST;
+    if n as u32 > slot.tlas_cap {
+        slot.tlas_cap = (n as u32).next_power_of_two();
+        slot.tlas = new_tlas(g, slot.tlas_cap);
+        slot.bind = bind_group(g, layout, &slot.uniforms, &slot.tlas, &slot.lights, &slot.grid);
+        slot.tlas_used = 0;
     }
     let geos = GEOS.lock().unwrap();
-    for (i, c) in t.cpu.chunks_exact(INST).enumerate() {
+    for (i, c) in cpu.chunks_exact(INST).enumerate() {
         let [geo, _, _, flags] = meta(c);
         let mask = (flags & FLAG_TLAS_SHADOW != 0) as u8 | ((flags & FLAG_TLAS_REFLECT != 0) as u8) << 1;
         let blas = geos.as_ref().and_then(|m| m.get(&geo)).and_then(|geo| geo.blas.as_ref()).filter(|_| mask != 0);
         let f: Vec<f32> = f32s(&c[..64]).collect();
         // Column-major mat4 -> row-major 3x4.
         let x = [f[0], f[4], f[8], f[12], f[1], f[5], f[9], f[13], f[2], f[6], f[10], f[14]];
-        t.tlas[i] = blas.map(|b| wgpu::TlasInstance::new(b, x, i as u32, mask, 0, wgpu::AccelerationStructureInstanceFlags::empty()));
+        slot.tlas[i] = blas.map(|b| wgpu::TlasInstance::new(b, x, i as u32, mask, 0, wgpu::AccelerationStructureInstanceFlags::empty()));
     }
-    for i in n..t.tlas_used {
-        t.tlas[i] = None;
+    for i in n..slot.tlas_used {
+        slot.tlas[i] = None;
     }
-    t.tlas_used = n;
+    slot.tlas_used = n;
     let mut enc = g.device.create_command_encoder(&Default::default());
-    enc.build_acceleration_structures(std::iter::empty(), std::iter::once(&t.tlas));
-    g.queue.submit([enc.finish()]);
+    enc.build_acceleration_structures(std::iter::empty(), std::iter::once(&slot.tlas));
+    enc.finish()
 }
 
 fn draw(t: &mut Target, g: &Gpu) {
@@ -1191,72 +1277,75 @@ fn draw(t: &mut Target, g: &Gpu) {
     };
     let t_enc = std::time::Instant::now();
     // GPU timestamps on one frame per log interval (its read-back stalls).
-    let sample = t.timing.is_some() && t.frame % TIMING_EVERY == 1;
+    let sample = sampled(t);
     let qs = t.timing.as_ref().filter(|_| sample).and_then(|tm| tm.qs.as_ref());
     let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
     let mut enc = g.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     let (p, pp) = (&t.post, &t.pipes);
     let cur = 1 - t.hist;
     let attach = |view, load| Some(wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load, store: wgpu::StoreOp::Store } });
-    let depth = |load| Some(wgpu::RenderPassDepthStencilAttachment { view: &p.depth, depth_ops: Some(wgpu::Operations { load, store: wgpu::StoreOp::Store }), stencil_ops: None });
+    let depth = |load| Some(wgpu::RenderPassDepthStencilAttachment { view: &p.depth[cur], depth_ops: Some(wgpu::Operations { load, store: wgpu::StoreOp::Store }), stencil_ops: None });
     let zero = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
+    // The timestamps a pass writes: `begin` at its start, `end` at its end (see `SPANS`).
+    let stamp = |begin: Option<u32>, end: Option<u32>| {
+        qs.filter(|_| begin.is_some() || end.is_some())
+            .map(|q| wgpu::RenderPassTimestampWrites { query_set: q, beginning_of_pass_write_index: begin, end_of_pass_write_index: end })
+    };
+    let seen = visible(t); // `prev_vp` holds this frame's view-projection by now
     {
         // The background is all `add`: no light on it, so it comes out as the clear colour.
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("gbuffer"),
-            color_attachments: &[attach(&p.light, zero), attach(&p.base, zero), attach(&p.add, wgpu::LoadOp::Clear(t.clear)), attach(&p.nd[cur], zero), attach(&p.motion, zero)],
+            color_attachments: &[attach(&p.light, zero), attach(&p.base, zero), attach(&p.add, wgpu::LoadOp::Clear(t.clear)), attach(&p.nd[cur], zero), attach(&p.motion[cur], zero)],
             depth_stencil_attachment: depth(wgpu::LoadOp::Clear(1.0)),
-            timestamp_writes: qs.map(|q| wgpu::RenderPassTimestampWrites { query_set: q, beginning_of_pass_write_index: Some(0), end_of_pass_write_index: Some(1) }),
+            timestamp_writes: stamp(Some(0), Some(1)),
             ..Default::default()
         });
-        draw_runs(t, g, &mut pass, true);
+        draw_runs(t, g, &mut pass, &t.slots[cur], true, &seen);
     }
     // Denoise the light, then put colour and light together.
-    fullscreen(&mut enc, &[&p.accum, &p.moments[cur]], &pp.reproject, &p.reproject[cur], false);
+    fullscreen(&mut enc, &[&p.accum, &p.moments[cur]], &pp.reproject, &p.reproject[cur], false, None);
     for (k, to) in [&p.filtered, &p.light, &p.accum, &p.light].into_iter().enumerate() {
-        fullscreen(&mut enc, &[to], &pp.atrous[k], &p.atrous[cur][k], false);
+        fullscreen(&mut enc, &[to], &pp.atrous[k], &p.atrous[cur][k], false, stamp(None, (k == 3).then_some(2)));
     }
     {
         // Resolve the lit opaque picture, then water, translucent and additive surfaces on top of it.
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("forward"),
-            color_attachments: &[attach(&p.hdr, wgpu::LoadOp::Clear(wgpu::Color::BLACK)), attach(&p.motion, wgpu::LoadOp::Load)],
+            color_attachments: &[attach(&p.hdr[cur], wgpu::LoadOp::Clear(wgpu::Color::BLACK)), attach(&p.motion[cur], wgpu::LoadOp::Load)],
             depth_stencil_attachment: depth(wgpu::LoadOp::Load),
+            timestamp_writes: stamp(None, Some(3)),
             ..Default::default()
         });
         pass.set_pipeline(&pp.resolve);
         pass.set_bind_group(0, &p.resolve, &[]);
         pass.draw(0..3, 0..1);
-        draw_runs(t, g, &mut pass, false);
+        draw_runs(t, g, &mut pass, &t.slots[cur], false, &seen);
     }
     // Anti-alias (or upscale) into the other history texture, bloom from it, then grade into the surface.
     let mut done: Vec<wgpu::CommandBuffer> = Vec::new();
     if let Some(up) = &p.upscaler {
         done.push(enc.finish());
         let mut raw = g.device.create_command_encoder(&Default::default());
-        let inputs = upscale::Inputs { color: &p.hdr, depth: &p.depth, motion: &p.motion, output: &p.hist[cur] };
+        let inputs = upscale::Inputs { color: &p.hdr[cur], depth: &p.depth[cur], motion: &p.motion[cur], output: &p.hist[cur] };
         up.encode(&mut raw, &inputs, t.jitter, t.reset);
         done.push(raw.finish());
         enc = g.device.create_command_encoder(&Default::default());
     } else {
-        fullscreen(&mut enc, &[&p.hist[cur]], &pp.temporal, &p.temporal[t.hist], false);
+        fullscreen(&mut enc, &[&p.hist[cur]], &pp.temporal, &p.temporal[t.hist], false, stamp(None, Some(4)));
     }
     t.reset = false;
     if t.bloom {
-        fullscreen(&mut enc, &[&p.mips[0]], &pp.prefilter, &p.basic[cur], false);
+        fullscreen(&mut enc, &[&p.mips[0]], &pp.prefilter, &p.basic[cur], false, None);
         for k in 1..BLOOM_LEVELS {
-            fullscreen(&mut enc, &[&p.mips[k]], &pp.down, &p.basic[2 + k - 1], false);
+            fullscreen(&mut enc, &[&p.mips[k]], &pp.down, &p.basic[2 + k - 1], false, None);
         }
         for k in (0..BLOOM_LEVELS - 1).rev() {
-            fullscreen(&mut enc, &[&p.mips[k]], &pp.up, &p.basic[2 + k + 1], true);
+            fullscreen(&mut enc, &[&p.mips[k]], &pp.up, &p.basic[2 + k + 1], true, stamp(None, (k == 0).then_some(5)));
         }
     }
-    fullscreen(&mut enc, &[&view], &pp.composite, &p.composite[cur], false);
+    fullscreen(&mut enc, &[&view], &pp.composite, &p.composite[cur], false, stamp(None, Some(6)));
     t.hist = cur;
-    if let (Some(q), Some(tm)) = (qs, t.timing.as_ref()) {
-        enc.resolve_query_set(q, 0..2, &tm.resolve, 0);
-        enc.copy_buffer_to_buffer(&tm.resolve, 0, &tm.read, 0, 16);
-    }
     if sample {
         let _ = g.device.poll(wgpu::PollType::wait_indefinitely()); // drain, so the wait below is this frame alone
     }
@@ -1267,23 +1356,35 @@ fn draw(t: &mut Target, g: &Gpu) {
     if let Some(path) = shot_path(t.frame) {
         shoot(t, g, &path);
     }
-    let has_qs = qs.is_some();
     let Some(tm) = t.timing.as_mut() else { return };
     tm.cpu[2] += (t_enc - t_acq).as_secs_f64() * 1e3;
     tm.cpu[3] += t_enc.elapsed().as_secs_f64() * 1e3;
     if sample {
-        tm.read.slice(..).map_async(wgpu::MapMode::Read, |_| {});
         let _ = g.device.poll(wgpu::PollType::wait_indefinitely());
         tm.gpu[1] += submitted.elapsed().as_secs_f64() * 1e3;
         tm.gpu[2] += t.post.upscaler.as_ref().map_or(0.0, |u| u.gpu_ms());
-        if has_qs {
+        if let Some(q) = &tm.qs {
+            // Read back after the frame has finished: Metal does not order a resolve after the passes.
+            let mut enc = g.device.create_command_encoder(&Default::default());
+            enc.resolve_query_set(q, 0..STAMPS, &tm.resolve, 0);
+            enc.copy_buffer_to_buffer(&tm.resolve, 0, &tm.read, 0, STAMPS as u64 * 8);
+            g.queue.submit([enc.finish()]);
+            tm.read.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+            let _ = g.device.poll(wgpu::PollType::wait_indefinitely());
             if let Ok(v) = tm.read.slice(..).get_mapped_range() {
                 let ts: Vec<u64> = v.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect();
                 let p = g.queue.get_timestamp_period() as f64 / 1e6;
-                tm.gpu[0] += ts[1].saturating_sub(ts[0]) as f64 * p;
+                // a pass that did not run (no temporal pass when upscaling, no bloom) leaves no later time
+                let mut last = ts[0];
+                for (span, &end) in tm.spans.iter_mut().zip(&ts[1..]) {
+                    if end > last {
+                        *span += (end - last) as f64 * p;
+                        last = end;
+                    }
+                }
             }
+            tm.read.unmap();
         }
-        tm.read.unmap();
     }
 }
 
@@ -1321,7 +1422,7 @@ fn shoot(t: &Target, g: &Gpu, path: &str) {
         mapped_at_creation: false,
     });
     let mut enc = g.device.create_command_encoder(&Default::default());
-    fullscreen(&mut enc, &[&tex.create_view(&Default::default())], &t.pipes.composite, &t.post.composite[t.hist], false);
+    fullscreen(&mut enc, &[&tex.create_view(&Default::default())], &t.pipes.composite, &t.post.composite[t.hist], false, None);
     enc.copy_texture_to_buffer(
         tex.as_image_copy(),
         wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(h) } },
@@ -1344,17 +1445,34 @@ fn shoot(t: &Target, g: &Gpu, path: &str) {
     }
 }
 
-/// The instanced draws of the opaque runs (pass 0), or of all the others.
-fn draw_runs(t: &Target, g: &Gpu, pass: &mut wgpu::RenderPass<'_>, opaque: bool) {
-    pass.set_bind_group(0, &t.bind, &[]);
-    pass.set_vertex_buffer(4, t.instances.slice(..));
-    pass.set_vertex_buffer(5, t.prev.slice(..));
+/// Per instance: may it show on screen (`in_view`)?
+fn visible(t: &Target) -> Vec<bool> {
+    let geos = GEOS.lock().unwrap();
+    t.cpu
+        .chunks_exact(INST)
+        .map(|c| {
+            let m: [f32; 16] = std::array::from_fn(|i| f32::from_bits(u32_at(c, i * 4)));
+            let geo = geos.as_ref().and_then(|g| g.get(&meta(c)[0]));
+            geo.is_some_and(|g| in_view(&t.prev_vp, &m, g.center, g.half))
+        })
+        .collect()
+}
+
+/// Draws the opaque runs, or the rest, leaving out the instances not `seen`.
+fn draw_runs(t: &Target, g: &Gpu, pass: &mut wgpu::RenderPass<'_>, slot: &Slot, opaque: bool, seen: &[bool]) {
+    pass.set_bind_group(0, &slot.bind, &[]);
+    pass.set_vertex_buffer(4, slot.instances.slice(..));
+    pass.set_vertex_buffer(5, slot.prev.slice(..));
     let geos = GEOS.lock().unwrap();
     let texs = TEXS.lock().unwrap();
     // JS sends runs in pass order, so blended ones draw over a finished depth buffer.
     let (mut cur_pass, mut cur_tex) = (u32::MAX, u32::MAX);
     for r in t.runs.iter().filter(|r| (r.pass == 0) == opaque) {
         let Some(geo) = geos.as_ref().and_then(|m| m.get(&r.geo)) else { continue };
+        let (mut i, end) = (r.first, r.first + r.n);
+        if !seen[i as usize..end as usize].contains(&true) {
+            continue;
+        }
         if r.pass != cur_pass {
             pass.set_pipeline(match r.pass {
                 0 => &t.pipeline,
@@ -1374,12 +1492,22 @@ fn draw_runs(t: &Target, g: &Gpu, pass: &mut wgpu::RenderPass<'_>, opaque: bool)
         pass.set_vertex_buffer(2, geo.buf.slice(2 * v..3 * v));
         pass.set_vertex_buffer(3, geo.buf.slice(3 * v..3 * v + geo.verts * 8));
         pass.set_index_buffer(geo.buf.slice(3 * v + geo.verts * 8..), wgpu::IndexFormat::Uint32);
-        pass.draw_indexed(0..geo.indices, 0, r.first..r.first + r.n);
+        // one draw per stretch of instances in view
+        while i < end {
+            let from = i;
+            while i < end && seen[i as usize] {
+                i += 1;
+            }
+            if i > from {
+                pass.draw_indexed(0..geo.indices, 0, from..i);
+            }
+            i += 1;
+        }
     }
 }
 
 /// One fullscreen-triangle pass into `targets`; `add` keeps the old contents (for additive blends).
-fn fullscreen(enc: &mut wgpu::CommandEncoder, targets: &[&View], pipeline: &wgpu::RenderPipeline, bind: &Group, add: bool) {
+fn fullscreen(enc: &mut wgpu::CommandEncoder, targets: &[&View], pipeline: &wgpu::RenderPipeline, bind: &Group, add: bool, timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>) {
     let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("post"),
         color_attachments: &targets
@@ -1393,6 +1521,7 @@ fn fullscreen(enc: &mut wgpu::CommandEncoder, targets: &[&View], pipeline: &wgpu
                 })
             })
             .collect::<Vec<_>>(),
+        timestamp_writes,
         ..Default::default()
     });
     pass.set_pipeline(pipeline);
@@ -1500,6 +1629,22 @@ mod tests {
         // a run that changed length is left alone
         let (_, moved) = prev_mats(&old[..INST], &build_runs(&old[..INST]), &new, &build_runs(&new));
         assert!(!moved);
+    }
+
+    #[test]
+    fn only_boxes_wholly_outside_the_view_are_culled() {
+        use super::{bounds, in_view};
+        let bytes: Vec<u8> = [-1.0f32, 0.0, -2.0, 3.0, 4.0, 2.0].iter().flat_map(|f| f.to_le_bytes()).collect();
+        assert_eq!(bounds(&bytes), ([1.0, 2.0, 0.0], [2.0, 2.0, 2.0]));
+        // the identity as view-projection: the view is the cube -1..1
+        let id: [f32; 16] = std::array::from_fn(|i| (i % 5 == 0) as u32 as f32);
+        let at = |x: f32, y: f32, z: f32| {
+            let mut m = id;
+            (m[12], m[13], m[14]) = (x, y, z);
+            in_view(&id, &m, [0.0; 3], [0.5; 3])
+        };
+        assert!(at(0.0, 0.0, 0.0) && at(1.4, 0.0, 0.0) && at(0.0, -1.4, 0.0) && at(0.0, 0.0, 1.4));
+        assert!(!at(1.6, 0.0, 0.0) && !at(-1.6, 0.0, 0.0) && !at(0.0, 1.6, 0.0) && !at(0.0, 0.0, -1.6));
     }
 
     #[test]
