@@ -212,31 +212,43 @@ static TARGET: Mutex<Option<Target>> = Mutex::new(None);
 static GEOS: Mutex<Option<HashMap<u32, Geo>>> = Mutex::new(None);
 static TEXS: Mutex<Option<HashMap<u32, wgpu::BindGroup>>> = Mutex::new(None);
 
+/// The device to ask `adapter` for; None when it lacks ray queries.
+fn device_descriptor(adapter: &wgpu::Adapter) -> Option<wgpu::DeviceDescriptor<'static>> {
+    let rt = wgpu::Features::EXPERIMENTAL_RAY_QUERY;
+    if !adapter.features().contains(rt) {
+        return None;
+    }
+    let ts = if timing_on() { adapter.features() & wgpu::Features::TIMESTAMP_QUERY } else { wgpu::Features::empty() };
+    Some(wgpu::DeviceDescriptor {
+        label: Some("grid-town-rt"),
+        required_features: rt | ts,
+        // The adapter's own limits: the minimum TLAS instance count is far below one island.
+        required_limits: adapter.limits(),
+        experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
+        ..Default::default()
+    })
+}
+
 /// Opens the GPU once with ray queries on; None when the adapter lacks them.
 fn gpu() -> Option<&'static Gpu> {
     GPU.get_or_init(|| {
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
         desc.backends = desc.backends.with_env(); // WGPU_BACKEND=dx12|vulkan picks the backend
-        let instance = wgpu::Instance::new(desc);
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            ..Default::default()
-        }))
-        .ok()?;
-        let rt = wgpu::Features::EXPERIMENTAL_RAY_QUERY;
-        if !adapter.features().contains(rt) {
-            return None;
-        }
-        let ts = if timing_on() { adapter.features() & wgpu::Features::TIMESTAMP_QUERY } else { wgpu::Features::empty() };
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("grid-town-rt"),
-            required_features: rt | ts,
-            // The adapter's own limits: the minimum TLAS instance count is far below one island.
-            required_limits: adapter.limits(),
-            experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
-            ..Default::default()
-        }))
-        .ok()?;
+        let options = wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() };
+        // DLSS has to open the GPU itself; where it cannot, this is None and wgpu opens it as usual.
+        #[cfg(all(windows, feature = "dlss"))]
+        let opened = upscale::open(&desc, &options, device_descriptor);
+        #[cfg(not(all(windows, feature = "dlss")))]
+        let opened = None;
+        let (instance, adapter, device, queue) = match opened {
+            Some(o) => o,
+            None => {
+                let instance = wgpu::Instance::new(desc);
+                let adapter = pollster::block_on(instance.request_adapter(&options)).ok()?;
+                let (device, queue) = pollster::block_on(adapter.request_device(&device_descriptor(&adapter)?)).ok()?;
+                (instance, adapter, device, queue)
+            }
+        };
         // Log GPU validation errors instead of wgpu's default panic, which would kill the app.
         device.on_uncaptured_error(std::sync::Arc::new(|e| eprintln!("wgpu: {e}")));
         let tex_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -475,12 +487,13 @@ fn post_targets(g: &Gpu, p: &PostPipes, uniforms: &wgpu::Buffer, c: &wgpu::Surfa
     use wgpu::TextureUsages as T;
     let out = (((c.width as f32 * scale) as u32).max(1), ((c.height as f32 * scale) as u32).max(1));
     let upscaler = (factor < 1.0).then(|| upscale::Upscaler::new(&g.device, upscale::render_size(out, factor), out)).flatten();
-    let (w, h) = if upscaler.is_some() { upscale::render_size(out, factor) } else { out };
+    // DLSS picks its own render size for a level.
+    let (w, h) = upscaler.as_ref().map_or(out, |u| u.input());
     let rt = T::RENDER_ATTACHMENT | T::TEXTURE_BINDING;
     let depth = view(g, w, h, DEPTH, rt);
     let hdr = view(g, w, h, HDR, rt);
     let motion = view(g, w, h, MOTION, rt);
-    // MetalFX writes its output from a compute shader.
+    // The upscaler writes its output from a compute shader.
     let hist_use = if upscaler.is_some() { rt | T::STORAGE_BINDING } else { rt };
     let hist = [view(g, out.0, out.1, HDR, hist_use), view(g, out.0, out.1, HDR, hist_use)];
     if upscaler.is_some() {
@@ -1042,7 +1055,7 @@ pub fn rt_frame(request: tauri::ipc::Request<'_>) -> Result<(), String> {
     put(&mut un, 83, &[(t.frame & 0xFF_FFFF) as f32]);
     let (w, h) = (t.post.w as f32, t.post.h as f32);
     put(&mut un, 96, &[w, h, 1.0 / w, 1.0 / h]);
-    // The factor actually in use: MetalFX may be missing or refuse the size.
+    // The factor actually in use: the upscaler may be missing or refuse the size.
     let used = if t.post.upscaler.is_some() { t.factor } else { 1.0 };
     t.jitter = if debug { [0.0; 2] } else { upscale::jitter(t.frame, used) };
     put(&mut un, 156, &[t.jitter[0], t.jitter[1], used, 0.0]);
@@ -1235,8 +1248,9 @@ fn draw(t: &mut Target, g: &Gpu) {
         done.push(enc.finish());
         let mut raw = g.device.create_command_encoder(&Default::default());
         let inputs = upscale::Inputs { color: &p.hdr, depth: &p.depth, motion: &p.motion, output: &p.hist[cur] };
-        up.encode(&mut raw, &inputs, t.jitter, t.reset);
+        let own = up.encode(&mut raw, &inputs, t.jitter, t.reset);
         done.push(raw.finish());
+        done.extend(own); // DLSS's own buffer: it has to run right after `raw`
         enc = g.device.create_command_encoder(&Default::default());
     } else {
         fullscreen(&mut enc, &[&p.hist[cur]], &pp.temporal, &p.temporal[t.hist], false);

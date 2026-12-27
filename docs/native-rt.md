@@ -261,7 +261,8 @@ Added to the protocol; where this differs from the sections above, this is curre
 
 ## Upscaling (step 5, Mac) (2026-12-27)
 
-- `src-tauri/src/rt/upscale.rs` is the only file that knows MetalFX. A DLSS backend for Windows goes in the same slot: `name`, `new(device, input, output)`, `encode(encoder, inputs, jitter, reset)`.
+- `src-tauri/src/rt/upscale.rs` is the only file that knows MetalFX and DLSS. Each has `name`, `new(device, input, output)`, `input()` (the render size) and `encode(encoder, inputs, jitter, reset)`.
+- DLSS Super Resolution (cargo feature `dlss`, Windows, built as in `WINDOWS.md`; not yet run on an RTX card): `dlss_wgpu` 7.0.0 opens Vulkan with NGX's extensions, and if that or DLSS fails wgpu opens the GPU as usual. Quality / Balanced / Performance are DLSS's modes of the same names, at the render size DLSS asks for. Flags: HDR, motion vectors at render size, auto-exposure. Jitter and motion conventions match the MetalFX inputs below. `encode` returns DLSS's own command buffer, submitted right after the encoder's.
 - The G-buffer, denoiser and forward pass run at output size x factor (Quality 0.67, Balanced 0.58, Performance 0.5, the default). MetalFX temporal replaces `fs_temporal`; bloom and composite run at output size. Off, or a Mac without MetalFX, keeps the old path.
 - Inputs: HDR colour, depth (not reversed: far = 1), motion (RG16F, previous minus current in UV), jitter in render pixels as `(+x, -y)`. Any other sign blurs a still camera.
 - Moving things get true motion from the previous frame's instance matrix. No reactive mask: boats and walkers showed no trails.

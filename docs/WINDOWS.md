@@ -16,6 +16,37 @@ WebGL stays the default and the fallback when the GPU has no ray queries (see `n
 Output: `src-tauri\target\release\bundle\nsis\Grid Town_0.1.0_x64-setup.exe` (first build is slow: Rust compile).
 The installer is unsigned, so SmartScreen shows "Windows protected your PC": More info -> Run anyway.
 
+## DLSS (optional, RTX cards)
+Without these steps the build is as above, with no Upscaling row. NVIDIA's SDK is not in this repo, and its
+licence is yours to read and accept.
+
+1. Install the current NVIDIA driver.
+2. Install the Vulkan SDK: `winget install KhronosGroup.VulkanSDK`. It sets `VULKAN_SDK` itself.
+3. Install clang: `winget install LLVM.LLVM`, then `setx LIBCLANG_PATH "C:\Program Files\LLVM\bin"`.
+4. Run `rustup update stable` (the DLSS crate needs Rust 1.85 or newer).
+5. Read `LICENSE.txt` at https://github.com/NVIDIA/DLSS/tree/v310.9.16. If you accept it:
+   `git clone --depth 1 --branch v310.9.16 https://github.com/NVIDIA/DLSS C:\DLSS`, then `setx DLSS_SDK C:\DLSS`.
+6. Open a new PowerShell in the project folder and run the build command above. It prints `DLSS: on`.
+7. Run the new installer. `nvngx_dlss.dll` and `dlss-notices.txt` should sit next to `grid-town.exe`.
+
+Test:
+1. Settings -> Renderer -> Ray traced. The Upscaling row says "DLSS: ...".
+2. Frame rate: in PowerShell, `$env:GRIDTOWN_RT_TIMING=1`, then
+   `Start-Process "$env:LOCALAPPDATA\Grid Town\grid-town.exe" -RedirectStandardError rt.log`.
+   Stay about 15 s on each level (Off, Quality, Balanced, Performance), close the game and read `rt.log`:
+   `fps`, and the size and factor in brackets. The `upscale` time reads 0 with DLSS (it is not timed).
+3. Camera still: edges and fine detail turn sharp within a second, with no shimmer or shaking.
+4. Moving camera, boats and walkers: no trails or smearing. Check night windows and water too.
+5. Resize the window and switch levels a few times: no black picture, no crash, no `rt: DLSS` line in `rt.log`.
+6. Fallback: `$env:WGPU_BACKEND='dx12'`, start as in step 2: the game runs as before, with no Upscaling row.
+   Then `Remove-Item Env:WGPU_BACKEND`.
+
+No Upscaling row on the RTX card: `rt.log` has a line starting `rt: no DLSS:` that says why.
+
+Before any public release, NVIDIA's licence also asks you to tell them first
+(https://developer.nvidia.com/sw-notification) and to credit DLSS with NVIDIA's marks on the splash screen, about
+box and credits. The game does not do the credit yet.
+
 ## Check after install
 Title screen, Renderer -> Ray traced (island visible under the UI), Arcade level, cards fan, Free build Island card, story dialogue, Graphics settings tiers, FPS.
 Report anything odd (fonts, DPI scaling, shader errors in the console via F12 is not enabled in release).

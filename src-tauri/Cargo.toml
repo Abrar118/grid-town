@@ -10,6 +10,10 @@ license = "Apache-2.0"
 name = "grid_town_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+# DLSS upscaling on RTX cards (Windows). Building it needs NVIDIA's DLSS SDK, the Vulkan SDK and clang: docs/WINDOWS.md.
+dlss = ["dep:dlss_wgpu", "dep:uuid"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -37,6 +41,9 @@ objc2-metal-fx = { version = "0.3.2", default-features = false, features = ["std
 wgpu = { version = "=31.0.1", features = ["static-dxc"] }
 webview2-com = "0.39"
 windows-core = "0.62"
+# DLSS (src/rt/upscale.rs); 7.0.0 is the release for wgpu 31.
+dlss_wgpu = { version = "=7.0.0", optional = true }
+uuid = { version = "1", optional = true }
 
 [dev-dependencies]
 naga = { version = "=31.0.1", features = ["wgsl-in", "msl-out"] }
