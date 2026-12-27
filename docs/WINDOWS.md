@@ -11,9 +11,9 @@ WebGL stays the default and the fallback when the GPU has no ray queries (see `n
 3. WebView2 runtime (already on Windows 11; the installer also downloads it if missing).
 
 ## Build
-`git clone https://github.com/Abrar118/grid-town.git` (private repo: sign in when prompted), open PowerShell in the folder, then:
+`git clone https://github.com/Abrar118/grid-town.git`, open PowerShell in the folder, then:
 `powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1`
-Output: `src-tauri\target\release\bundle\nsis\Grid Town_0.1.0_x64-setup.exe` (first build is slow: Rust compile).
+Output: `src-tauri\target\release\bundle\nsis\Grid Town_<version>_x64-setup.exe` (first build is slow: Rust compile).
 The installer is unsigned, so SmartScreen shows "Windows protected your PC": More info -> Run anyway.
 
 ## DLSS (optional, RTX cards)
@@ -50,3 +50,21 @@ box and credits. The game does not do the credit yet.
 ## Check after install
 Title screen, Renderer -> Ray traced (island visible under the UI), Arcade level, cards fan, Free build Island card, story dialogue, Graphics settings tiers, FPS.
 Report anything odd (fonts, DPI scaling, shader errors in the console via F12 is not enabled in release).
+
+## Add the installer to a GitHub release
+Build without DLSS for a public release (NVIDIA's terms above are not met yet), and keep your Windows account name
+out of the exe. In PowerShell, in the project folder, with `gh` signed in:
+
+```powershell
+git pull
+$env:DLSS_SDK = $null
+$env:CARGO_ENCODED_RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=C:\build"
+powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1
+$v = (Get-Content package.json | ConvertFrom-Json).version
+$out = "Grid-Town_${v}_windows_x64-setup.exe"
+Copy-Item "src-tauri\target\release\bundle\nsis\Grid Town_${v}_x64-setup.exe" $out
+Select-String -Path src-tauri\target\release\grid-town.exe -Pattern $env:USERNAME -SimpleMatch -Quiet  # must not print True
+gh release upload "v$v" $out
+```
+
+Install and try it before uploading. Delete the copy in the project folder afterwards.

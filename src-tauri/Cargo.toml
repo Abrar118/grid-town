@@ -1,6 +1,6 @@
 [package]
 name = "grid-town"
-version = "0.3.0"
+version = "0.4.0"
 description = "Grid Town, a cozy hex-island city-builder"
 edition = "2021"
 license = "Apache-2.0"
