@@ -862,10 +862,11 @@
     min-width: 70px;
   }
 
-  .gt-root .gt-run-dock {
-    width: calc(100vw - 24px);
-    grid-template-columns: 200px minmax(0, 1fr) 210px;
-    gap: 8px;
-    padding: 6px 10px;
+  .gt-root {
+    --dock-w: calc(100vw - 24px);
+    --dock-left: clamp(110px, 100vw - 900px, 200px);
+    --dock-right: 210px;
+    --dock-gap: 8px;
+    --dock-pad: 10px;
   }
 }
