@@ -29,6 +29,11 @@ body * {
   --good: #1F7A28;
   --bad: #B8271E;
   --cw: clamp(102px, min(10.5vw, 14vh), 124px);
+  --dock-w: min(1180px, calc(100vw - 28px));
+  --dock-left: 236px;
+  --dock-right: 292px;
+  --dock-gap: 12px;
+  --dock-pad: 14px;
   --ease: cubic-bezier(0.22, 0.85, 0.32, 1);
 
   position: fixed;
@@ -573,13 +578,13 @@ body * {
   left: 50%;
   transform: translateX(-50%);
   bottom: calc(env(safe-area-inset-bottom, 0px) + 12px);
-  width: min(1180px, calc(100vw - 28px));
+  width: var(--dock-w);
   height: 138px;
   display: grid;
-  grid-template-columns: 236px minmax(0, 1fr) 292px;
+  grid-template-columns: var(--dock-left) minmax(0, 1fr) var(--dock-right);
   align-items: center;
-  gap: 12px;
-  padding: 6px 14px;
+  gap: var(--dock-gap);
+  padding: 6px var(--dock-pad);
   background: var(--qt-sand);
   color: var(--qt-ink);
   border: 2px solid var(--qt-line);
@@ -1296,8 +1301,8 @@ body * {
 /* ---------- Run-Mode Hand Inside Center Bay of Quiet Dock ---------- */
 .gt-hand {
   position: fixed;
-  left: 50%;
-  transform: translateX(-50%);
+  left: calc(50% - var(--dock-w) / 2 + 2px + var(--dock-pad) + var(--dock-left) + var(--dock-gap));
+  right: calc(50% - var(--dock-w) / 2 + 2px + var(--dock-pad) + var(--dock-right) + var(--dock-gap));
   bottom: calc(env(safe-area-inset-bottom, 0px) + 17px);
   height: 126px;
   display: flex;
@@ -1318,8 +1323,9 @@ body * {
 .gt-card.fr-tray {
   position: relative;
   width: var(--cw);
+  min-width: 0;
   height: 126px;
-  flex: none;
+  flex: 0 1 auto;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1358,6 +1364,7 @@ body * {
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   line-height: 1.2;
+  white-space: nowrap;
 }
 
 .gt-card.selected .gt-card-pts {
