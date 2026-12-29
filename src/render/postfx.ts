@@ -126,43 +126,100 @@ class GradePass extends ShaderPass {
   }
 }
 
-export interface PostTier {
-  /** Tilt-shift blur + colour grade (High and up). */
+export interface PostOptions {
+  bloom: boolean;
+  ssao: boolean;
+  tiltShift: boolean;
+  /** Colour grade (High and up). */
   grade: boolean;
-  /** Depth-based ambient occlusion (High and up). */
-  ao: boolean;
 }
 
 /**
  * Linear-HDR post-processing chain wired into Three 0.187's WebGLRenderer.setEffects().
- * GradePass resolves the 4x-MSAA scene target into single-sampled targetA (needsSwap = true) and applies
+ * GradePass resolves the MSAA scene target into single-sampled targetA (needsSwap = true) and applies
  * SSAO (from the resolved scene depth), tilt-shift, colour grade and vignette, then UnrealBloomPass
- * composites warm HDR bloom; WebGLRenderer applies NeutralToneMapping + sRGB output at the end.
+ * composites warm HDR bloom when enabled; WebGLRenderer applies NeutralToneMapping + sRGB output at the end.
  */
 export class PostFx {
   private readonly grade: GradePass;
-  private readonly bloom: UnrealBloomPass;
+  private bloom: UnrealBloomPass | null = null;
+  private bloomStrength = 0.08;
   private enabled = false;
   private ao = false;
+  private extW = 0;
+  private extH = 0;
+  private extDepth: THREE.Texture | null = null;
 
-  constructor(width = 1280, height = 720) {
+  constructor(_width = 1280, _height = 720) {
     this.grade = new GradePass();
-    this.bloom = new UnrealBloomPass(new THREE.Vector2(Math.max(1, width), Math.max(1, height)), 0.08, 0.34, 1.08);
   }
 
-  apply(renderer: THREE.WebGLRenderer, enabled: boolean, tier: PostTier = { grade: true, ao: false }): void {
+  apply(
+    renderer: THREE.WebGLRenderer,
+    opts: PostOptions = { bloom: false, ssao: false, tiltShift: false, grade: false },
+    external = false,
+  ): void {
+    const enabled = opts.bloom || opts.ssao || opts.tiltShift;
     this.enabled = enabled;
-    this.ao = enabled && tier.ao;
+    this.ao = enabled && opts.ssao;
     const u = this.grade.uniforms;
-    u.uGrade.value = tier.grade ? 1 : 0;
+    u.uGrade.value = opts.grade ? 1 : 0;
     u.uAo.value = this.ao ? 1 : 0;
     this.grade.needsDepthTexture = this.ao;
-    this.grade.setTilt(tier.grade ? 0.0018 : 0, renderer.domElement.height);
-    renderer.setEffects(enabled ? [this.grade, this.bloom] : []);
+    this.grade.setTilt(opts.tiltShift ? 0.0018 : 0, renderer.domElement.height);
+    if (opts.bloom) {
+      if (!this.bloom) {
+        this.bloom = new UnrealBloomPass(
+          new THREE.Vector2(Math.max(1, renderer.domElement.width), Math.max(1, renderer.domElement.height)),
+          this.bloomStrength,
+          0.34,
+          1.08,
+        );
+      } else {
+        this.bloom.strength = this.bloomStrength;
+      }
+    } else if (this.bloom) {
+      this.bloom.dispose();
+      this.bloom = null;
+    }
+    this.extW = 0;
+    this.extH = 0;
+    this.extDepth = null;
+    const passes = !enabled || external ? [] : this.bloom ? [this.grade, this.bloom] : [this.grade];
+    renderer.setEffects(passes);
   }
 
   get isEnabled(): boolean {
     return this.enabled;
+  }
+
+  get wantsAo(): boolean {
+    return this.ao;
+  }
+
+  get hasBloom(): boolean {
+    return this.bloom !== null;
+  }
+
+  renderExternal(
+    renderer: THREE.WebGLRenderer,
+    sceneTarget: THREE.WebGLRenderTarget,
+    writeTarget: THREE.WebGLRenderTarget,
+    width: number,
+    height: number,
+  ): void {
+    if (width !== this.extW || height !== this.extH) {
+      this.extW = width;
+      this.extH = height;
+      this.grade.setSize(width, height);
+      this.bloom?.setSize(width, height);
+    }
+    if (this.ao && sceneTarget.depthTexture && sceneTarget.depthTexture !== this.extDepth) {
+      this.extDepth = sceneTarget.depthTexture;
+      this.grade.setDepthTexture(sceneTarget.depthTexture);
+    }
+    this.grade.render(renderer, writeTarget, sceneTarget, 0, false);
+    this.bloom?.render(renderer, writeTarget, writeTarget, 0, false);
   }
 
   /** Per-frame camera projection for depth reconstruction; no-op unless SSAO is on. */
@@ -174,7 +231,8 @@ export class PostFx {
   }
 
   updateLook(night: number, twilight: number): void {
-    this.bloom.strength = 0.06 + 0.11 * night + 0.04 * twilight;
+    this.bloomStrength = 0.06 + 0.11 * night + 0.04 * twilight;
+    if (this.bloom) this.bloom.strength = this.bloomStrength;
     const tint = this.grade.uniforms.uTint.value as THREE.Vector3;
     tint.set(
       1 + 0.02 * twilight - 0.02 * night,
@@ -185,6 +243,7 @@ export class PostFx {
 
   dispose(): void {
     this.grade.dispose();
-    this.bloom.dispose();
+    this.bloom?.dispose();
+    this.bloom = null;
   }
 }

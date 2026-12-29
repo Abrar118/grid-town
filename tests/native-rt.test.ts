@@ -359,3 +359,24 @@ describe('colour grade', () => {
     expect((await frameOf(new THREE.Scene(), true)).uniforms[78]).toBeCloseTo(1.15, 5);
   });
 });
+
+describe('instanced building windows', () => {
+  it('reads per-instance aEmis and extracts window point lights for powered instances only', async () => {
+    const M = await import('../src/render/materials');
+    const g = quad();
+    g.setAttribute('aEmis', new THREE.InstancedBufferAttribute(new Float32Array([1.5, 0]), 1));
+    const mat = M.makeMats().win.clone();
+    mat.emissiveIntensity = 1;
+    const im = new THREE.InstancedMesh(g, mat, 2);
+    im.userData.bucket = 'win';
+    im.setMatrixAt(0, new THREE.Matrix4().makeTranslation(0, 0, 0));
+    im.setMatrixAt(1, new THREE.Matrix4().makeTranslation(5, 0, 0));
+    const scene = new THREE.Scene();
+    scene.add(im);
+    const { inst, uniforms } = await frameOf(scene);
+    expect(inst).toHaveLength(2);
+    expect(inst[0][20]).toBeGreaterThan(0.5);
+    expect(inst[1][20]).toBe(0);
+    expect(uniforms[79]).toBeGreaterThan(0);
+  });
+});

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { model } from './models';
 import { SIZE, clamp, hash } from './hex';
+import { getLodChain, pickLodIndex, type LodLevel } from './lod';
 import { CLOUD_GLSL, U } from './materials';
 
 export const FIELD_EXTENT = 28; // world width covered by the distance texture on a classic (radius 5) island
@@ -74,6 +75,10 @@ const VERT = /* glsl */ `
 #include <common>
 #include <fog_pars_vertex>
 uniform float uTime;
+#ifdef USE_WATER_REFLECTION
+uniform mat4 uReflectMatrix;
+varying vec4 vReflectPos;
+#endif
 varying vec3 vWorld;
 varying vec3 vNormal;
 void main() {
@@ -88,6 +93,9 @@ void main() {
   vNormal = normalize(vec3(-dhdx * 1.75, 1.0, -dhdz * 1.75));
   vec4 wp = modelMatrix * vec4(p, 1.0);
   vWorld = wp.xyz;
+  #ifdef USE_WATER_REFLECTION
+  vReflectPos = uReflectMatrix * (modelMatrix * vec4(position.x, 0.0, position.z, 1.0));
+  #endif
   vec4 mvPosition = viewMatrix * wp;
   gl_Position = projectionMatrix * mvPosition;
   #include <fog_vertex>
@@ -109,6 +117,10 @@ uniform float uExtent;
 uniform float uMaxD;
 uniform float uNight;
 uniform vec3 uRipples[${RIPPLES}];
+#ifdef USE_WATER_REFLECTION
+uniform sampler2D uReflectTex;
+varying vec4 vReflectPos;
+#endif
 varying vec3 vWorld;
 varying vec3 vNormal;
 #include <fog_pars_fragment>
@@ -188,11 +200,40 @@ void main() {
     float fres = pow(1.0 - max(0.0, dot(N, V)), 3.2);
     float deepish = 0.5 + 0.5 * t2;
     col = mix(col, mix(uSky, uDeep, 0.32), fres * 0.22 * deepish * (1.0 - foam));
+    #ifdef USE_WATER_REFLECTION
+    vec2 reflUv = vReflectPos.xy / max(vReflectPos.w, 1e-4);
+    vec2 ruv = reflUv + vec2(N.x, N.z) * (0.14 + 0.08 * t1);
+    float inBounds = step(0.0, ruv.x) * step(ruv.x, 1.0) * step(0.0, ruv.y) * step(ruv.y, 1.0);
+    vec4 refl = texture2D(uReflectTex, clamp(ruv, vec2(0.002), vec2(0.998)));
+    float reflA = clamp(refl.a, 0.0, 1.0) * inBounds * step(0.0, vReflectPos.w);
+    if (reflA > 0.001) {
+      vec3 reflCol = refl.rgb / max(refl.a, 0.001);
+      float reflW = clamp(0.34 + fres * 1.8, 0.0, 0.56) * (1.0 - foam) * reflA;
+      col = mix(col, reflCol, reflW);
+    }
+    #endif
     vec3 H = normalize(normalize(uLightDir) + V);
     float nh = max(0.0, dot(N, H));
     float spec = pow(nh, 16.0) * 0.095 + pow(nh, 64.0) * 0.16;
     col += uLightColor * spec * (0.58 * (1.0 - 0.52 * uNight)) * (1.0 - foam);
   }
+  #ifdef USE_WATER_REFLECTION
+  else {
+    vec3 N = normalize(vNormal);
+    vec3 V = normalize(uCamPos - vWorld);
+    float fres = pow(1.0 - max(0.0, dot(N, V)), 3.2);
+    vec2 reflUv = vReflectPos.xy / max(vReflectPos.w, 1e-4);
+    vec2 ruv = reflUv + vec2(N.x, N.z) * (0.14 + 0.08 * t1);
+    float inBounds = step(0.0, ruv.x) * step(ruv.x, 1.0) * step(0.0, ruv.y) * step(ruv.y, 1.0);
+    vec4 refl = texture2D(uReflectTex, clamp(ruv, vec2(0.002), vec2(0.998)));
+    float reflA = clamp(refl.a, 0.0, 1.0) * inBounds * step(0.0, vReflectPos.w);
+    if (reflA > 0.001) {
+      vec3 reflCol = refl.rgb / max(refl.a, 0.001);
+      float reflW = clamp(0.34 + fres * 1.8, 0.0, 0.56) * (1.0 - foam) * reflA;
+      col = mix(col, reflCol, reflW);
+    }
+  }
+  #endif
 
   col = mix(col, uFoam, foam * 0.9);
 
@@ -214,11 +255,169 @@ void main() {
 }
 `;
 
+const _mirrorNormal = new THREE.Vector3(0, 1, 0);
+const _mirrorPos = new THREE.Vector3();
+const _camPos = new THREE.Vector3();
+const _rot = new THREE.Matrix4();
+const _look = new THREE.Vector3();
+const _view = new THREE.Vector3();
+const _target = new THREE.Vector3();
+const _plane = new THREE.Plane();
+const _clipPlane = new THREE.Vector4();
+const _q = new THREE.Vector4();
+
+export function reflectionDimensions(fullWidth: number, fullHeight: number): { width: number; height: number } {
+  const scale = Math.min(0.5, 960 / Math.max(1, fullWidth), 540 / Math.max(1, fullHeight));
+  return {
+    width: Math.max(2, Math.round(fullWidth * scale)),
+    height: Math.max(2, Math.round(fullHeight * scale)),
+  };
+}
+
+export function updateMirrorCamera(
+  mainCam: THREE.PerspectiveCamera,
+  mirrorCam: THREE.PerspectiveCamera,
+  planeY: number,
+  textureMatrix: THREE.Matrix4,
+  clipOffset = 0.03,
+): boolean {
+  mainCam.updateMatrixWorld();
+  _mirrorPos.set(0, planeY, 0);
+  _camPos.setFromMatrixPosition(mainCam.matrixWorld);
+  if (_camPos.y <= planeY + 0.01) return false;
+
+  _view.subVectors(_mirrorPos, _camPos).reflect(_mirrorNormal).negate().add(_mirrorPos);
+  _rot.extractRotation(mainCam.matrixWorld);
+  _look.set(0, 0, -1).applyMatrix4(_rot).add(_camPos);
+  _target.subVectors(_mirrorPos, _look).reflect(_mirrorNormal).negate().add(_mirrorPos);
+
+  mirrorCam.position.copy(_view);
+  mirrorCam.up.set(0, 1, 0).applyMatrix4(_rot).reflect(_mirrorNormal);
+  mirrorCam.lookAt(_target);
+  mirrorCam.near = mainCam.near;
+  mirrorCam.far = mainCam.far;
+  mirrorCam.updateMatrixWorld();
+  mirrorCam.projectionMatrix.copy(mainCam.projectionMatrix);
+  mirrorCam.projectionMatrix.elements[8] *= -1;
+  mirrorCam.projectionMatrix.elements[12] *= -1;
+
+  textureMatrix.set(
+    0.5, 0, 0, 0.5,
+    0, 0.5, 0, 0.5,
+    0, 0, 0.5, 0.5,
+    0, 0, 0, 1,
+  );
+  textureMatrix.multiply(mirrorCam.projectionMatrix);
+  textureMatrix.multiply(mirrorCam.matrixWorldInverse);
+
+  _mirrorPos.set(0, planeY - clipOffset, 0);
+  _plane.setFromNormalAndCoplanarPoint(_mirrorNormal, _mirrorPos);
+  _plane.applyMatrix4(mirrorCam.matrixWorldInverse);
+  _clipPlane.set(_plane.normal.x, _plane.normal.y, _plane.normal.z, _plane.constant);
+
+  const p = mirrorCam.projectionMatrix.elements;
+  _q.x = (Math.sign(_clipPlane.x) + p[8]) / p[0];
+  _q.y = (Math.sign(_clipPlane.y) + p[9]) / p[5];
+  _q.z = -1;
+  _q.w = (1 + p[10]) / p[14];
+  _clipPlane.multiplyScalar(2 / _clipPlane.dot(_q));
+  p[2] = _clipPlane.x;
+  p[6] = _clipPlane.y;
+  p[10] = _clipPlane.z + 1;
+  p[14] = _clipPlane.w;
+  mirrorCam.projectionMatrixInverse.copy(mirrorCam.projectionMatrix).invert();
+  return true;
+}
+
+export class WaterReflection {
+  readonly camera = new THREE.PerspectiveCamera(38, 1, 0.5, 400);
+  readonly matrix = new THREE.Matrix4();
+  private readonly savedClear = new THREE.Color();
+  private target: THREE.WebGLRenderTarget | null = null;
+  private w = 0;
+  private h = 0;
+
+  get texture(): THREE.Texture | null {
+    return this.target ? this.target.texture : null;
+  }
+
+  get hasTarget(): boolean {
+    return this.target !== null;
+  }
+
+  render(
+    renderer: THREE.WebGLRenderer,
+    scene: THREE.Scene,
+    mainCam: THREE.PerspectiveCamera,
+    planeY: number,
+    fullWidth: number,
+    fullHeight: number,
+    hidden: readonly THREE.Object3D[],
+  ): boolean {
+    if (!updateMirrorCamera(mainCam, this.camera, planeY, this.matrix)) return false;
+    const { width, height } = reflectionDimensions(fullWidth, fullHeight);
+    if (!this.target || width !== this.w || height !== this.h) {
+      this.target?.dispose();
+      this.target = new THREE.WebGLRenderTarget(width, height, {
+        type: THREE.HalfFloatType,
+        depthBuffer: true,
+        stencilBuffer: false,
+        minFilter: THREE.LinearFilter,
+        magFilter: THREE.LinearFilter,
+      });
+      this.w = width;
+      this.h = height;
+    }
+    const vis = hidden.map((o) => o.visible);
+    for (const o of hidden) o.visible = false;
+    const savedTarget = renderer.getRenderTarget();
+    const savedTm = renderer.toneMapping;
+    const savedShadowAuto = renderer.shadowMap.autoUpdate;
+    const savedShadowUpdate = renderer.shadowMap.needsUpdate;
+    const savedAutoClear = renderer.autoClear;
+    const savedBackground = scene.background;
+    const savedClearAlpha = renderer.getClearAlpha();
+    renderer.getClearColor(this.savedClear);
+    try {
+      scene.background = null;
+      renderer.setClearColor(0x000000, 0);
+      renderer.toneMapping = THREE.NoToneMapping;
+      renderer.shadowMap.autoUpdate = false;
+      renderer.shadowMap.needsUpdate = false;
+      renderer.autoClear = true;
+      renderer.setRenderTarget(this.target);
+      renderer.render(scene, this.camera);
+    } finally {
+      scene.background = savedBackground;
+      renderer.setClearColor(this.savedClear, savedClearAlpha);
+      renderer.setRenderTarget(savedTarget);
+      renderer.toneMapping = savedTm;
+      renderer.shadowMap.autoUpdate = savedShadowAuto;
+      renderer.shadowMap.needsUpdate = savedShadowUpdate;
+      renderer.autoClear = savedAutoClear;
+      for (let i = 0; i < hidden.length; i++) hidden[i].visible = vis[i];
+    }
+    return true;
+  }
+
+  release(): void {
+    this.target?.dispose();
+    this.target = null;
+    this.w = 0;
+    this.h = 0;
+  }
+
+  dispose(): void {
+    this.release();
+  }
+}
+
 export interface Sea {
   mesh: THREE.Mesh;
   setColors(deep: THREE.Color, shallow: THREE.Color, foam: THREE.Color): void;
   setSun(lightPos: THREE.Vector3, lightColor: THREE.Color, skyColor: THREE.Color, camPos: THREE.Vector3): void;
   setRich(rich: boolean): void;
+  setReflection(tex: THREE.Texture | null, matrix?: THREE.Matrix4): void;
   ripple(x: number, z: number, t: number): void;
   update(t: number): void;
   dispose(): void;
@@ -228,6 +427,7 @@ export function createSea(field: LandField, segs = 176, rich = true): Sea {
   const geo = new THREE.PlaneGeometry(500, 500, segs, segs);
   geo.rotateX(-Math.PI / 2);
   const ripples = Array.from({ length: RIPPLES }, () => new THREE.Vector3(0, 0, -100));
+  const reflectMatrix = new THREE.Matrix4();
   const mat = new THREE.ShaderMaterial({
     uniforms: THREE.UniformsUtils.merge([
       THREE.UniformsLib.fog,
@@ -248,6 +448,8 @@ export function createSea(field: LandField, segs = 176, rich = true): Sea {
         uGtTime: U.time,
         uGtClouds: U.clouds,
         uRipples: { value: ripples },
+        uReflectTex: { value: null as THREE.Texture | null },
+        uReflectMatrix: { value: reflectMatrix },
       },
     ]),
     vertexShader: VERT,
@@ -258,6 +460,7 @@ export function createSea(field: LandField, segs = 176, rich = true): Sea {
   // merge() clones textures/arrays; point the uniforms back at the shared objects.
   mat.uniforms.uLand.value = field.texture;
   mat.uniforms.uRipples.value = ripples;
+  mat.uniforms.uReflectMatrix.value = reflectMatrix;
   mat.uniforms.uNight = U.night;
   mat.uniforms.uGtTime = U.time;
   mat.uniforms.uGtClouds = U.clouds;
@@ -281,6 +484,17 @@ export function createSea(field: LandField, segs = 176, rich = true): Sea {
     setRich(on) {
       mat.uniforms.uRich.value = on ? 1 : 0;
     },
+    setReflection(tex, matrix) {
+      const on = tex !== null;
+      const had = Boolean(mat.defines.USE_WATER_REFLECTION);
+      mat.uniforms.uReflectTex.value = tex;
+      if (matrix) reflectMatrix.copy(matrix);
+      if (on !== had) {
+        if (on) mat.defines.USE_WATER_REFLECTION = 1;
+        else delete mat.defines.USE_WATER_REFLECTION;
+        mat.needsUpdate = true;
+      }
+    },
     ripple(x, z, t) {
       ripples[next].set(x, z, t);
       next = (next + 1) % RIPPLES;
@@ -298,49 +512,109 @@ export function createSea(field: LandField, segs = 176, rich = true): Sea {
 export interface Clouds {
   group: THREE.Group;
   update(dt: number, time?: number): void;
+  updateLod(camera: THREE.PerspectiveCamera, viewportHeightPx: number, allowLod: boolean): void;
   dispose(): void;
 }
+
+const _cm = new THREE.Matrix4();
+const _cq = new THREE.Quaternion();
+const _ce = new THREE.Euler();
+const _cp = new THREE.Vector3();
+const _cs = new THREE.Vector3();
 
 /** Billowy clouds drifting in a ring around the island. */
 export function createClouds(mat: THREE.Material, count = 11): Clouds {
   const group = new THREE.Group();
-  const clouds: { g: THREE.Group; ang: number; rad: number; speed: number; baseY: number; phase: number }[] = [];
-  for (let i = 0; i < count; i++) {
-    const g = new THREE.Group();
-    const m = new THREE.Mesh(model(`cloud${i % 3}`).parts.cloud, mat);
-    m.scale.setScalar(0.8 + hash(i, 2) * 0.35);
-    m.rotation.y = (hash(i, 3) - 0.5) * 0.65;
-    g.add(m);
-    const baseY = 3.2 + hash(i, 8) * 2.0;
-    const c = {
-      g,
-      ang: (i / count) * Math.PI * 2 + hash(i, 5),
-      rad: 25 + hash(i, 6) * 11,
-      speed: 0.011 + hash(i, 7) * 0.012,
-      baseY,
-      phase: hash(i, 10) * 6.28,
-    };
-    g.position.y = baseY;
-    g.scale.setScalar(0.8 + hash(i, 9) * 0.55);
-    group.add(g);
-    clouds.push(c);
+  const variants: {
+    mesh: THREE.InstancedMesh;
+    lod: readonly LodLevel[];
+    lodIdx: number;
+    items: {
+      ang: number;
+      rad: number;
+      speed: number;
+      baseY: number;
+      phase: number;
+      scale: number;
+      localRotY: number;
+      x: number;
+      y: number;
+      z: number;
+    }[];
+  }[] = [];
+
+  for (let v = 0; v < 3; v++) {
+    const items: (typeof variants)[number]['items'] = [];
+    for (let i = v; i < count; i += 3) {
+      const baseY = 3.2 + hash(i, 8) * 2.0;
+      const outerScale = 0.8 + hash(i, 9) * 0.55;
+      const innerScale = 0.8 + hash(i, 2) * 0.35;
+      items.push({
+        ang: (i / count) * Math.PI * 2 + hash(i, 5),
+        rad: 25 + hash(i, 6) * 11,
+        speed: 0.011 + hash(i, 7) * 0.012,
+        baseY,
+        phase: hash(i, 10) * 6.28,
+        scale: outerScale * innerScale,
+        localRotY: (hash(i, 3) - 0.5) * 0.65,
+        x: 0,
+        y: baseY,
+        z: 0,
+      });
+    }
+    if (!items.length) continue;
+    const geo = model(`cloud${v}`).parts.cloud;
+    const lod = getLodChain(geo, 1.55, [18, 32]);
+    const mesh = new THREE.InstancedMesh(geo, mat, items.length);
+    mesh.frustumCulled = false;
+    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    group.add(mesh);
+    variants.push({ mesh, lod, lodIdx: 0, items });
   }
+
   const place = (time = 0): void => {
-    for (const c of clouds) {
-      c.g.position.x = Math.cos(c.ang) * c.rad;
-      c.g.position.z = Math.sin(c.ang) * c.rad;
-      c.g.position.y = c.baseY + Math.sin(time * 0.35 + c.phase) * 0.14;
-      c.g.rotation.y = -c.ang;
+    for (const v of variants) {
+      for (let i = 0; i < v.items.length; i++) {
+        const c = v.items[i];
+        c.x = Math.cos(c.ang) * c.rad;
+        c.y = c.baseY + Math.sin(time * 0.35 + c.phase) * 0.14;
+        c.z = Math.sin(c.ang) * c.rad;
+        _ce.set(0, -c.ang + c.localRotY, 0);
+        _cm.compose(_cp.set(c.x, c.y, c.z), _cq.setFromEuler(_ce), _cs.setScalar(c.scale));
+        v.mesh.setMatrixAt(i, _cm);
+      }
+      v.mesh.instanceMatrix.needsUpdate = true;
     }
   };
   place(0);
   return {
     group,
     update(dt, time = 0) {
-      for (const c of clouds) c.ang += dt * c.speed;
+      for (const v of variants) for (const c of v.items) c.ang += dt * c.speed;
       place(time);
     },
-    // the cloud models are shared
-    dispose: () => group.clear(),
+    updateLod(camera, viewportHeightPx, allowLod) {
+      for (const v of variants) {
+        if (v.lod.length <= 1) continue;
+        let next = 0;
+        if (allowLod) {
+          let minDist = Infinity;
+          for (const c of v.items) {
+            const d = Math.max(0.1, camera.position.distanceTo(_cp.set(c.x, c.y, c.z)) - 3.5 * c.scale);
+            if (d < minDist) minDist = d;
+          }
+          next = pickLodIndex(v.lod, v.lodIdx, minDist, viewportHeightPx, camera.fov);
+        }
+        if (next !== v.lodIdx) {
+          v.lodIdx = next;
+          v.mesh.geometry = v.lod[next].geo;
+        }
+      }
+    },
+    dispose() {
+      // the cloud models are shared
+      for (const v of variants) v.mesh.dispose();
+      group.clear();
+    },
   };
 }

@@ -14,15 +14,18 @@ import { Flags } from './flags';
 import { Fleet } from './fleet';
 import type { BattleView } from './people-types';
 import { CellFx, Coins, Pulses } from './cellfx';
-import { BUILD_SCALE, createBuilding, type BuildCtx, type BuildingModel } from './buildings';
+import { BuildingBatch } from './building-batch';
+import { BUILD_SCALE, createBuilding, modelName, type BuildCtx, type BuildingModel } from './buildings';
 import { SNAPSHOT_TOD, START_TOD, computeLook, makeLook, todAt } from './daynight';
 import { FxLabels, LightColumns, ParticlePool, Rain } from './effects';
 import { Fireflies } from './fireflies';
+import { FsrPipeline, fsrDimensions } from './fsr';
 import { beveledHexTopGeom } from './geom';
-import { DEFAULT_GRAPHICS, UPSCALE_FACTOR, detailConfig, normalizeGraphics, type DetailConfig, type GraphicsSettings } from './graphics';
+import { AA_SAMPLES, DEFAULT_GRAPHICS, FSR_SCALE, UPSCALE_FACTOR, detailConfig, normalizeGraphics, type DetailConfig, type GraphicsSettings } from './graphics';
 import { SIZE, SQRT3, clamp, easeOutBack, easeOutCubic, hash, hexToWorld, keyOf, smoothstep } from './hex';
-import { LAYER, groundMaterial, makeMats, U, type Mats } from './materials';
-import { PostFx } from './postfx';
+import { LAYER, groundMaterial, makeMats, setSimpleMaterials, U, type Mats } from './materials';
+import { INPUT_WAKE_MS, frameDeltaSeconds, shouldRenderFrame } from './pacing';
+import { PostFx, type PostOptions } from './postfx';
 import { envIntensity, skyEnvironment, skyLight } from './sky';
 import { setSurfaceDetail } from './surface';
 import { SeaLife } from './sealife';
@@ -36,7 +39,7 @@ import { DISTRICTS, MARVELS, STORMS } from '../core';
 /** Neutral tone mapping keeps colours saturated (ACES greyed them out); a touch less exposure stops greens going neon. */
 const EXPOSURE = 0.88;
 const HEMI_SHARE = 0.55;
-import { buildLandField, createClouds, createSea, type Clouds, type Sea } from './water';
+import { WaterReflection, buildLandField, createClouds, createSea, type Clouds, type Sea } from './water';
 import './fx.css';
 
 /** Height of the sea surface (matches the sea mesh in water.ts). */
@@ -67,7 +70,9 @@ interface Entry {
   root: THREE.Group;
   inner: THREE.Group;
   pickMesh: THREE.Mesh;
-  model: BuildingModel;
+  modelName: string;
+  winDelay: number;
+  powered: boolean;
   /** Size the model is drawn at. */
   scale: number;
   shown: Shown;
@@ -75,10 +80,17 @@ interface Entry {
   wantSince: number;
   grows: { at: number; to: Shown }[];
   anim: { type: 'drop' | 'pop'; t0: number } | null;
+  matrixDirty: boolean;
+  lastY: number;
 }
 
 interface Sinking {
-  e: Entry;
+  key: string;
+  cell: CellInfo;
+  root: THREE.Group;
+  inner: THREE.Group;
+  scale: number;
+  model: BuildingModel;
   t0: number;
   mats: THREE.Material[];
 }
@@ -109,6 +121,12 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
   private readonly mats: Mats = makeMats();
   private readonly buildCtx: BuildCtx;
   private puffGeom: THREE.BufferGeometry;
+  private readonly buildingBatch: BuildingBatch;
+  private readonly fsr = new FsrPipeline();
+  private readonly reflection = new WaterReflection();
+  private readonly reflectHidden: THREE.Object3D[] = [];
+  private skyEnv: THREE.Texture | null = null;
+  private readonly tmpMat = new THREE.Matrix4();
   private readonly pickProxyGeo = new THREE.CylinderGeometry(0.62, 0.66, 1.35, 6).translate(0, 0.675, 0);
   private readonly pickProxyMat = new THREE.MeshBasicMaterial({ visible: false });
   private readonly sun: THREE.DirectionalLight;
@@ -133,6 +151,7 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
   private readonly raycaster = new THREE.Raycaster();
   private readonly resizeObs: ResizeObserver;
   private graphics: GraphicsSettings;
+  private msaaSamples: number;
 
   private terrain: TerrainScene | null = null;
   private terrainSig = '';
@@ -251,6 +270,11 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
 
   private time = 0;
   private last = 0;
+  private activeUntil = 0;
+  private shadowDirty = true;
+  private shadowSkip = false;
+  private lastShadowTx = 0;
+  private lastShadowTz = 0;
   private raf = 0;
   private introT0 = -10;
   private rippleAcc = 0;
@@ -270,6 +294,7 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     const cfg = detailConfig(this.graphics);
     this.puffGeom = new THREE.IcosahedronGeometry(0.06, Math.max(1, cfg.icoDetail));
     this.buildCtx = { mats: this.mats, puffGeom: this.puffGeom, detail: this.graphics.meshDetail };
+    this.buildingBatch = new BuildingBatch(this.mats, this.puffGeom);
     this.walkers = new Walkers(this.mats, this.graphics.meshDetail, cfg.walkerShadows);
     this.walkers.onTraverse = (a, b, n) => this.footpaths.addTraversal(a, b, n);
     this.fireflies = new Fireflies(this.mats);
@@ -281,15 +306,26 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
       powerPreference: 'high-performance',
       outputBufferType: THREE.HalfFloatType,
     });
+    this.msaaSamples = AA_SAMPLES[this.graphics.antialias];
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    if (typeof gl.renderbufferStorageMultisample === 'function') {
+      const origMsaa = gl.renderbufferStorageMultisample.bind(gl);
+      gl.renderbufferStorageMultisample = (target, samples, internalformat, width, height) => {
+        origMsaa(target, Math.min(samples, this.msaaSamples), internalformat, width, height);
+      };
+    }
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.graphics.renderScale));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.NeutralToneMapping;
     this.renderer.toneMappingExposure = 1;
     this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     setSurfaceDetail(cfg.surfaceDetail);
+    setSimpleMaterials(this.graphics.materials === 'simple');
     this.postFx = new PostFx(Math.max(1, container.clientWidth), Math.max(1, container.clientHeight));
-    this.postFx.apply(this.renderer, this.graphics.postFx, this.postTier(cfg));
+    this.postFx.apply(this.renderer, this.postOpts(this.graphics, cfg), this.graphics.fsr !== 'off');
     const el = this.renderer.domElement;
     el.classList.add('gt-webgl');
     el.style.display = 'block';
@@ -300,7 +336,8 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
 
     this.scene.fog = this.fogObj;
     this.scene.background = new THREE.Color(0xc3d4dc);
-    this.scene.environment = skyEnvironment(this.renderer);
+    if (this.graphics.skyLight) this.skyEnv = skyEnvironment(this.renderer);
+    this.scene.environment = this.skyEnv;
     this.scene.userData.skyLight = skyLight();
 
     // lights
@@ -341,6 +378,7 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     this.controls.addEventListener('change', this.clampPan);
 
     // scene graph
+    this.buildingsRoot.add(this.buildingBatch.group);
     this.islandRoot.add(this.buildingsRoot, this.hlGroup, this.ghostRoot);
     this.ghostRoot.visible = false;
     this.islandRoot.add(this.transit.group, this.links.group, this.cellFx.group, this.pulses.group, this.coins.mesh, this.footpaths.group, this.walkers.group, this.fireflies.mesh, this.marvelFx.group, this.fleet.group, this.flags.group, this.battle.group);
@@ -376,12 +414,13 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     container.addEventListener('pointermove', this.onMove);
     container.addEventListener('pointerup', this.onUp);
     container.addEventListener('pointerleave', this.onLeave);
+    container.addEventListener('wheel', this.onWake, { passive: true });
     container.addEventListener('contextmenu', this.onContext);
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('blur', this.onBlur);
+    window.addEventListener('focus', this.onWake);
 
-    this.last = performance.now();
     this.raf = requestAnimationFrame(this.frame);
   }
 
@@ -392,6 +431,8 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     if (state === this.lastState) return;
     this.lastState = state;
     this.stormAt = stormAt;
+    this.onWake();
+    this.invalidateShadows();
     let sig = `${state.seed}:${state.radius}:`;
     for (const k in state.cells) sig += k + state.cells[k].terrain[0];
     const fresh = sig !== this.terrainSig;
@@ -454,6 +495,8 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
   /** Shows a campaign (its islands, people, ships and flags), or null to clear what only a campaign has. */
   setCampaign(scene: CampaignScene | null): void {
     this.campaign = scene;
+    this.invalidateShadows();
+    this.onWake();
     if (scene) {
       this.setState(scene.state);
       this.fleet.setBoats(scene.boats, scene.state.cells);
@@ -476,10 +519,12 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
 
   /** Plays a landing on the shore. Returns how many seconds it takes. */
   playBattle(b: BattleView): number {
+    this.invalidateShadows();
     return this.battle.play(b, this.time);
   }
 
   skipBattle(): void {
+    this.invalidateShadows();
     this.battle.skip();
   }
 
@@ -498,10 +543,23 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
   /** Time of day (0..1, 0 = midnight). Pass null to go back to the real-time cycle. For tuning and tests. */
   setTimeOfDay(tod: number | null): void {
     this.todOverride = tod;
+    this.invalidateShadows();
   }
 
-  private postTier(cfg: DetailConfig): { grade: boolean; ao: boolean } {
-    return { grade: cfg.grade, ao: cfg.ssao };
+  private postOpts(g: GraphicsSettings, cfg: DetailConfig): PostOptions {
+    return { bloom: g.bloom, ssao: g.ssao, tiltShift: g.tiltShift, grade: cfg.grade };
+  }
+
+  private syncWebGlOnly(): void {
+    const rt = Boolean(this._native);
+    const cfg = detailConfig(this.graphics);
+    setSimpleMaterials(!rt && this.graphics.materials === 'simple');
+    setSurfaceDetail(rt ? this.graphics.meshDetail === 'high' : cfg.surfaceDetail);
+    if (rt || !this.graphics.waterReflections) {
+      this.reflection.release();
+      this.sea?.setReflection(null);
+    }
+    this.applyLook(this.curTod());
   }
 
   getGraphics(): GraphicsSettings {
@@ -515,10 +573,26 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     const next = normalizeGraphics(settings);
     const nextCfg = detailConfig(next);
     this.graphics = next;
+    this.onWake();
+    this.invalidateShadows();
 
     if (next.renderScale !== prev.renderScale) this.resize();
-    if (next.postFx !== prev.postFx || nextCfg.grade !== prevCfg.grade || nextCfg.ssao !== prevCfg.ssao) {
-      this.postFx.apply(this.renderer, next.postFx, this.postTier(nextCfg));
+    if (next.antialias !== prev.antialias) {
+      this.msaaSamples = AA_SAMPLES[next.antialias];
+      this.reallocateRenderTargets();
+    }
+    if (next.fsr !== prev.fsr) {
+      if (next.fsr === 'off') this.fsr.releaseTargets();
+      this.updateParticleScales();
+    }
+    if (
+      next.bloom !== prev.bloom ||
+      next.ssao !== prev.ssao ||
+      next.tiltShift !== prev.tiltShift ||
+      next.fsr !== prev.fsr ||
+      nextCfg.grade !== prevCfg.grade
+    ) {
+      this.postFx.apply(this.renderer, this.postOpts(next, nextCfg), next.fsr !== 'off');
     }
 
     // Shadows
@@ -534,7 +608,13 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
         }
       }
     }
-    setSurfaceDetail(nextCfg.surfaceDetail);
+    const rt = Boolean(this._native);
+    setSimpleMaterials(!rt && next.materials === 'simple');
+    setSurfaceDetail(rt ? next.meshDetail === 'high' : nextCfg.surfaceDetail);
+    if (rt || !next.waterReflections) {
+      this.reflection.release();
+      this.sea?.setReflection(null);
+    }
     this.walkers.setGraphics(next.meshDetail, nextCfg.walkerShadows);
     this.transit.setGraphics(next);
     this.terrain?.decor.setShadows(nextCfg.decorShadows);
@@ -558,6 +638,7 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
       this.puffGeom = new THREE.IcosahedronGeometry(0.06, Math.max(1, nextCfg.icoDetail));
       this.buildCtx.puffGeom = this.puffGeom;
       this.buildCtx.detail = next.meshDetail;
+      this.buildingBatch.setPuffGeom(this.puffGeom);
       this.cellFx.setDetail(next.meshDetail);
 
       for (const m of this.ghostCache.values()) m.dispose();
@@ -589,6 +670,7 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
   }
 
   setGhost(kind: BuildingKind | null, hex: Hex | null, valid: boolean): void {
+    this.onWake();
     this.ghostHex = kind && hex ? hex : null;
     if (!kind || !hex || !this.terrain) {
       this.ghostRoot.visible = false;
@@ -637,6 +719,7 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
 
   /** Green for a gain, red for a loss, gold for a suggestion. */
   setHighlights(hexes: { at: Hex; delta: number; gold?: boolean }[]): void {
+    this.onWake();
     for (const it of this.hlItems) it.group.visible = false;
     this.hlItems = [];
     if (!this.terrain) return;
@@ -669,6 +752,8 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
   }
 
   playEvents(events: GameEvent[]): void {
+    this.onWake();
+    this.invalidateShadows();
     const born = this.time;
     const placedNow = events.some((e) => e.type === 'placed');
     const visuals = new Map<string, PendingVisual>();
@@ -782,6 +867,7 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     const to = SEASONS[season];
     this.seasonIdx = (['spring', 'summer', 'monsoon', 'winter'] as const).indexOf(season);
     if (to === this.seasonTo) return;
+    this.invalidateShadows();
     this.seasonFrom = cloneParams(this.seasonCur);
     this.seasonTo = to;
     this.seasonT0 = this.time;
@@ -825,7 +911,7 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     this.walkers.update(0, this.time, 0);
     let url = '';
     try {
-      this.renderer.render(this.scene, this.camera);
+      this.renderWebGl(true);
       url = this.renderer.domElement.toDataURL('image/png');
     } finally {
       this.hoverRing.visible = ring;
@@ -837,7 +923,7 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
       this.applyLook(this.curTod());
       this.tickModels();
       this.walkers.update(0, this.time, this.look.night);
-      this.renderer.render(this.scene, this.camera);
+      this.renderWebGl(true);
     }
     return url;
   }
@@ -852,10 +938,12 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     el.removeEventListener('pointermove', this.onMove);
     el.removeEventListener('pointerup', this.onUp);
     el.removeEventListener('pointerleave', this.onLeave);
+    el.removeEventListener('wheel', this.onWake);
     el.removeEventListener('contextmenu', this.onContext);
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('blur', this.onBlur);
+    window.removeEventListener('focus', this.onWake);
     this.controls.removeEventListener('change', this.clampPan);
     this.controls.dispose();
     for (const e of [...this.entries.values()]) this.removeEntry(e);
@@ -883,8 +971,13 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     this.battle.dispose();
     this.fireflies.dispose();
     this.labels.dispose();
-    this.postFx.apply(this.renderer, false);
+    this.postFx.apply(this.renderer, { bloom: false, ssao: false, tiltShift: false, grade: false });
     this.postFx.dispose();
+    this.fsr.dispose();
+    this.reflection.dispose();
+    this.skyEnv?.dispose();
+    this.skyEnv = null;
+    this.buildingBatch.dispose();
     for (const m of this.ghostCache.values()) m.dispose();
     this.ghostCache.clear();
     this.ringGeo.dispose();
@@ -981,18 +1074,15 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     this.pickList = list;
   }
 
-  private makeModel(key: string, s: Shown): BuildingModel {
-    const c = this.terrain?.byKey.get(key);
-    const m = createBuilding(s.kind, s.level, { ...this.buildCtx, winDelay: hash(this.seed, c?.q ?? 0, c?.r ?? 0, 5) });
-    for (const mesh of m.meshes) mesh.userData.key = key;
-    if (c && this.lastState && isFuture(s.kind)) m.setPowered(isPowered(this.lastState, c));
-    return m;
+  private entryMatrix(e: Pick<Entry, 'root' | 'inner'>): THREE.Matrix4 {
+    e.root.updateMatrix();
+    e.inner.updateMatrix();
+    return this.tmpMat.multiplyMatrices(e.root.matrix, e.inner.matrix);
   }
 
   private createEntry(key: string, want: Shown): void {
     const cell = this.terrain!.byKey.get(key);
     if (!cell) return;
-    const model = this.makeModel(key, want);
     const root = new THREE.Group();
     const inner = new THREE.Group();
     // the Megacity is built to fill its island exactly, its docks facing the six neighbours
@@ -1000,32 +1090,55 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     const scale = mega ? 1 : BUILD_SCALE;
     inner.rotation.y = mega ? 0 : (hash(this.seed, cell.q, cell.r, 77) - 0.5) * 0.7;
     inner.scale.setScalar(scale);
-    inner.add(model.group);
     const pickMesh = new THREE.Mesh(this.pickProxyGeo, this.pickProxyMat);
     pickMesh.userData.key = key;
     if (mega) pickMesh.scale.set(3.6, 4, 3.6);
     root.add(inner, pickMesh);
-    root.position.set(cell.x, cell.topY + cell.lift, cell.z);
+    const y = cell.topY + cell.lift;
+    root.position.set(cell.x, y, cell.z);
     this.buildingsRoot.add(root);
     this.terrain!.decor.setHidden(key, true);
-    this.entries.set(key, { key, cell, root, inner, pickMesh, model, scale, shown: want, want, wantSince: this.time, grows: [], anim: null });
+    const mn = modelName(want.kind, want.level);
+    const winDelay = hash(this.seed, cell.q, cell.r, 5);
+    const powered = !this.lastState || !isFuture(want.kind) || isPowered(this.lastState, cell);
+    this.buildingBatch.add(key, mn, this.entryMatrix({ root, inner }), winDelay, powered);
+    this.invalidateShadows();
+    this.entries.set(key, {
+      key,
+      cell,
+      root,
+      inner,
+      pickMesh,
+      modelName: mn,
+      winDelay,
+      powered,
+      scale,
+      shown: want,
+      want,
+      wantSince: this.time,
+      grows: [],
+      anim: null,
+      matrixDirty: false,
+      lastY: y,
+    });
   }
 
   private removeEntry(e: Entry): void {
     this.buildingsRoot.remove(e.root);
-    e.model.dispose();
+    this.buildingBatch.remove(e.key);
     this.entries.delete(e.key);
     this.terrain?.decor.setHidden(e.key, false);
+    this.invalidateShadows();
     this.rebuildPickSoon = true;
   }
   private rebuildPickSoon = false;
 
   private swapModel(e: Entry, s: Shown): void {
-    e.inner.remove(e.model.group);
-    e.model.dispose();
-    e.model = this.makeModel(e.key, s);
-    e.inner.add(e.model.group);
     e.shown = s;
+    e.modelName = modelName(s.kind, s.level);
+    e.powered = !this.lastState || !isFuture(s.kind) || isPowered(this.lastState, e.cell);
+    this.buildingBatch.add(e.key, e.modelName, this.entryMatrix(e), e.winDelay, e.powered);
+    this.invalidateShadows();
     this.rebuildPick();
   }
 
@@ -1180,8 +1293,18 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
   /** Windows of the new kinds go dark on a power net that is short, and a Maglev Hub turns to face its line. */
   private syncBuildings(state: GameState): void {
     for (const e of this.entries.values()) {
-      e.model.setPowered(!isFuture(e.want.kind) || isPowered(state, e.cell));
-      if (e.want.kind === 'maglevhub') e.inner.rotation.y = -lineHeading(state.maglevs ?? [], e.key);
+      const powered = !isFuture(e.want.kind) || isPowered(state, e.cell);
+      if (powered !== e.powered) {
+        e.powered = powered;
+        this.buildingBatch.setPowered(e.key, powered);
+      }
+      if (e.want.kind === 'maglevhub') {
+        const nextRot = -lineHeading(state.maglevs ?? [], e.key);
+        if (nextRot !== e.inner.rotation.y) {
+          e.inner.rotation.y = nextRot;
+          e.matrixDirty = true;
+        }
+      }
     }
   }
 
@@ -1233,17 +1356,24 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
 
   private finishRemove(e: Entry, unhide: boolean): void {
     this.buildingsRoot.remove(e.root);
-    e.model.dispose();
+    this.buildingBatch.remove(e.key);
     if (unhide && !this.entries.has(e.key)) this.terrain?.decor.setHidden(e.key, false);
+    this.invalidateShadows();
+    this.rebuildPickSoon = true;
+  }
+
+  private finishSinking(s: Sinking, unhide: boolean): void {
+    s.mats.forEach((m) => m.dispose());
+    this.buildingsRoot.remove(s.root);
+    s.model.dispose();
+    if (unhide && !this.entries.has(s.key)) this.terrain?.decor.setHidden(s.key, false);
+    this.invalidateShadows();
     this.rebuildPickSoon = true;
   }
 
   private flushLeaving(unhide: boolean): void {
     for (const e of this.limbo) this.finishRemove(e, unhide);
-    for (const s of this.sinking) {
-      s.mats.forEach((m) => m.dispose());
-      this.finishRemove(s.e, unhide);
-    }
+    for (const s of this.sinking) this.finishSinking(s, unhide);
     this.limbo.length = 0;
     this.sinking.length = 0;
   }
@@ -1257,15 +1387,20 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
           this.finishRemove(e, true);
           continue;
         }
+        this.buildingBatch.remove(e.key);
+        const model = createBuilding(e.shown.kind, e.shown.level, { ...this.buildCtx, winDelay: e.winDelay });
+        model.setPowered(e.powered);
+        e.inner.add(model.group);
         const mats: THREE.Material[] = [];
-        for (const m of e.model.meshes) {
+        for (const m of model.meshes) {
           const mm = (m.material as THREE.Material).clone();
           mm.transparent = true;
           m.material = mm;
           mats.push(mm);
         }
         e.anim = null;
-        this.sinking.push({ e, t0: time, mats });
+        this.invalidateShadows();
+        this.sinking.push({ key: e.key, cell: e.cell, root: e.root, inner: e.inner, scale: e.scale, model, t0: time, mats });
       }
       this.limbo.length = 0;
     }
@@ -1276,15 +1411,13 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
       const s = this.sinking[i];
       const u = (time - s.t0) / SINK_DUR;
       if (u >= 1) {
-        s.mats.forEach((m) => m.dispose());
-        this.finishRemove(s.e, true);
+        this.finishSinking(s, true);
         this.sinking.splice(i, 1);
         continue;
       }
-      const e = s.e;
-      e.root.position.y = e.cell.topY + e.cell.lift - 0.9 * u * u;
-      e.inner.rotation.z = Math.sin(u * 14) * 0.06 * (1 - u);
-      e.inner.scale.setScalar(e.scale * (1 - 0.2 * u));
+      s.root.position.y = s.cell.topY + s.cell.lift - 0.9 * u * u;
+      s.inner.rotation.z = Math.sin(u * 14) * 0.06 * (1 - u);
+      s.inner.scale.setScalar(s.scale * (1 - 0.2 * u));
       const o = 1 - smoothstep(0.25, 1, u);
       for (const m of s.mats) m.opacity = o;
     }
@@ -1300,6 +1433,7 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
 
   /** Back to the starting view, centred on the map. `half` = [width, depth] in world units that must fit from the centre out. */
   recenter(half?: [number, number], nudge = 0.09): void {
+    this.invalidateShadows();
     this.glide = null;
     this.nudge = nudge;
     this.shift = 0;
@@ -1318,6 +1452,7 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
   frameLand(inset: { top: number; right: number; bottom: number; left: number }): void {
     const list = this.terrain?.list;
     if (!list?.length) return;
+    this.invalidateShadows();
     this.glide = null;
     const w = this.width - inset.left - inset.right;
     const h = this.height - inset.top - inset.bottom;
@@ -1775,14 +1910,25 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     return this.todOverride ?? todAt(this.time, START_TOD);
   }
 
+  private invalidateShadows(): void {
+    this.shadowDirty = true;
+  }
+
   /** On a big map one shadow box over everything would be blurry, so the box follows the camera and grows with its distance. */
   private aimShadows(): void {
     const at = this.controls.target;
     const half = clamp(Math.ceil((this.camera.position.distanceTo(at) * 0.62) / 4) * 4, 13, 13 * this.viewScale);
-    this.sun.target.position.set(Math.round(at.x / 2) * 2, 0, Math.round(at.z / 2) * 2);
+    const tx = Math.round(at.x / 2) * 2;
+    const tz = Math.round(at.z / 2) * 2;
+    this.sun.target.position.set(tx, 0, tz);
     // Farther back along the same ray, so a wide box still starts in front of everything.
     this.sun.position.multiplyScalar(half / 13).add(this.sun.target.position);
     const sc = this.sun.shadow.camera;
+    if (tx !== this.lastShadowTx || tz !== this.lastShadowTz || sc.right !== half) {
+      this.lastShadowTx = tx;
+      this.lastShadowTz = tz;
+      this.invalidateShadows();
+    }
     if (sc.right === half) return;
     sc.left = sc.bottom = -half;
     sc.right = sc.top = half;
@@ -1806,8 +1952,13 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     this.hemi.color.copy(L.hemiSky);
     this.hemi.groundColor.copy(L.hemiGround);
     // the sky image supplies part of the ambient light; the hemisphere light carries the time-of-day colour
-    this.hemi.intensity = L.hemiIntensity * HEMI_SHARE;
-    this.scene.environmentIntensity = envIntensity(L);
+    const useSky = Boolean(this._native) || this.graphics.skyLight;
+    if (useSky && !this.skyEnv) this.skyEnv = skyEnvironment(this.renderer);
+    const envK = envIntensity(L);
+    this.scene.environment = useSky ? this.skyEnv : null;
+    this.scene.environmentIntensity = useSky ? envK : 0;
+    const hemiShare = useSky ? HEMI_SHARE : HEMI_SHARE + (1 - HEMI_SHARE) * (envK / 0.55);
+    this.hemi.intensity = L.hemiIntensity * hemiShare;
     this.fogObj.color.copy(L.fog);
     (this.scene.background as THREE.Color).copy(L.fog);
     this.renderer.toneMappingExposure = L.exposure * EXPOSURE;
@@ -1825,7 +1976,26 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
   }
 
   private tickModels(): void {
-    for (const e of this.entries.values()) e.model.tick?.(this.time);
+    this.buildingBatch.update(this.time, this.camera, this.renderHeightPx(), !this.native);
+  }
+
+  private fsrScale(): number {
+    return FSR_SCALE[this.graphics.fsr];
+  }
+
+  private renderHeightPx(): number {
+    return Math.max(1, Math.round(this.renderer.domElement.height * this.fsrScale()));
+  }
+
+  private updateParticleScales(): void {
+    const dpr = Math.min(window.devicePixelRatio || 1, this.graphics.renderScale);
+    const scale = this.fsrScale();
+    const h = this.renderHeightPx();
+    const px = h / (2 * Math.tan((this.camera.fov * Math.PI) / 360));
+    this.dust.setScale(px);
+    this.sparks.setScale(px);
+    this.motes.setScale(px);
+    this.stars.setDpr(dpr * scale);
   }
 
   // ---------------------------------------------------------------- residents + fireflies
@@ -1919,6 +2089,16 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     this.controls.update();
   }
 
+  private reallocateRenderTargets(): void {
+    const w = this.width;
+    const h = this.height;
+    if (w >= 2 && h >= 2) {
+      this.renderer.setSize(w - 1, h, false);
+      this.renderer.setSize(w, h, false);
+    }
+    this.fsr.releaseTargets();
+  }
+
   private resize(): void {
     const w = this.container.clientWidth;
     const h = this.container.clientHeight;
@@ -1933,12 +2113,10 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     // Nudge the island up so the card hand at the bottom covers less of it.
     this.offsetView();
     this.camera.updateProjectionMatrix();
-    const px = this.renderer.domElement.height / (2 * Math.tan((this.camera.fov * Math.PI) / 360));
-    this.dust.setScale(px);
-    this.sparks.setScale(px);
-    this.motes.setScale(px);
-    this.stars.setDpr(dpr);
+    this.updateParticleScales();
     this.applyViewRange();
+    this.invalidateShadows();
+    this.onWake();
     if (first) this.fitCamera();
   }
 
@@ -2044,7 +2222,7 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
         // The proxy is a coarse hex prism; only count it if the ray really touches the building, else a
         // low cottage's proxy in front would steal hovers meant for the hex behind it.
         const e = k ? this.entries.get(k) : undefined;
-        if (c && (!e || this.raycaster.intersectObject(e.model.group, true).length > 0)) return c;
+        if (c && (!e || this.buildingBatch.hitTest(this.raycaster, k!))) return c;
       }
     }
     return null;
@@ -2071,12 +2249,18 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     this.hoverRing.scale.set(big ? 2.9 : 1, 1, big ? 2.9 : 1);
   }
 
+  private readonly onWake = (): void => {
+    this.activeUntil = performance.now() + INPUT_WAKE_MS;
+  };
+
   private readonly onDown = (e: PointerEvent): void => {
+    this.onWake();
     this.down = { x: e.clientX, y: e.clientY, button: e.button };
     this.dragged = false;
   };
 
   private readonly onMove = (e: PointerEvent): void => {
+    this.onWake();
     if (this.down && !this.dragged && Math.hypot(e.clientX - this.down.x, e.clientY - this.down.y) > DRAG_PX) this.dragged = true;
     if (this.dragged) {
       this.pointerPending = false;
@@ -2094,6 +2278,7 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
   };
 
   private readonly onUp = (e: PointerEvent): void => {
+    this.onWake();
     const d = this.down;
     const wasDrag = this.dragged;
     this.down = null;
@@ -2121,6 +2306,7 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
   private readonly onContext = (e: Event): void => e.preventDefault();
 
   private readonly onKeyDown = (e: KeyboardEvent): void => {
+    this.onWake();
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     const tag = (e.target as HTMLElement | null)?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA') return;
@@ -2128,6 +2314,7 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
   };
 
   private readonly onKeyUp = (e: KeyboardEvent): void => {
+    this.onWake();
     this.keys.delete(e.key.toLowerCase());
   };
 
@@ -2183,18 +2370,82 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
 
   // ---------------------------------------------------------------- frame
 
+  private _native: NativeScene | null = null;
+
   /** Set while the native ray-traced layer draws the picture; WebGL then only updates the scene (picking still works). */
-  native: NativeScene | null = null;
+  get native(): NativeScene | null {
+    return this._native;
+  }
+
+  set native(next: NativeScene | null) {
+    if (this._native === next) return;
+    this._native = next;
+    this.syncWebGlOnly();
+  }
+
+  private renderReflection(fullW: number, fullH: number): void {
+    if (!this.sea) return;
+    const h = this.reflectHidden;
+    h.length = 0;
+    h.push(
+      this.sea.mesh,
+      this.walkers.group,
+      this.footpaths.group,
+      this.fireflies.mesh,
+      this.cellFx.group,
+      this.pulses.group,
+      this.coins.mesh,
+      this.hlGroup,
+      this.ghostRoot,
+      this.hoverRing,
+      this.stars.points,
+      this.motes.points,
+      this.rain.lines,
+      this.dust.points,
+      this.sparks.points,
+      this.columns.group,
+    );
+    if (this.terrain) h.push(this.terrain.decor.heads, this.terrain.decor.stems, this.terrain.decor.tufts);
+    if (this.buildingBatch.puffs) h.push(this.buildingBatch.puffs);
+    const ok = this.reflection.render(this.renderer, this.scene, this.camera, SEA_PLANE_Y, fullW, fullH, h);
+    h.length = 0;
+    this.sea.setReflection(ok ? this.reflection.texture : null, this.reflection.matrix);
+  }
+
+  private renderWebGl(forceShadows = false): void {
+    const scale = this.fsrScale();
+    if (this.graphics.waterReflections) {
+      const fullW = Math.max(2, this.renderer.domElement.width);
+      const fullH = Math.max(2, this.renderer.domElement.height);
+      const dims = scale < 1 ? fsrDimensions(fullW, fullH, scale) : { width: fullW, height: fullH };
+      this.renderReflection(dims.width, dims.height);
+    }
+    if (forceShadows || this.shadowDirty || !this.shadowSkip) {
+      this.renderer.shadowMap.needsUpdate = true;
+      this.shadowDirty = false;
+      this.shadowSkip = true;
+    } else {
+      this.shadowSkip = false;
+    }
+    this.postFx.updateCamera(this.camera);
+    if (scale < 1) {
+      this.fsr.render(this.renderer, this.scene, this.camera, this.postFx, scale, this.msaaSamples);
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
+  }
 
   private readonly frame = (ms: number): void => {
     if (this.disposed) return;
     this.raf = requestAnimationFrame(this.frame);
-    const rawMs = Math.max(0, ms - this.last);
-    const dt = Math.min(0.1, rawMs / 1000);
+    const focused = typeof document === 'undefined' ? true : document.hasFocus();
+    if (!shouldRenderFrame(ms, this.last, focused, ms < this.activeUntil)) return;
+    const rawMs = this.last > 0 ? Math.max(0, ms - this.last) : 0;
+    const dt = frameDeltaSeconds(ms, this.last, focused);
     this.last = ms;
     this.time += dt;
 
-    if (this.callbacks.onFps) {
+    if (this.callbacks.onFps && rawMs > 0) {
       this.fpsAcc += rawMs;
       this.fpsFrames++;
       if (this.fpsAcc >= 500) {
@@ -2233,11 +2484,10 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     }
     this.controls.update();
     this.update(dt);
-    if (this.native) {
-      this.native.frame(this.scene, this.camera, this.sun, this.hemi, this.renderer.toneMappingExposure, this.look, this.graphics.postFx, this.time, this.graphics.renderScale, detailConfig(this.graphics).grade, UPSCALE_FACTOR[this.graphics.upscale]);
+    if (this._native) {
+      this._native.frame(this.scene, this.camera, this.sun, this.hemi, this.renderer.toneMappingExposure, this.look, this.graphics.bloom, this.time, this.graphics.renderScale, detailConfig(this.graphics).grade, UPSCALE_FACTOR[this.graphics.upscale]);
     } else {
-      this.postFx.updateCamera(this.camera);
-      this.renderer.render(this.scene, this.camera);
+      this.renderWebGl(false);
     }
     this.labels.update(this.time, (v) => this.projectWorld(v));
   };
@@ -2336,22 +2586,28 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
     let pickDirty = this.rebuildPickSoon;
     this.rebuildPickSoon = false;
     for (const e of this.entries.values()) {
-      e.root.position.y = e.cell.topY + e.cell.lift;
+      const baseY = e.cell.topY + e.cell.lift;
+      let dirty = e.matrixDirty || baseY !== e.lastY;
+      e.lastY = baseY;
+      e.root.position.y = baseY;
       while (e.grows.length && e.grows[0].at <= time) {
         const g = e.grows.shift()!;
         this.swapModel(e, g.to);
         e.anim = { type: 'pop', t0: time };
         this.growFx(e.cell);
         pickDirty = false;
+        dirty = true;
       }
       if (!e.grows.length && (e.shown.kind !== e.want.kind || e.shown.level !== e.want.level) && time - e.wantSince > 0.15 && !(e.anim && e.anim.type === 'drop')) {
         this.swapModel(e, e.want);
         e.anim = { type: 'pop', t0: time };
+        dirty = true;
       }
-      let sx = 1;
-      let sy = 1;
-      let yo = 0;
       if (e.anim) {
+        dirty = true;
+        let sx = 1;
+        let sy = 1;
+        let yo = 0;
         const age = time - e.anim.t0;
         if (e.anim.type === 'drop') {
           const u = age / DROP_DUR;
@@ -2373,11 +2629,19 @@ export class IslandRenderer implements RendererApi, RendererV2, RendererV3 {
             yo = Math.sin(u * Math.PI) * 0.08;
           }
         }
+        e.inner.position.y = yo;
+        e.inner.scale.set(sx * e.scale, sy * e.scale, sx * e.scale);
       }
-      e.inner.position.y = yo;
-      e.inner.scale.set(sx * e.scale, sy * e.scale, sx * e.scale);
-      e.model.tick?.(time);
+      if (dirty) {
+        e.matrixDirty = false;
+        this.buildingBatch.setMatrix(e.key, this.entryMatrix(e));
+      }
     }
+    const allowLod = !this.native;
+    const renderH = this.renderHeightPx();
+    this.buildingBatch.update(time, this.camera, renderH, allowLod);
+    this.terrain?.decor.updateLod(this.camera, renderH, allowLod);
+    this.clouds.updateLod(this.camera, renderH, allowLod);
     if (pickDirty) this.rebuildPick();
 
     // ghost

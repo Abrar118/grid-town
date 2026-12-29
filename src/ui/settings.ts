@@ -21,6 +21,7 @@ interface Row {
   label: string;
   sub: string;
   opts: readonly Opt[];
+  webglOnly?: boolean;
 }
 
 const ROWS: readonly Row[] = [
@@ -46,9 +47,59 @@ const ROWS: readonly Row[] = [
     ],
   },
   {
-    key: 'postFx',
+    key: 'materials',
+    label: 'Materials',
+    sub: 'Surface maps and detail',
+    webglOnly: true,
+    opts: [
+      { value: 'simple', label: 'Simple' },
+      { value: 'full', label: 'Full' },
+    ],
+  },
+  {
+    key: 'skyLight',
+    label: 'Sky lighting',
+    sub: 'HDR sky environment light',
+    webglOnly: true,
+    opts: [
+      { value: 'false', label: 'Off' },
+      { value: 'true', label: 'On' },
+    ],
+  },
+  {
+    key: 'waterReflections',
+    label: 'Water reflections',
+    sub: 'Mirror islands and boats in the sea',
+    webglOnly: true,
+    opts: [
+      { value: 'false', label: 'Off' },
+      { value: 'true', label: 'On' },
+    ],
+  },
+  {
+    key: 'bloom',
     label: 'Bloom',
     sub: 'Warm light glow',
+    opts: [
+      { value: 'false', label: 'Off' },
+      { value: 'true', label: 'On' },
+    ],
+  },
+  {
+    key: 'ssao',
+    label: 'Ambient shading',
+    sub: 'Soft corner shadows (SSAO)',
+    webglOnly: true,
+    opts: [
+      { value: 'false', label: 'Off' },
+      { value: 'true', label: 'On' },
+    ],
+  },
+  {
+    key: 'tiltShift',
+    label: 'Tilt-shift blur',
+    sub: 'Miniature edge softness',
+    webglOnly: true,
     opts: [
       { value: 'false', label: 'Off' },
       { value: 'true', label: 'On' },
@@ -71,6 +122,28 @@ const ROWS: readonly Row[] = [
       { value: '1', label: '1×' },
       { value: '1.5', label: '1.5×' },
       { value: '2', label: '2×' },
+    ],
+  },
+  {
+    key: 'antialias',
+    label: 'Anti-aliasing',
+    sub: 'Smooth jagged edges (MSAA)',
+    webglOnly: true,
+    opts: [
+      { value: 'off', label: 'Off' },
+      { value: '2x', label: '2×' },
+      { value: '4x', label: '4×' },
+    ],
+  },
+  {
+    key: 'fsr',
+    label: 'FSR Upscaling',
+    sub: 'Render smaller and sharpen',
+    webglOnly: true,
+    opts: [
+      { value: 'off', label: 'Off' },
+      { value: 'quality', label: 'Quality' },
+      { value: 'balanced', label: 'Balanced' },
     ],
   },
   {
@@ -102,6 +175,7 @@ export class SettingsModal {
   private presetRow = el('div', 'gt-seg gt-presets');
   private customTag = el('span', 'gt-custom-tag', 'Custom');
   private rowsBox = el('div', 'gt-gfx-rows');
+  private webglRows: HTMLElement[] = [];
   private settings: GraphicsSettings = DEFAULT_GRAPHICS;
   private open = false;
 
@@ -132,7 +206,11 @@ export class SettingsModal {
       this.presetRow.appendChild(b);
     }
 
-    for (const row of ROWS) this.rowsBox.appendChild(this.row(row));
+    for (const row of ROWS) {
+      const node = this.row(row);
+      if (row.webglOnly) this.webglRows.push(node);
+      this.rowsBox.appendChild(node);
+    }
     if (canFullscreen()) this.addFullscreen();
 
     const foot = el('div', 'gt-settings-foot');
@@ -275,6 +353,7 @@ export class SettingsModal {
         b.setAttribute('aria-pressed', String((i === 1) === rt));
       });
       if (upscaling) upscaling.hidden = !rt;
+      for (const row of this.webglRows) row.hidden = rt;
     };
     mark(on);
     wrap.append(info, seg);

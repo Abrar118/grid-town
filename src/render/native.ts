@@ -603,6 +603,7 @@ export class NativeScene {
 
       if (inst.isInstancedMesh) {
         const wearAttr = inst.geometry.getAttribute('aWear') as THREE.InstancedBufferAttribute | undefined;
+        const emisAttr = inst.geometry.getAttribute('aEmis') as THREE.InstancedBufferAttribute | undefined;
         const stride = ptMeta?.stride ?? 1;
         for (let i = 0; i < inst.count; i++) {
           inst.getMatrixAt(i, this.m);
@@ -615,6 +616,11 @@ export class NativeScene {
             alpha *= wearAttr.getX(i);
             if (alpha < 0.02) continue;
           }
+          let emisScale = mat.emissiveIntensity ?? 1;
+          if (emisAttr) {
+            emisScale *= emisAttr.getX(i);
+            if (!isBasic && mat.emissive) this.e.copy(mat.emissive).multiplyScalar(emisScale);
+          }
           this.m.premultiply(inst.matrixWorld);
           this.c.copy(tint);
           if (inst.instanceColor) {
@@ -625,6 +631,25 @@ export class NativeScene {
           const layerAttr = ground && ground.layer === undefined ? inst.geometry.getAttribute('aLayer') : undefined;
           const tex = layerAttr ? this.groundTexture(layerAttr.getX(i)) : texId;
           this.pushInst(runFor(tex).data, alpha, snowWeight, geoId, tex, surfKind, flags);
+
+          if (isWin && emisScale > 0.08) {
+            const em = this.getEmitters(inst.geometry);
+            for (let j = 0; j < em.length; j += 4) {
+              this.a.set(em[j], em[j + 1], em[j + 2]).applyMatrix4(this.m);
+              const w = em[j + 3] * 0.42;
+              this.pushLight(lights, this.a.x, this.a.y, this.a.z, 2.55, this.e.r * w, this.e.g * w, this.e.b * w);
+            }
+          } else if (isGlow) {
+            const em = this.getEmitters(inst.geometry);
+            const k = (0.3 + 0.85 * night) * 0.48;
+            const own = mat.vertexColors ? inst.geometry.getAttribute('color') : undefined;
+            const hue = own ? this.k.fromBufferAttribute(own, 0).multiply(tint) : tint;
+            for (let j = 0; j < em.length; j += 4) {
+              this.a.set(em[j], em[j + 1], em[j + 2]).applyMatrix4(this.m);
+              const w = em[j + 3] * k;
+              this.pushLight(lights, this.a.x, this.a.y, this.a.z, 3.4, hue.r * w, hue.g * w, hue.b * w);
+            }
+          }
 
           if (ptMeta) {
             const we = this.m.elements;

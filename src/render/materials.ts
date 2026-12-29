@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { applySurface, type SurfaceKind } from './surface';
+import { SURF, applySurface, type SurfaceKind } from './surface';
 
 /** Uniforms shared by every patched material (season snow + foliage tint). */
 export const U = {
@@ -40,14 +40,56 @@ export interface GtMatMeta {
   detail: SurfaceKind;
 }
 
+let simpleMaterials = false;
+const SIMPLE_ROUGHNESS = 0.88;
+const trackedModels = new Map<THREE.MeshStandardMaterial, ModelMaps>();
+const trackedShaders = new Set<THREE.MeshStandardMaterial>();
+
+function applyModelMaps(m: THREE.MeshStandardMaterial, maps: ModelMaps): void {
+  m.map = maps.map;
+  m.normalMap = simpleMaterials ? null : maps.normalMap;
+  m.roughnessMap = simpleMaterials ? null : maps.roughnessMap;
+  m.roughness = simpleMaterials ? SIMPLE_ROUGHNESS : 1;
+  // baked in the glTF UV convention (same flip GLTFLoader applies)
+  m.normalScale.set(1, -1);
+}
+
+function trackShader(m: THREE.MeshStandardMaterial): void {
+  trackedShaders.add(m);
+  m.addEventListener('dispose', () => {
+    trackedShaders.delete(m);
+    trackedModels.delete(m);
+  });
+}
+
+export function isSimpleMaterials(): boolean {
+  return simpleMaterials;
+}
+
+export function setSimpleMaterials(on: boolean): void {
+  if (simpleMaterials === on) return;
+  simpleMaterials = on;
+  for (const [m, maps] of trackedModels) {
+    applyModelMaps(m, maps);
+    m.needsUpdate = true;
+  }
+  for (const m of trackedShaders) m.needsUpdate = true;
+}
+
 function patch(m: THREE.MeshStandardMaterial, foliage: boolean, snow: number, kind: SurfaceKind, detail: SurfaceKind = kind, mossShift = false): void {
   m.userData.gt = { foliage, snow, detail } satisfies GtMatMeta;
+  trackShader(m);
   m.onBeforeCompile = (s) => {
+    const simple = simpleMaterials;
     s.uniforms.uSnow = U.snow;
     s.uniforms.uFoliage = U.foliage;
     s.uniforms.uGtTime = U.time;
     s.uniforms.uGtClouds = U.clouds;
     s.uniforms.uGtWind = U.wind;
+    if (detail !== 'none') {
+      s.uniforms.uGtNoise = SURF.noise;
+      s.uniforms.uGtDetail = SURF.detail;
+    }
     s.vertexShader = s.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vGtW;\nuniform float uGtTime;\nuniform float uGtWind;')
       .replace(
@@ -66,10 +108,13 @@ function patch(m: THREE.MeshStandardMaterial, foliage: boolean, snow: number, ki
         }` : ''}
         #include <project_vertex>`,
       );
-    s.fragmentShader = s.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform float uSnow;\nuniform vec3 uFoliage;\nvarying vec3 vGtW;' + CLOUD_GLSL)
+    s.fragmentShader = s.fragmentShader.replace(
+      '#include <common>',
+      `#include <common>\nuniform float uSnow;\nuniform vec3 uFoliage;\nvarying vec3 vGtW;${simple ? '' : CLOUD_GLSL}`,
+    );
+    if (!simple) {
       // drifting cloud shadows dim the sun only
-      .replace(
+      s.fragmentShader = s.fragmentShader.replace(
         '#include <aomap_fragment>',
         `#include <aomap_fragment>
         {
@@ -77,10 +122,11 @@ function patch(m: THREE.MeshStandardMaterial, foliage: boolean, snow: number, ki
           reflectedLight.directDiffuse *= gtSun;
           reflectedLight.directSpecular *= gtSun;
         }`,
-      )
-      .replace(
-        '#include <emissivemap_fragment>',
-        `#include <emissivemap_fragment>
+      );
+    }
+    s.fragmentShader = s.fragmentShader.replace(
+      '#include <emissivemap_fragment>',
+      `#include <emissivemap_fragment>
         ${mossShift ? `{
           // Shift baked neon grass greens in model bases toward the olive-moss terrain palette.
           vec3 sg = pow(max(diffuseColor.rgb, vec3(0.0)), vec3(1.0 / 2.2));
@@ -107,10 +153,10 @@ function patch(m: THREE.MeshStandardMaterial, foliage: boolean, snow: number, ki
           float sm = smoothstep(0.35, 0.7, wn.y) * uSnow * ${snow.toFixed(2)};
           diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.94, 0.97, 1.0), sm);
         }`,
-      );
-    applySurface(s, detail);
+    );
+    if (!simple) applySurface(s, detail);
   };
-  m.customProgramCacheKey = () => `gt-${foliage ? 1 : 0}-${snow}-${kind}-${detail}-${mossShift ? 1 : 0}`;
+  m.customProgramCacheKey = () => `gt-${foliage ? 1 : 0}-${snow}-${kind}-${detail}-${mossShift ? 1 : 0}-${simpleMaterials ? 1 : 0}`;
 }
 
 const ROUGHNESS: Record<SurfaceKind, number> = { none: 0.8, ground: 0.95, rock: 0.9, building: 0.78, foliage: 0.8 };
@@ -144,11 +190,8 @@ export function modelMaterial(maps: ModelMaps | undefined, foliage: boolean): TH
   // foliage cards are seen from both sides
   m = new THREE.MeshStandardMaterial({ metalness: 0, roughness: 1, side: foliage ? THREE.DoubleSide : THREE.FrontSide });
   if (maps) {
-    m.map = maps.map;
-    m.normalMap = maps.normalMap;
-    m.roughnessMap = maps.roughnessMap;
-    // baked in the glTF UV convention (same flip GLTFLoader applies)
-    m.normalScale.set(1, -1);
+    trackedModels.set(m, maps);
+    applyModelMaps(m, maps);
   }
   // the textures already carry the surface detail; shift baked base greens to match the olive-moss terrain
   patch(m, foliage, 0.95, foliage ? 'foliage' : 'building', 'none', true);
@@ -163,10 +206,8 @@ export function roadMaterial(maps: ModelMaps | undefined): THREE.MeshStandardMat
   let m = roadMats.get(maps.map);
   if (m) return m;
   m = new THREE.MeshStandardMaterial({ metalness: 0, roughness: 1, side: THREE.FrontSide });
-  m.map = maps.map;
-  m.normalMap = maps.normalMap;
-  m.roughnessMap = maps.roughnessMap;
-  m.normalScale.set(1, -1);
+  trackedModels.set(m, maps);
+  applyModelMaps(m, maps);
   patch(m, false, 0.18, 'building', 'none');
   roadMats.set(maps.map, m);
   return m;
@@ -178,13 +219,11 @@ export function harborMaterial(maps: ModelMaps | undefined): THREE.MeshStandardM
   let m = harborMats.get(maps.map);
   if (m) return m;
   m = new THREE.MeshStandardMaterial({ metalness: 0, roughness: 1, side: THREE.FrontSide });
-  m.map = maps.map;
-  m.normalMap = maps.normalMap;
-  m.roughnessMap = maps.roughnessMap;
-  m.normalScale.set(1, -1);
+  trackedModels.set(m, maps);
+  applyModelMaps(m, maps);
   patch(m, false, 0.95, 'building', 'none', true);
   const base = m.onBeforeCompile.bind(m);
-  const baseKey = m.customProgramCacheKey();
+  const baseKey = m.customProgramCacheKey.bind(m);
   m.onBeforeCompile = (s, r) => {
     base(s, r);
     s.uniforms.uGtNight = U.night;
@@ -202,7 +241,7 @@ export function harborMaterial(maps: ModelMaps | undefined): THREE.MeshStandardM
         }`,
       );
   };
-  m.customProgramCacheKey = () => `${baseKey}-harbor-water`;
+  m.customProgramCacheKey = () => `${baseKey()}-harbor-water`;
   harborMats.set(maps.map, m);
   return m;
 }
@@ -221,21 +260,35 @@ export function groundMaterial(o: THREE.MeshStandardMaterialParameters, foliage:
   // for the ray tracer: the layer is fixed, or read from the aLayer instance attribute
   m.userData.gtGround = { layer };
   const base = m.onBeforeCompile.bind(m);
-  const baseKey = m.customProgramCacheKey();
+  const baseKey = m.customProgramCacheKey.bind(m);
   m.onBeforeCompile = (s, r) => {
     base(s, r);
-    if (!GROUND.color.value) return;
     s.uniforms.uGtGround = GROUND.color;
     s.uniforms.uGtGroundN = GROUND.normal;
+    if (!GROUND.color.value) return;
+    const simple = simpleMaterials;
     const fixed = layer !== undefined;
     s.vertexShader = s.vertexShader
       .replace('#include <common>', `#include <common>\n${fixed ? '' : 'attribute float aLayer;'}\nvarying float vGtLayer;`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>\nvGtLayer = ${fixed ? layer.toFixed(1) : 'aLayer'};`);
     s.fragmentShader = s.fragmentShader
-      .replace('#include <common>', '#include <common>\nprecision highp sampler2DArray;\nuniform sampler2DArray uGtGround;\nuniform sampler2DArray uGtGroundN;\nvarying float vGtLayer;')
+      .replace(
+        '#include <common>',
+        `#include <common>\nprecision highp sampler2DArray;\nuniform sampler2DArray uGtGround;${simple ? '' : '\nuniform sampler2DArray uGtGroundN;'}\nvarying float vGtLayer;`,
+      )
       .replace(
         '#include <normal_fragment_maps>',
-        `#include <normal_fragment_maps>
+        simple
+          ? `#include <normal_fragment_maps>
+        vec3 gtTint;
+        {
+          vec3 gwn = normalize((vec4(normal, 0.0) * viewMatrix).xyz);
+          bool flat_ = abs(gwn.y) > 0.6;
+          vec2 guv = (flat_ ? vGtW.xz : vec2(vGtW.x + vGtW.z, vGtW.y)) * 0.6;
+          vec3 at = vec3(guv, floor(vGtLayer + 0.5));
+          gtTint = texture(uGtGround, at).rgb * 2.0;
+        }`
+          : `#include <normal_fragment_maps>
         vec3 gtTint;
         {
           vec3 gwn = normalize((vec4(normal, 0.0) * viewMatrix).xyz);
@@ -253,7 +306,7 @@ export function groundMaterial(o: THREE.MeshStandardMaterialParameters, foliage:
       )
       .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ndiffuseColor.rgb *= gtTint;');
   };
-  m.customProgramCacheKey = () => `${baseKey}-ground-${layer ?? 'attr'}-${GROUND.color.value ? 1 : 0}`;
+  m.customProgramCacheKey = () => `${baseKey()}-ground-${layer ?? 'attr'}-${GROUND.color.value ? 1 : 0}`;
   return m;
 }
 
@@ -328,7 +381,16 @@ export function makeMats(): Mats {
     s.uniforms.uGtNight = U.night;
     s.vertexShader = s.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vGtW;\nvarying vec2 vGtL;')
-      .replace('#include <project_vertex>', 'vGtW = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvGtL = transformed.xz;\n#include <project_vertex>');
+      .replace(
+        '#include <project_vertex>',
+        `vec4 gtPondW = vec4(transformed, 1.0);
+        #ifdef USE_INSTANCING
+          gtPondW = instanceMatrix * gtPondW;
+        #endif
+        vGtW = (modelMatrix * gtPondW).xyz;
+        vGtL = transformed.xz;
+        #include <project_vertex>`,
+      );
     s.fragmentShader = s.fragmentShader
       .replace('#include <common>', `#include <common>\nvarying vec3 vGtW;\nvarying vec2 vGtL;\nuniform float uGtNight;${CLOUD_GLSL}`)
       .replace(
