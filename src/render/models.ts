@@ -4,6 +4,7 @@
  */
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { ensureLodReady } from './lod';
 import { GROUND, harborMaterial, modelMaterial, roadMaterial, type Mats, type ModelMaps } from './materials';
 
 const TWO_LEVEL = ['fishinghut', 'shrine', 'granary', 'pasture', 'smithy', 'inn', 'chapel', 'factory', 'tenement', 'reactor', 'exchange'];
@@ -81,7 +82,7 @@ export async function loadModels(read: ReadFile, texture?: ReadTexture, onProgre
   const worker = async (): Promise<void> => {
     while (next < names.length) await one(names[next++]);
   };
-  await Promise.all(Array.from({ length: 8 }, worker));
+  await Promise.all([ensureLodReady(), ...Array.from({ length: 8 }, worker)]);
 }
 
 const GROUND_LAYERS = 5;

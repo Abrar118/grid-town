@@ -3,6 +3,7 @@ import type { GameState, Terrain } from '../core/types';
 import { beveledHexTopGeom } from './geom';
 import { DEFAULT_GRAPHICS, detailConfig, type GraphicsSettings } from './graphics';
 import { DIRS, clamp, hash, hexToWorld, keyOf, mulberry32 } from './hex';
+import { getLodChain, pickLodIndex, type LodLevel } from './lod';
 import { LAYER, type Mats } from './materials';
 import { contactShadow, materialFor, model } from './models';
 import { buildLandField, type LandField } from './water';
@@ -129,6 +130,9 @@ class Decor {
   private locked = new Set<string>();
   private amount = 1;
   private dirty = false;
+  private headLod: readonly LodLevel[] = [];
+  private headLodIdx = 0;
+  private bounds = new THREE.Box3();
 
   addFlower(x: number, y: number, z: number, rot: number, s: number, th: number, key: string): void {
     this.fb.push({ x, y, z, rot, s, th, key });
@@ -140,14 +144,19 @@ class Decor {
   finish(mats: Mats, group: THREE.Group, seed: number, castShadows: boolean): void {
     const parts = model('flower0').parts;
     const n = Math.max(1, this.fb.length);
+    this.headLod = getLodChain(parts.head, 1.5, [16, 32]);
+    this.headLodIdx = 0;
     this.heads = new THREE.InstancedMesh(parts.head, mats.lit, n);
     this.stems = new THREE.InstancedMesh(parts.stem, mats.foliage, n);
     this.tufts = new THREE.InstancedMesh(model('tuft0').parts.tuft, mats.foliage, Math.max(1, this.tb.length));
     const col = new THREE.Color();
-    this.fb.forEach((_f, i) => {
+    this.bounds.makeEmpty();
+    this.fb.forEach((f, i) => {
       col.set(FLOWER_COLORS[Math.floor(hash(seed, i, 99) * FLOWER_COLORS.length)]);
       this.heads.setColorAt(i, col);
+      this.bounds.expandByPoint(_p.set(f.x, f.y, f.z));
     });
+    if (!this.bounds.isEmpty()) this.bounds.expandByScalar(0.2);
     for (const m of [this.heads, this.stems, this.tufts]) {
       m.frustumCulled = false;
       m.receiveShadow = true;
@@ -191,6 +200,21 @@ class Decor {
     if (Math.abs(a - this.amount) < 0.002) return;
     this.amount = a;
     this.refresh();
+  }
+
+  updateLod(camera: THREE.PerspectiveCamera, viewportHeightPx: number, allowLod: boolean): void {
+    if (!this.heads || this.headLod.length <= 1 || !this.fb.length) return;
+    let next = 0;
+    if (allowLod) {
+      _m.copy(this.heads.matrixWorld).invert();
+      _p.copy(camera.position).applyMatrix4(_m);
+      const dist = Math.max(0.1, this.bounds.distanceToPoint(_p));
+      next = pickLodIndex(this.headLod, this.headLodIdx, dist, viewportHeightPx, camera.fov);
+    }
+    if (next !== this.headLodIdx) {
+      this.headLodIdx = next;
+      this.heads.geometry = this.headLod[next].geo;
+    }
   }
 
   private refresh(): void {
@@ -367,13 +391,11 @@ export function buildTerrain(state: GameState, mats: Mats, settings: GraphicsSet
 
   // --- ponds ---
   const pondGeo = new THREE.CylinderGeometry(0.86, 0.86, 0.05, cfg.bevelTiles ? 18 : 6);
+  const pondMats: THREE.Matrix4[] = [];
   const stones: THREE.Matrix4[] = [];
   for (const c of list) {
     if (c.terrain !== 'water') continue;
-    const m = new THREE.Mesh(pondGeo, mats.pond);
-    m.position.set(c.x, c.topY + 0.1, c.z);
-    m.receiveShadow = true;
-    group.add(m);
+    pondMats.push(new THREE.Matrix4().makeTranslation(c.x, c.topY + 0.1, c.z));
     if (cfg.bevelTiles) {
       for (let k = 0; k < 11; k++) {
         const a = (k / 11) * Math.PI * 2 + hash(state.seed, c.q, c.r, k) * 0.3;
@@ -398,6 +420,8 @@ export function buildTerrain(state: GameState, mats: Mats, settings: GraphicsSet
     group.add(im);
     return im;
   };
+  if (pondMats.length) instanced(pondGeo, mats.pond, pondMats);
+  else pondGeo.dispose();
   if (stones.length) instanced(model('rock0').parts.lit, materialFor('rock0', 'lit'), stones);
 
   // --- trees (forest) ---
@@ -450,25 +474,20 @@ export function buildTerrain(state: GameState, mats: Mats, settings: GraphicsSet
   // --- mountains ---
   const pickMat = new THREE.MeshBasicMaterial({ visible: false });
   const isMtn = (q: number, r: number): boolean => byKey.get(keyOf(q, r))?.terrain === 'mountain';
-  const peak = (c: CellInfo, variant: number): THREE.Mesh => {
-    const name = MOUNTAINS[variant % MOUNTAINS.length];
-    const mesh = new THREE.Mesh(model(name).parts.lit, materialFor(name, 'lit'));
-    mesh.position.set(c.x, c.topY - 0.02, c.z);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    mesh.userData.key = c.key;
-    group.add(mesh);
-    return mesh;
-  };
+  const mtnBuckets: THREE.Matrix4[][] = MOUNTAINS.map(() => []);
   const heightOf = (c: CellInfo, neighbours: number): number => Math.min(2.3, 1.15 + c.variety * 0.45 + neighbours * 0.25);
   for (const c of list) {
     if (c.terrain !== 'mountain') continue;
     const nb = DIRS.filter(([dq, dr]) => isMtn(c.q + dq, c.r + dr)).length;
     const seed = Math.floor(hash(state.seed, c.q, c.r, 11) * 1e6);
     const H = heightOf(c, nb);
-    const main = peak(c, seed);
-    main.rotation.y = hash(seed, 3) * 6.28;
-    main.scale.y = H / PEAK_H;
+    mtnBuckets[seed % MOUNTAINS.length].push(
+      new THREE.Matrix4().compose(
+        new THREE.Vector3(c.x, c.topY - 0.02, c.z),
+        new THREE.Quaternion().setFromEuler(new THREE.Euler(0, hash(seed, 3) * 6.28, 0)),
+        new THREE.Vector3(1, H / PEAK_H, 1),
+      ),
+    );
     // a saddle between neighbouring peaks
     DIRS.forEach(([dq, dr], di) => {
       const o = byKey.get(keyOf(c.q + dq, c.r + dr));
@@ -476,12 +495,13 @@ export function buildTerrain(state: GameState, mats: Mats, settings: GraphicsSet
       const dx = o.x - c.x;
       const dz = o.z - c.z;
       const h = Math.min(H, heightOf(o, 1)) * 0.72;
-      const ridge = peak(c, seed + di + 1);
-      ridge.position.x += dx / 2;
-      ridge.position.z += dz / 2;
-      ridge.position.y += (o.topY - c.topY) / 2;
-      ridge.rotation.y = -Math.atan2(dz, dx);
-      ridge.scale.set((0.56 / PEAK_R) * 1.55, h / PEAK_H, 0.56 / PEAK_R);
+      mtnBuckets[(seed + di + 1) % MOUNTAINS.length].push(
+        new THREE.Matrix4().compose(
+          new THREE.Vector3(c.x + dx / 2, c.topY - 0.02 + (o.topY - c.topY) / 2, c.z + dz / 2),
+          new THREE.Quaternion().setFromEuler(new THREE.Euler(0, -Math.atan2(dz, dx), 0)),
+          new THREE.Vector3((0.56 / PEAK_R) * 1.55, h / PEAK_H, 0.56 / PEAK_R),
+        ),
+      );
     });
     // Low-poly invisible pick collider so raycasting stays instant even with high-poly crags.
     const proxyGeo = new THREE.ConeGeometry(0.82, H, 6);
@@ -492,6 +512,12 @@ export function buildTerrain(state: GameState, mats: Mats, settings: GraphicsSet
     group.add(proxy);
     pickables.push(proxy);
   }
+  MOUNTAINS.forEach((name, variant) => {
+    const mine = mtnBuckets[variant];
+    if (!mine.length) return;
+    const im = instanced(model(name).parts.lit, materialFor(name, 'lit'), mine);
+    im.castShadow = true;
+  });
 
   // --- flowers and tufts ---
   const decor = new Decor();

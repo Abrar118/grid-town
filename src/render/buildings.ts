@@ -28,7 +28,7 @@ export interface BuildingModel {
 }
 
 // ---------- Factory ----------
-type Puff = { x: number; y: number; z: number; s: number; a: number };
+export type Puff = { x: number; y: number; z: number; s: number; a: number };
 
 /** Soft puffs rising from a spot (smoke, steam). */
 function addPuffs(group: THREE.Group, ctx: BuildCtx, mats: THREE.Material[], n: number, speed: number, place: (i: number, ph: number, o: Puff) => void): (t: number) => void {
@@ -53,7 +53,7 @@ function addPuffs(group: THREE.Group, ctx: BuildCtx, mats: THREE.Material[], n: 
   };
 }
 
-function lightBeam(group: THREE.Group, pivotPos: THREE.Vector3, geoms: THREE.BufferGeometry[], mats: THREE.Material[]): (t: number) => void {
+export function lightBeam(group: THREE.Group, pivotPos: THREE.Vector3, geoms: THREE.BufferGeometry[], mats: THREE.Material[]): (t: number) => void {
   const g = new THREE.ConeGeometry(0.2, 1.7, 18, 1, true);
   g.translate(0, -0.85, 0);
   g.rotateZ(Math.PI / 2);
@@ -89,7 +89,7 @@ function lightBeam(group: THREE.Group, pivotPos: THREE.Vector3, geoms: THREE.Buf
 }
 
 type Place = (i: number, ph: number, o: Puff) => void;
-interface PuffSpec {
+export interface PuffSpec {
   n: number;
   speed: number;
   place: Place;
@@ -108,7 +108,7 @@ const smoke = (x: number, y: number, z: number, speed = 0.3, size = 1.4, alpha =
   },
 });
 
-const PUFFS: Record<string, PuffSpec[]> = {
+export const PUFFS: Record<string, PuffSpec[]> = {
   workshop1: [smoke(-0.2, 0.8, -0.1)],
   teahouse1: [
     {
@@ -158,8 +158,8 @@ const PUFFS: Record<string, PuffSpec[]> = {
 };
 
 /** Where the windmill sails turn. */
-const SAIL_HUBS: Record<string, [number, number, number]> = { workshop2: [0, 0.52, 0.28], windmill1: [0, 0.78, 0.2] };
-const BEAMS: Record<string, [number, number, number]> = { lighthouse1: [0.06, 1.07, -0.04] };
+export const SAIL_HUBS: Record<string, [number, number, number]> = { workshop2: [0, 0.52, 0.28], windmill1: [0, 0.78, 0.2] };
+export const BEAMS: Record<string, [number, number, number]> = { lighthouse1: [0.06, 1.07, -0.04] };
 
 const KNOWN = new Set(BUILDING_MODELS);
 
